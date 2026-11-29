@@ -1,0 +1,1146 @@
+import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd, type AccessSnapshot } from "./access";
+import { loadUser, type AppUser, type Role } from "./accounts";
+import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomPassword, randomToken } from "./crypto";
+import { admin } from "./db";
+import { paragraph, sendMail } from "./mailer";
+import { payfastProcessUrl, payfastSignature, refundPayfastPayment, validateItnWithPayfast, zar, type PayfastFields } from "./payfast";
+import { refundSplits, refundTotal, type RefundPart } from "./refund-math";
+import { enrolTalent, ensureTalentUser, removeFromTalentCourse, setTalentUserActive, talentLoginUrl, talentProgress } from "./talent";
+import { createCreditNote, createPaidInvoice, upsertXeroContact } from "./xero";
+
+type Course = {
+  id: string;
+  slug: string;
+  title: string;
+  summary: string;
+  landing: Landing;
+  individual_price_cents: number;
+  seat_price_cents: number;
+  extension_price_cents: number;
+  access_months: number;
+  refund_percent: number;
+  talentlms_course_id: string;
+  cpd_points: number;
+  published: boolean;
+};
+
+export type Landing = {
+  overview?: string;
+  accreditation?: string;
+  modules?: { title: string; presenter: string }[];
+  testimonials?: { quote: string; name: string; role: string }[];
+};
+
+type Order = {
+  id: string;
+  payer_user_id: string;
+  organisation_id: string | null;
+  course_id: string;
+  type: string;
+  quantity: number;
+  unit_amount_cents: number;
+  amount_cents: number;
+  refund_percent: number;
+  access_months: number | null;
+  status: string;
+  pf_payment_id: string | null;
+  xero_invoice_id: string | null;
+  provision_status: string;
+  invoice_status: string;
+  metadata: { enrolmentIds?: string[]; months?: number };
+};
+
+type Enrolment = {
+  id: string;
+  user_id: string;
+  course_id: string;
+  organisation_id: string | null;
+  order_id: string | null;
+  source: string;
+  access_starts_at: string;
+  access_ends_at: string;
+  completed_at: string | null;
+  talentlms_user_id: string | null;
+  progress_percent: number;
+  lms_access: "open" | "revoked";
+  revoke_reason: "time_ended" | "completed" | "refunded" | null;
+};
+
+function publicCourse(course: Course) {
+  return {
+    slug: course.slug,
+    title: course.title,
+    summary: course.summary,
+    landing: course.landing,
+    individualPriceCents: course.individual_price_cents,
+    seatPriceCents: course.seat_price_cents,
+    extensionPriceCents: course.extension_price_cents,
+    accessMonths: course.access_months,
+    cpdPoints: course.cpd_points,
+  };
+}
+
+export async function listPublishedCourses() {
+  const { data, error } = await admin().from("courses").select("*").eq("published", true).order("title");
+  if (error) throw new Error(error.message);
+  return (data as Course[]).map(publicCourse);
+}
+
+export async function getPublishedCourse(slug: string) {
+  const { data } = await admin().from("courses").select("*").eq("slug", slug).eq("published", true).maybeSingle();
+  return data ? publicCourse(data as Course) : null;
+}
+
+async function settings() {
+  const { data, error } = await admin().from("platform_settings").select("*").eq("id", 1).single();
+  if (error || !data) throw new Error("Platform settings are missing");
+  return data as { seat_hold_months: number; xero_clearing_account_code: string };
+}
+
+async function courseById(id: string): Promise<Course> {
+  const { data, error } = await admin().from("courses").select("*").eq("id", id).single();
+  if (error || !data) throw new Error("Course not found");
+  return data as Course;
+}
+
+export async function createCheckout(
+  user: AppUser,
+  input: {
+    courseSlug: string;
+    kind: "individual" | "seats" | "individual_extension" | "org_extension";
+    quantity: number;
+    enrolmentIds?: string[];
+    months?: number;
+  },
+  origin: string,
+) {
+  if (!user.emailConfirmed) throw new Error("Confirm your email before paying. Use the link we sent you.");
+  const { data: courseRow } = await admin().from("courses").select("*").eq("slug", input.courseSlug).eq("published", true).maybeSingle();
+  if (!courseRow) throw new Error("Course not found");
+  const course = courseRow as Course;
+  const months = input.months && input.months > 0 ? input.months : 1;
+  let type = "individual_enrolment";
+  let quantity = 1;
+  let unit = course.individual_price_cents;
+  let organisationId: string | null = null;
+  const metadata: Order["metadata"] = {};
+
+  if (input.kind === "individual") {
+    await assertCanEnrol(user.id, null, course.id);
+  } else if (input.kind === "seats") {
+    if (!user.roles.includes("client") || !user.organisationId) throw new Error("Only a client admin can buy seats");
+    quantity = input.quantity;
+    if (quantity < 1) throw new Error("Choose at least one seat");
+    unit = course.seat_price_cents;
+    type = "seat_purchase";
+    organisationId = user.organisationId;
+  } else if (input.kind === "individual_extension") {
+    const enrolment = await ownIndividualEnrolment(user.id, input.enrolmentIds?.[0]);
+    if (!canExtend(snapshot(enrolment, false))) throw new Error("This enrolment cannot be extended");
+    type = "individual_extension";
+    quantity = months;
+    unit = course.extension_price_cents;
+    metadata.enrolmentIds = [enrolment.id];
+    metadata.months = months;
+  } else {
+    if (!user.organisationId) throw new Error("Only a client admin can extend learners");
+    const ids = input.enrolmentIds ?? [];
+    if (ids.length === 0) throw new Error("Choose at least one learner");
+    const { data: rows } = await admin().from("enrolments").select("*").in("id", ids).eq("organisation_id", user.organisationId);
+    if (!rows || rows.length !== ids.length) throw new Error("One of those learners is not in your organisation");
+    for (const row of rows as Enrolment[]) {
+      if (!canExtend(snapshot(row, false))) throw new Error("A refunded learner cannot be extended");
+    }
+    type = "org_extension";
+    quantity = ids.length * months;
+    unit = course.extension_price_cents;
+    organisationId = user.organisationId;
+    metadata.enrolmentIds = ids;
+    metadata.months = months;
+  }
+
+  const hold = await settings();
+  const { data: order, error } = await admin()
+    .from("orders")
+    .insert({
+      payer_user_id: user.id,
+      organisation_id: organisationId,
+      course_id: course.id,
+      type,
+      quantity,
+      unit_amount_cents: unit,
+      amount_cents: unit * quantity,
+      refund_percent: course.refund_percent,
+      access_months: type === "seat_purchase" || type === "individual_enrolment" ? course.access_months : null,
+      metadata,
+    })
+    .select("*")
+    .single();
+  if (error || !order) throw new Error(error?.message ?? "Could not start checkout");
+  const fields = checkoutFields(order as Order, course, user, origin);
+  return { url: payfastProcessUrl(), fields, orderId: order.id, holdMonths: hold.seat_hold_months };
+}
+
+function checkoutFields(order: Order, course: Course, user: AppUser, origin: string): PayfastFields {
+  const fields: PayfastFields = {
+    merchant_id: process.env.PAYFAST_MERCHANT_ID ?? "",
+    merchant_key: process.env.PAYFAST_MERCHANT_KEY ?? "",
+    return_url: `${origin}/student?paid=1`,
+    cancel_url: `${origin}/courses/${course.slug}?cancelled=1`,
+    notify_url: `${origin}/api/payfast/itn`,
+    name_first: user.name.split(" ")[0] ?? user.name,
+    name_last: user.name.split(" ").slice(1).join(" ") || user.name,
+    email_address: user.email,
+    m_payment_id: order.id,
+    amount: zar(order.amount_cents),
+    item_name: course.title.slice(0, 100),
+    item_description: order.type.replaceAll("_", " ").slice(0, 255),
+    custom_str1: order.id,
+  };
+  fields.signature = payfastSignature(fields, process.env.PAYFAST_PASSPHRASE ?? "");
+  return fields;
+}
+
+export async function handleItn(rawBody: string): Promise<void> {
+  const fields: PayfastFields = {};
+  for (const [key, value] of new URLSearchParams(rawBody).entries()) fields[key] = value;
+  const expected = payfastSignature(fields, process.env.PAYFAST_PASSPHRASE ?? "");
+  if (!fields.signature || fields.signature !== expected) throw new Error("Invalid Payfast signature");
+  const valid = await validateItnWithPayfast(rawBody);
+  if (!valid) throw new Error("Payfast did not validate the notification");
+  if (fields.payment_status !== "COMPLETE") return;
+  const { data: order } = await admin().from("orders").select("*").eq("id", fields.m_payment_id).maybeSingle();
+  if (!order) throw new Error("Order not found");
+  const row = order as Order;
+  if (zar(row.amount_cents) !== Number(fields.amount_gross).toFixed(2)) {
+    throw new Error("Amount does not match the order");
+  }
+  if (row.status === "paid") return;
+  const { error } = await admin()
+    .from("orders")
+    .update({ status: "paid", pf_payment_id: fields.pf_payment_id })
+    .eq("id", row.id)
+    .eq("status", "pending");
+  if (error) {
+    if (error.code === "23505") return;
+    throw new Error(error.message);
+  }
+}
+
+export async function processQueues(): Promise<void> {
+  const { data: orders } = await admin()
+    .from("orders")
+    .select("*")
+    .eq("status", "paid")
+    .or("provision_status.neq.complete,invoice_status.neq.complete");
+  for (const order of (orders ?? []) as Order[]) {
+    if (order.provision_status !== "complete") {
+      try {
+        await provisionOrder(order);
+        await admin().from("orders").update({ provision_status: "complete" }).eq("id", order.id);
+      } catch (error) {
+        await admin()
+          .from("orders")
+          .update({ provision_status: "failed", metadata: { ...order.metadata, provisionError: messageOf(error) } })
+          .eq("id", order.id);
+      }
+    }
+    if (order.invoice_status !== "complete") {
+      try {
+        await invoiceOrder(order);
+      } catch (error) {
+        await admin()
+          .from("orders")
+          .update({ invoice_status: "failed", metadata: { ...order.metadata, invoiceError: messageOf(error) } })
+          .eq("id", order.id);
+      }
+    }
+  }
+  await lapseInvites();
+  await revokeDue();
+  await syncOpenProgress();
+  await retryCredits();
+}
+
+async function provisionOrder(order: Order): Promise<void> {
+  const fresh = await reloadOrder(order.id);
+  if (fresh.provision_status === "complete") return;
+  if (fresh.type === "seat_purchase") {
+    const { data: existing } = await admin().from("seat_pools").select("id").eq("order_id", fresh.id).maybeSingle();
+    if (!existing) {
+      const config = await settings();
+      await admin().from("seat_pools").insert({
+        organisation_id: fresh.organisation_id,
+        course_id: fresh.course_id,
+        order_id: fresh.id,
+        seats_purchased: fresh.quantity,
+        seats_left: fresh.quantity,
+        access_months: fresh.access_months,
+        hold_until: addMonths(new Date(), config.seat_hold_months).toISOString(),
+      });
+    }
+    return;
+  }
+  if (fresh.type === "individual_enrolment") {
+    const payer = await loadUser(fresh.payer_user_id);
+    if (!payer) throw new Error("Payer not found");
+    let enrolment = await enrolmentFor(payer.id, fresh.course_id);
+    if (!enrolment) {
+      const now = new Date();
+      const { data, error } = await admin()
+        .from("enrolments")
+        .insert({
+          user_id: payer.id,
+          course_id: fresh.course_id,
+          order_id: fresh.id,
+          source: "individual",
+          access_starts_at: now.toISOString(),
+          access_ends_at: addMonths(now, fresh.access_months ?? 1).toISOString(),
+        })
+        .select("*")
+        .single();
+      if (error || !data) throw new Error(error?.message ?? "Could not enrol");
+      enrolment = data as Enrolment;
+    }
+    await ensureLms(enrolment, payer.email, payer.name);
+    return;
+  }
+  const ids = fresh.metadata.enrolmentIds ?? [];
+  const months = fresh.metadata.months ?? 1;
+  for (const id of ids) {
+    await applyExtension(id, months, "payfast", fresh.id, fresh.payer_user_id);
+  }
+}
+
+async function ensureLms(enrolment: Enrolment, email: string, name: string): Promise<void> {
+  const course = await courseById(enrolment.course_id);
+  const talentId = await ensureTalentUser({ email, name, existingId: enrolment.talentlms_user_id });
+  await enrolTalent(talentId, course.talentlms_course_id);
+  await setTalentUserActive(talentId, true);
+  await admin().from("enrolments").update({ talentlms_user_id: talentId, lms_access: "open", revoke_reason: null }).eq("id", enrolment.id);
+}
+
+async function applyExtension(
+  enrolmentId: string,
+  months: number,
+  source: "payfast" | "admin",
+  orderId: string | null,
+  actorId: string,
+): Promise<void> {
+  const { data } = await admin().from("enrolments").select("*").eq("id", enrolmentId).single();
+  if (!data) throw new Error("Enrolment not found");
+  const enrolment = data as Enrolment;
+  if (!canExtend(snapshot(enrolment, false))) throw new Error("This enrolment cannot be extended");
+  const now = new Date();
+  const end = nextAccessEnd(new Date(enrolment.access_ends_at), months, now);
+  await admin().from("enrolments").update({ access_ends_at: end.toISOString(), lms_access: "open", revoke_reason: null }).eq("id", enrolment.id);
+  await admin().from("enrolment_extensions").insert({
+    enrolment_id: enrolmentId,
+    months,
+    source,
+    order_id: orderId,
+    actor_id: actorId,
+  });
+  if (source === "admin") {
+    await admin().from("audit_log").insert({
+      actor_id: actorId,
+      action: "free_months",
+      detail: { enrolmentId, months },
+    });
+  }
+  const person = await loadUser(enrolment.user_id);
+  if (person && enrolment.talentlms_user_id) {
+    await ensureLms({ ...enrolment, talentlms_user_id: enrolment.talentlms_user_id }, person.email, person.name);
+  } else if (person) {
+    await ensureLms(enrolment, person.email, person.name);
+  }
+}
+
+async function invoiceOrder(order: Order): Promise<void> {
+  const fresh = await reloadOrder(order.id);
+  if (fresh.invoice_status === "complete") return;
+  const payer = await loadUser(fresh.payer_user_id);
+  if (!payer) throw new Error("Payer not found");
+  const course = await courseById(fresh.course_id);
+  let to = payer.email;
+  let contactName = payer.name;
+  if (fresh.organisation_id) {
+    const { data: org } = await admin().from("organisations").select("*").eq("id", fresh.organisation_id).single();
+    if (org?.billing_email_ciphertext) {
+      to = decryptString(org.billing_email_ciphertext as string);
+      contactName = org.name as string;
+    }
+  }
+  const contactId = await upsertXeroContact(contactName, to);
+  if (fresh.organisation_id) {
+    await admin().from("organisations").update({ xero_contact_id: contactId }).eq("id", fresh.organisation_id);
+  }
+  const invoice = await createPaidInvoice({
+    contactId,
+    description: `${course.title} (${fresh.type.replaceAll("_", " ")})`,
+    quantity: fresh.quantity,
+    unitAmount: fresh.unit_amount_cents / 100,
+    reference: fresh.id,
+  });
+  await admin().from("orders").update({ invoice_status: "complete", xero_invoice_id: invoice.invoiceId }).eq("id", fresh.id);
+  await sendMail({
+    to,
+    subject: `Payment received — ${course.title}`,
+    html: `${paragraph(`Thank you. Your payment of R${zar(fresh.amount_cents)} is recorded.`)}${paragraph("The Xero invoice is attached.")}`,
+    attachments: invoice.pdfBase64 ? [{ filename: "invoice.pdf", content: invoice.pdfBase64 }] : undefined,
+  });
+}
+
+async function reloadOrder(id: string): Promise<Order> {
+  const { data, error } = await admin().from("orders").select("*").eq("id", id).single();
+  if (error || !data) throw new Error("Order not found");
+  return data as Order;
+}
+
+async function enrolmentFor(userId: string, courseId: string): Promise<Enrolment | null> {
+  const { data } = await admin().from("enrolments").select("*").eq("user_id", userId).eq("course_id", courseId).maybeSingle();
+  return (data as Enrolment | null) ?? null;
+}
+
+async function assertCanEnrol(userId: string | null, email: string | null, courseId: string): Promise<void> {
+  if (userId) {
+    const existing = await enrolmentFor(userId, courseId);
+    if (existing) throw new Error(enrolledMessage(new Date(existing.access_ends_at).getTime() <= Date.now() || existing.lms_access === "revoked"));
+  }
+  if (email) {
+    const { data: invite } = await admin()
+      .from("seat_assignments")
+      .select("id")
+      .eq("email_hash", emailHash(email))
+      .eq("course_id", courseId)
+      .eq("status", "invited")
+      .maybeSingle();
+    if (enrolmentBlock({ alreadyEnrolled: false, openInvite: Boolean(invite) }) === "invited") {
+      throw new Error("This person already has an invite for the course.");
+    }
+  }
+}
+
+function snapshot(enrolment: Enrolment, extensionWindowOpen: boolean): AccessSnapshot {
+  return {
+    lmsAccess: enrolment.lms_access,
+    revokeReason: enrolment.revoke_reason,
+    completedAt: enrolment.completed_at ? new Date(enrolment.completed_at) : null,
+    accessEndsAt: new Date(enrolment.access_ends_at),
+    extensionWindowOpen,
+  };
+}
+
+async function extensionOpen(enrolment: Enrolment): Promise<boolean> {
+  if (!enrolment.completed_at) return false;
+  if (new Date(enrolment.access_ends_at).getTime() <= Date.now()) return false;
+  const { data } = await admin()
+    .from("enrolment_extensions")
+    .select("created_at")
+    .eq("enrolment_id", enrolment.id)
+    .gt("created_at", enrolment.completed_at)
+    .limit(1);
+  return Boolean(data && data.length > 0);
+}
+
+export async function openCourse(user: AppUser, enrolmentId: string, origin: string): Promise<string> {
+  const enrolment = await enrolmentVisibleToStudent(user.id, enrolmentId);
+  const decision = decideAccess(snapshot(enrolment, await extensionOpen(enrolment)), new Date());
+  if (decision === "revoke_time" || decision === "revoke_completed") {
+    await revokeEnrolment(enrolment, decision === "revoke_time" ? "time_ended" : "completed");
+    throw new Error(decision === "revoke_time" ? "Access has ended." : "The course is complete and LMS access has ended.");
+  }
+  if (decision === "refuse") {
+    throw new Error(enrolment.revoke_reason === "refunded" ? "This enrolment was refunded." : "LMS access has ended.");
+  }
+  if (!enrolment.talentlms_user_id) throw new Error("Payment was received and access is being prepared.");
+  return talentLoginUrl(enrolment.talentlms_user_id, `${origin}/student`);
+}
+
+async function revokeEnrolment(enrolment: Enrolment, reason: "time_ended" | "completed" | "refunded"): Promise<void> {
+  await admin()
+    .from("enrolments")
+    .update({
+      lms_access: "revoked",
+      revoke_reason: reason,
+      completed_at: reason === "completed" ? enrolment.completed_at ?? new Date().toISOString() : enrolment.completed_at,
+    })
+    .eq("id", enrolment.id);
+  const course = await courseById(enrolment.course_id);
+  if (!enrolment.talentlms_user_id || !course.talentlms_course_id) return;
+  try {
+    await removeFromTalentCourse(enrolment.talentlms_user_id, course.talentlms_course_id);
+    const { data: others } = await admin()
+      .from("enrolments")
+      .select("id")
+      .eq("talentlms_user_id", enrolment.talentlms_user_id)
+      .eq("lms_access", "open")
+      .neq("id", enrolment.id);
+    if (!others || others.length === 0) await setTalentUserActive(enrolment.talentlms_user_id, false);
+  } catch {
+    // The portal already refuses access. The next open-course click or cron tries TalentLMS again.
+  }
+}
+
+async function enrolmentVisibleToStudent(userId: string, enrolmentId: string): Promise<Enrolment> {
+  const { data } = await admin().from("enrolments").select("*").eq("id", enrolmentId).eq("user_id", userId).maybeSingle();
+  if (!data) throw new Error("Course not found");
+  return data as Enrolment;
+}
+
+async function ownIndividualEnrolment(userId: string, enrolmentId?: string): Promise<Enrolment> {
+  if (!enrolmentId) throw new Error("Choose a course to extend");
+  const enrolment = await enrolmentVisibleToStudent(userId, enrolmentId);
+  if (enrolment.source !== "individual") throw new Error("Ask your organisation to extend this course");
+  return enrolment;
+}
+
+export async function studentPortal(user: AppUser) {
+  await syncLearner(user.id);
+  const { data } = await admin().from("enrolments").select("*").eq("user_id", user.id);
+  const enrolments = [];
+  for (const row of (data ?? []) as Enrolment[]) {
+    const course = await courseById(row.course_id);
+    const refund = await refundOffer(user, row);
+    enrolments.push({
+      id: row.id,
+      courseTitle: course.title,
+      courseSlug: course.slug,
+      progress: row.progress_percent,
+      accessEndsAt: row.access_ends_at,
+      accessStartsAt: row.access_starts_at,
+      lmsAccess: row.lms_access,
+      revokeReason: row.revoke_reason,
+      source: row.source,
+      preparing: row.lms_access === "open" && !row.talentlms_user_id,
+      canExtend: row.source === "individual" && canExtend(snapshot(row, false)),
+      extensionPriceCents: course.extension_price_cents,
+      ...refund,
+    });
+  }
+  return { name: user.name, roles: user.roles, enrolments };
+}
+
+async function syncLearner(userId: string): Promise<void> {
+  const { data } = await admin().from("enrolments").select("*").eq("user_id", userId).eq("lms_access", "open");
+  for (const row of (data ?? []) as Enrolment[]) {
+    if (!row.talentlms_user_id) continue;
+    const course = await courseById(row.course_id);
+    if (!course.talentlms_course_id) continue;
+    try {
+      const progress = await talentProgress(row.talentlms_user_id, course.talentlms_course_id);
+      const completedAt = progress.completed && !row.completed_at ? new Date().toISOString() : row.completed_at;
+      await admin().from("enrolments").update({ progress_percent: progress.percent, completed_at: completedAt }).eq("id", row.id);
+      const updated = { ...row, completed_at: completedAt, progress_percent: progress.percent };
+      const decision = decideAccess(snapshot(updated, await extensionOpen(updated)), new Date());
+      if (decision === "revoke_completed" || decision === "revoke_time") {
+        await revokeEnrolment(updated, decision === "revoke_time" ? "time_ended" : "completed");
+      }
+    } catch {
+      // Progress refresh is best-effort. The open-course route still enforces access.
+    }
+  }
+}
+
+async function refundOffer(user: AppUser, enrolment: Enrolment) {
+  const empty = { canRefund: false, refundAmountCents: 0, refundStatus: null as string | null };
+  if (!enrolment.order_id || enrolment.revoke_reason === "refunded") return empty;
+  const { data: existing } = await admin().from("refund_requests").select("status").eq("enrolment_id", enrolment.id).maybeSingle();
+  if (existing) return { ...empty, refundStatus: existing.status as string };
+  const parts = await refundPartsFor(user.id, enrolment);
+  if (parts.length === 0) return empty;
+  return { canRefund: true, refundAmountCents: refundTotal(parts), refundStatus: null };
+}
+
+async function refundPartsFor(payerId: string, enrolment: Enrolment): Promise<RefundPart[]> {
+  if (!enrolment.order_id) return [];
+  const order = await reloadOrder(enrolment.order_id);
+  if (order.payer_user_id !== payerId || order.status !== "paid" || !order.pf_payment_id) return [];
+  const parts: RefundPart[] = [
+    { pfPaymentId: order.pf_payment_id, shareCents: order.unit_amount_cents, percent: order.refund_percent },
+  ];
+  const { data: extensions } = await admin().from("enrolment_extensions").select("order_id").eq("enrolment_id", enrolment.id).eq("source", "payfast");
+  for (const extension of extensions ?? []) {
+    if (!extension.order_id) continue;
+    const extra = await reloadOrder(extension.order_id as string);
+    if (extra.payer_user_id !== payerId || !extra.pf_payment_id) continue;
+    const people = extra.metadata.enrolmentIds?.length || 1;
+    parts.push({
+      pfPaymentId: extra.pf_payment_id,
+      shareCents: Math.round(extra.amount_cents / people),
+      percent: extra.refund_percent,
+    });
+  }
+  return parts;
+}
+
+export async function requestRefund(user: AppUser, enrolmentId: string): Promise<void> {
+  const { data } = await admin().from("enrolments").select("*").eq("id", enrolmentId).maybeSingle();
+  if (!data) throw new Error("Enrolment not found");
+  const enrolment = data as Enrolment;
+  if (enrolment.organisation_id && enrolment.organisation_id !== user.organisationId && enrolment.user_id !== user.id) {
+    throw new Error("You cannot refund this learner");
+  }
+  const parts = await refundPartsFor(user.id, enrolment);
+  const amount = refundTotal(parts);
+  if (amount <= 0) throw new Error("There is nothing to refund on this enrolment");
+  const { error } = await admin().from("refund_requests").insert({
+    payer_user_id: user.id,
+    enrolment_id: enrolment.id,
+    amount_cents: amount,
+  });
+  if (error) throw new Error("A refund has already been requested for this person");
+  await sendMail({
+    to: user.email,
+    subject: "Refund request received",
+    html: paragraph(`We received your refund request for R${zar(amount)}. An admin will process it.`),
+  });
+}
+
+export async function decideRefund(adminUser: AppUser, requestId: string, action: "process" | "decline"): Promise<void> {
+  if (!adminUser.roles.includes("admin")) throw new Error("Admin only");
+  const { data } = await admin().from("refund_requests").select("*").eq("id", requestId).single();
+  if (!data) throw new Error("Refund request not found");
+  if (data.status === "processed") return;
+  const payer = await loadUser(data.payer_user_id as string);
+  if (!payer) throw new Error("Payer not found");
+  if (action === "decline") {
+    await admin().from("refund_requests").update({ status: "declined", resolved_at: new Date().toISOString() }).eq("id", requestId).eq("status", "requested");
+    await sendMail({
+      to: payer.email,
+      subject: "Refund request declined",
+      html: paragraph("Your refund request was declined. Course access is unchanged."),
+    });
+    return;
+  }
+  const { data: enrolmentRow } = await admin().from("enrolments").select("*").eq("id", data.enrolment_id).single();
+  const enrolment = enrolmentRow as Enrolment;
+  const parts = await refundPartsFor(payer.id, enrolment);
+  const alreadyProcessing = data.status === "processing";
+  if (!alreadyProcessing) {
+    const claimed = await admin().from("refund_requests").update({ status: "processing" }).eq("id", requestId).eq("status", "requested").select("id");
+    if (!claimed.data?.length) return;
+  }
+  const refundIds = (data.payfast_refund_ids as string[] | null) ?? [];
+  if (refundIds.length === 0) {
+    try {
+      for (const part of refundSplits(parts)) {
+        refundIds.push(await refundPayfastPayment(part.pfPaymentId, part.amountCents));
+      }
+      await admin().from("refund_requests").update({ payfast_refund_ids: refundIds }).eq("id", requestId);
+    } catch (error) {
+      await admin().from("refund_requests").update({ status: "requested" }).eq("id", requestId);
+      throw error;
+    }
+  }
+  await revokeEnrolment(enrolment, "refunded");
+  await admin()
+    .from("refund_requests")
+    .update({ status: "processed", resolved_at: new Date().toISOString() })
+    .eq("id", requestId);
+  await sendMail({
+    to: payer.email,
+    subject: "Refund processed",
+    html: paragraph(`A partial refund of R${zar(data.amount_cents as number)} was sent. That person's course access has ended.`),
+  });
+  await attachCredit(requestId, payer, enrolment, data.amount_cents as number);
+}
+
+async function attachCredit(requestId: string, payer: AppUser, enrolment: Enrolment, amountCents: number): Promise<void> {
+  try {
+    if (!enrolment.order_id) return;
+    const order = await reloadOrder(enrolment.order_id);
+    if (!order.xero_invoice_id) return;
+    const course = await courseById(enrolment.course_id);
+    let contactName = payer.name;
+    let contactEmail = payer.email;
+    if (order.organisation_id) {
+      const { data: org } = await admin().from("organisations").select("*").eq("id", order.organisation_id).single();
+      if (org?.billing_email_ciphertext) {
+        contactEmail = decryptString(org.billing_email_ciphertext as string);
+        contactName = org.name as string;
+      }
+    }
+    const contactId = await upsertXeroContact(contactName, contactEmail);
+    const creditId = await createCreditNote({
+      contactId,
+      invoiceId: order.xero_invoice_id,
+      description: `Partial refund — ${course.title}`,
+      amount: amountCents / 100,
+    });
+    await admin().from("refund_requests").update({ xero_credit_note_id: creditId, credit_status: "complete" }).eq("id", requestId);
+  } catch {
+    await admin().from("refund_requests").update({ credit_status: "failed" }).eq("id", requestId);
+  }
+}
+
+export async function clientPortal(user: AppUser) {
+  if (!user.organisationId || !user.roles.includes("client")) throw new Error("Client portal only");
+  const orgId = user.organisationId;
+  const { data: org } = await admin().from("organisations").select("*").eq("id", orgId).single();
+  const { data: members } = await admin().from("organisation_members").select("user_id").eq("organisation_id", orgId);
+  const admins = [];
+  for (const member of members ?? []) {
+    const person = await loadUser(member.user_id as string);
+    if (person) admins.push({ id: person.id, name: person.name, username: person.username });
+  }
+  const { data: courses } = await admin().from("courses").select("*").eq("published", true);
+  const { data: pools } = await admin().from("seat_pools").select("*").eq("organisation_id", orgId);
+  const poolViews = [];
+  for (const pool of pools ?? []) {
+    const course = await courseById(pool.course_id as string);
+    poolViews.push({
+      id: pool.id as string,
+      courseTitle: course.title,
+      seatsLeft: pool.seats_left as number,
+      holdUntil: pool.hold_until as string,
+      accessMonths: pool.access_months as number,
+    });
+  }
+  const poolIds = (pools ?? []).map((pool) => pool.id as string);
+  const { data: seats } = poolIds.length
+    ? await admin().from("seat_assignments").select("*").in("seat_pool_id", poolIds)
+    : { data: [] };
+  const people = [];
+  for (const seat of seats ?? []) {
+    let progress: number | null = null;
+    let accessEndsAt: string | null = null;
+    let lmsAccess: string | null = null;
+    let enrolmentId: string | null = null;
+    let canRefund = false;
+    let refundAmountCents = 0;
+    if (seat.user_id && seat.status === "accepted") {
+      const { data: enrolment } = await admin()
+        .from("enrolments")
+        .select("*")
+        .eq("user_id", seat.user_id)
+        .eq("course_id", seat.course_id)
+        .maybeSingle();
+      if (enrolment) {
+        const row = enrolment as Enrolment;
+        progress = row.progress_percent;
+        accessEndsAt = row.access_ends_at;
+        lmsAccess = row.revoke_reason ?? row.lms_access;
+        enrolmentId = row.id;
+        const offer = await refundOffer(user, row);
+        canRefund = offer.canRefund;
+        refundAmountCents = offer.refundAmountCents;
+      }
+    }
+    const course = await courseById(seat.course_id as string);
+    people.push({
+      id: seat.id as string,
+      name: decryptString(seat.name_ciphertext as string),
+      email: decryptString(seat.email_ciphertext as string),
+      status: seat.status as string,
+      courseTitle: course.title,
+      courseSlug: course.slug,
+      progress,
+      accessEndsAt,
+      lmsAccess,
+      enrolmentId,
+      canRefund,
+      refundAmountCents,
+      extensionPriceCents: course.extension_price_cents,
+    });
+  }
+  const { data: orders } = await admin().from("orders").select("*").eq("organisation_id", orgId).order("created_at", { ascending: false });
+  return {
+    name: user.name,
+    roles: user.roles,
+    organisation: {
+      name: org?.name as string,
+      billingEmail: org?.billing_email_ciphertext ? decryptString(org.billing_email_ciphertext as string) : "",
+    },
+    admins,
+    courses: ((courses ?? []) as Course[]).map((course) => ({
+      slug: course.slug,
+      title: course.title,
+      seatPriceCents: course.seat_price_cents,
+      extensionPriceCents: course.extension_price_cents,
+    })),
+    pools: poolViews,
+    people,
+    orders: (orders ?? []).map((order) => ({
+      id: order.id as string,
+      type: order.type as string,
+      amountCents: order.amount_cents as number,
+      status: order.status as string,
+      provisionStatus: order.provision_status as string,
+      invoiceStatus: order.invoice_status as string,
+      payerId: order.payer_user_id as string,
+    })),
+  };
+}
+
+export async function inviteLearner(user: AppUser, input: { poolId: string; name: string; email: string }, origin: string) {
+  if (!user.organisationId) throw new Error("Client portal only");
+  const { data: pool } = await admin().from("seat_pools").select("*").eq("id", input.poolId).eq("organisation_id", user.organisationId).maybeSingle();
+  if (!pool) throw new Error("Seat pool not found");
+  if ((pool.seats_left as number) < 1) throw new Error("No seats left in this purchase");
+  if (new Date(pool.hold_until as string).getTime() <= Date.now()) throw new Error("This seat purchase has lapsed");
+  const email = normaliseEmail(input.email);
+  const existingUser = await loadByEmail(email);
+  if (existingUser) {
+    const enrolment = await enrolmentFor(existingUser.id, pool.course_id as string);
+    if (enrolment) {
+      await sendMail({
+        to: user.email,
+        subject: "Already enrolled",
+        html: paragraph(enrolledMessage(enrolment.lms_access === "revoked" || new Date(enrolment.access_ends_at).getTime() <= Date.now())),
+      });
+      throw new Error(enrolledMessage(enrolment.lms_access === "revoked"));
+    }
+  }
+  const { data: openInvite } = await admin()
+    .from("seat_assignments")
+    .select("id")
+    .eq("email_hash", emailHash(email))
+    .eq("course_id", pool.course_id)
+    .eq("status", "invited")
+    .maybeSingle();
+  if (openInvite) {
+    await sendMail({
+      to: user.email,
+      subject: "Already invited",
+      html: paragraph("This person already has an invite for the course."),
+    });
+    throw new Error("This person already has an invite for the course.");
+  }
+  const token = randomToken();
+  const { error } = await admin().from("seat_assignments").insert({
+    seat_pool_id: pool.id,
+    course_id: pool.course_id,
+    email_ciphertext: encryptString(email),
+    email_hash: emailHash(email),
+    name_ciphertext: encryptString(input.name.trim()),
+    token_hash: hashToken(token),
+    status: "invited",
+  });
+  if (error) throw new Error(error.message);
+  await admin().from("seat_pools").update({ seats_left: (pool.seats_left as number) - 1 }).eq("id", pool.id);
+  const link = `${origin}/accept?token=${token}`;
+  if (existingUser) {
+    await sendMail({
+      to: email,
+      subject: "A CDE Academy seat is waiting",
+      html: paragraph(`Log in and open <a href="${link}">your seat</a>. Use the password you already have.`),
+    });
+  } else {
+    await sendMail({
+      to: email,
+      subject: "Set your password for CDE Academy",
+      html: paragraph(`A seat has been reserved for you. <a href="${link}">Set your password and accept the seat</a>.`),
+    });
+  }
+}
+
+async function loadByEmail(email: string): Promise<AppUser | null> {
+  const { data } = await admin().from("profiles").select("id").eq("email_hash", emailHash(email)).maybeSingle();
+  return data ? loadUser(data.id as string) : null;
+}
+
+export async function cancelInvite(user: AppUser, assignmentId: string): Promise<void> {
+  if (!user.organisationId) throw new Error("Client portal only");
+  const seat = await seatInOrg(assignmentId, user.organisationId);
+  if (seat.status !== "invited") throw new Error("Only an invite that has not been accepted can be cancelled");
+  await admin().from("seat_assignments").update({ status: "cancelled", token_hash: null }).eq("id", assignmentId);
+  const { data: pool } = await admin().from("seat_pools").select("seats_left").eq("id", seat.seat_pool_id).single();
+  await admin().from("seat_pools").update({ seats_left: (pool?.seats_left as number) + 1 }).eq("id", seat.seat_pool_id);
+}
+
+export async function acceptSeat(input: {
+  token: string;
+  user: AppUser | null;
+  username?: string;
+  password?: string;
+  origin: string;
+}): Promise<{ email: string }> {
+  const { data: seat } = await admin().from("seat_assignments").select("*").eq("token_hash", hashToken(input.token)).eq("status", "invited").maybeSingle();
+  if (!seat) throw new Error("This invite is no longer valid");
+  const { data: pool } = await admin().from("seat_pools").select("*").eq("id", seat.seat_pool_id).single();
+  if (!pool || new Date(pool.hold_until as string).getTime() <= Date.now()) {
+    await admin().from("seat_assignments").update({ status: "lapsed", token_hash: null }).eq("id", seat.id);
+    throw new Error("This seat expired before it was accepted");
+  }
+  const email = decryptString(seat.email_ciphertext as string);
+  const name = decryptString(seat.name_ciphertext as string);
+  let person = input.user;
+  if (person && normaliseEmail(person.email) !== email) throw new Error("Log in with the invited email address");
+  if (!person) {
+    const existing = await loadByEmail(email);
+    if (existing) throw new Error("Log in with your existing account to accept this seat");
+    if (!input.username || !input.password) throw new Error("Choose a username and password");
+    const created = await admin().auth.admin.createUser({
+      email,
+      password: input.password,
+      email_confirm: true,
+    });
+    if (created.error || !created.data.user) throw new Error(created.error?.message ?? "Could not create the account");
+    await admin().from("profiles").insert({
+      id: created.data.user.id,
+      username: input.username.trim().toLowerCase(),
+      name_ciphertext: encryptString(name),
+      email_ciphertext: encryptString(email),
+      email_hash: emailHash(email),
+      email_confirmed: true,
+    });
+    await admin().from("user_roles").insert({ user_id: created.data.user.id, role: "student" });
+    person = await loadUser(created.data.user.id);
+  }
+  if (!person) throw new Error("Account not found");
+  if (!person.roles.includes("student")) {
+    await admin().from("user_roles").insert({ user_id: person.id, role: "student" });
+  }
+  const already = await enrolmentFor(person.id, seat.course_id as string);
+  if (already) throw new Error(enrolledMessage(already.lms_access === "revoked"));
+  const now = new Date();
+  const { data: enrolment, error } = await admin()
+    .from("enrolments")
+    .insert({
+      user_id: person.id,
+      course_id: seat.course_id,
+      organisation_id: pool.organisation_id,
+      order_id: pool.order_id,
+      source: "org_seat",
+      access_starts_at: now.toISOString(),
+      access_ends_at: addMonths(now, pool.access_months as number).toISOString(),
+    })
+    .select("*")
+    .single();
+  if (error || !enrolment) throw new Error(error?.message ?? "Could not accept the seat");
+  await admin()
+    .from("seat_assignments")
+    .update({ status: "accepted", user_id: person.id, accepted_at: now.toISOString(), token_hash: null })
+    .eq("id", seat.id);
+  try {
+    await ensureLms(enrolment as Enrolment, email, name);
+    await admin().from("orders").update({ provision_status: "complete" }).eq("id", pool.order_id);
+  } catch {
+    await admin().from("orders").update({ provision_status: "failed" }).eq("id", pool.order_id);
+  }
+  return { email };
+}
+
+export async function inviteOrgAdmin(actor: AppUser, input: { name: string; email: string }, origin: string) {
+  if (!actor.organisationId) throw new Error("Client portal only");
+  const email = normaliseEmail(input.email);
+  const existing = await loadByEmail(email);
+  if (existing?.organisationId && existing.organisationId !== actor.organisationId) {
+    throw new Error("That person already administers another organisation");
+  }
+  if (existing) {
+    if (!existing.roles.includes("client")) {
+      await admin().from("user_roles").insert({ user_id: existing.id, role: "client" });
+    }
+    if (!existing.organisationId) {
+      await admin().from("organisation_members").insert({ user_id: existing.id, organisation_id: actor.organisationId });
+    }
+    await sendMail({
+      to: existing.email,
+      subject: "You are a client admin",
+      html: paragraph("You can open the client portal the next time you log in."),
+    });
+    return;
+  }
+  const created = await admin().auth.admin.createUser({ email, password: randomPassword(), email_confirm: false });
+  if (created.error || !created.data.user) throw new Error(created.error?.message ?? "Could not invite");
+  const username = email.split("@")[0].replace(/[^a-z0-9._-]/g, "") + created.data.user.id.slice(0, 4);
+  await admin().from("profiles").insert({
+    id: created.data.user.id,
+    username,
+    name_ciphertext: encryptString(input.name.trim()),
+    email_ciphertext: encryptString(email),
+    email_hash: emailHash(email),
+    email_confirmed: false,
+  });
+  await admin().from("user_roles").insert({ user_id: created.data.user.id, role: "client" });
+  await admin().from("organisation_members").insert({ user_id: created.data.user.id, organisation_id: actor.organisationId });
+  const { sendSetPassword } = await import("./accounts");
+  await sendSetPassword(email, input.name.trim(), origin, "Set your CDE Academy password");
+}
+
+export async function removeOrgAdmin(actor: AppUser, userId: string): Promise<void> {
+  if (!actor.organisationId) throw new Error("Client portal only");
+  if (userId === actor.id) throw new Error("You cannot remove yourself");
+  const { data: members } = await admin().from("organisation_members").select("user_id").eq("organisation_id", actor.organisationId);
+  if ((members ?? []).length < 2) throw new Error("An organisation needs at least one client admin");
+  const { data: member } = await admin().from("organisation_members").select("user_id").eq("user_id", userId).eq("organisation_id", actor.organisationId).maybeSingle();
+  if (!member) throw new Error("That person is not an admin here");
+  await admin().from("organisation_members").delete().eq("user_id", userId);
+  await admin().from("user_roles").delete().eq("user_id", userId).eq("role", "client");
+}
+
+export async function saveBillingEmail(user: AppUser, email: string): Promise<void> {
+  if (!user.organisationId) throw new Error("Client portal only");
+  const normal = normaliseEmail(email);
+  await admin()
+    .from("organisations")
+    .update({ billing_email_ciphertext: encryptString(normal), billing_email_hash: emailHash(normal) })
+    .eq("id", user.organisationId);
+}
+
+export async function adminHome() {
+  const { data: courses } = await admin().from("courses").select("*").order("title");
+  const { data: orders } = await admin().from("orders").select("*").order("created_at", { ascending: false }).limit(100);
+  const { data: refunds } = await admin().from("refund_requests").select("*").order("created_at", { ascending: false }).limit(100);
+  const { data: users } = await admin().from("profiles").select("id, username").limit(100);
+  const people = [];
+  for (const row of users ?? []) {
+    const person = await loadUser(row.id as string);
+    if (person) people.push({ id: person.id, username: person.username, name: person.name, email: person.email, roles: person.roles });
+  }
+  const config = await settings();
+  const { data: xero } = await admin().from("xero_connections").select("pays_tax, sales_tax_type, tax_rates").eq("id", 1).maybeSingle();
+  const { data: pools } = await admin().from("seat_pools").select("id, hold_until, seats_left, course_id").order("hold_until").limit(50);
+  return {
+    courses: courses ?? [],
+    orders: orders ?? [],
+    refunds: refunds ?? [],
+    people,
+    settings: config,
+    xero: xero ?? null,
+    pools: pools ?? [],
+  };
+}
+
+export async function saveCourse(input: {
+  id: string;
+  title: string;
+  summary: string;
+  overview: string;
+  accreditation: string;
+  individualPriceCents: number;
+  seatPriceCents: number;
+  extensionPriceCents: number;
+  accessMonths: number;
+  refundPercent: number;
+  talentlmsCourseId: string;
+  published: boolean;
+}): Promise<void> {
+  const course = await courseById(input.id);
+  const landing = { ...(course.landing ?? {}), overview: input.overview, accreditation: input.accreditation };
+  const { error } = await admin()
+    .from("courses")
+    .update({
+      title: input.title,
+      summary: input.summary,
+      landing,
+      individual_price_cents: input.individualPriceCents,
+      seat_price_cents: input.seatPriceCents,
+      extension_price_cents: input.extensionPriceCents,
+      access_months: input.accessMonths,
+      refund_percent: input.refundPercent,
+      talentlms_course_id: input.talentlmsCourseId,
+      published: input.published,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", input.id);
+  if (error) throw new Error(error.message);
+}
+
+export async function saveSettings(input: { seatHoldMonths: number; clearingCode: string; salesTaxType?: string }): Promise<void> {
+  await admin().from("platform_settings").update({
+    seat_hold_months: input.seatHoldMonths,
+    xero_clearing_account_code: input.clearingCode,
+  }).eq("id", 1);
+  if (input.salesTaxType) {
+    await admin().from("xero_connections").update({ sales_tax_type: input.salesTaxType }).eq("id", 1);
+  }
+}
+
+export async function grantFreeMonths(actorId: string, enrolmentId: string, months: number): Promise<void> {
+  await applyExtension(enrolmentId, months, "admin", null, actorId);
+}
+
+export async function extendHold(poolId: string, months: number): Promise<void> {
+  const { data: pool } = await admin().from("seat_pools").select("hold_until").eq("id", poolId).single();
+  if (!pool) throw new Error("Seat purchase not found");
+  const next = addMonths(new Date(pool.hold_until as string), months);
+  await admin().from("seat_pools").update({ hold_until: next.toISOString() }).eq("id", poolId);
+}
+
+export async function resendSeatInvite(user: AppUser, assignmentId: string, origin: string): Promise<void> {
+  if (!user.organisationId && !user.roles.includes("admin")) throw new Error("Not allowed");
+  const seat = user.organisationId ? await seatInOrg(assignmentId, user.organisationId) : await seatAny(assignmentId);
+  if (seat.status !== "invited") throw new Error("That invite is not open");
+  const token = randomToken();
+  await admin().from("seat_assignments").update({ token_hash: hashToken(token) }).eq("id", seat.id);
+  const email = decryptString(seat.email_ciphertext);
+  await sendMail({
+    to: email,
+    subject: "Your CDE Academy invite",
+    html: paragraph(`<a href="${origin}/accept?token=${token}">Open your seat invite</a>.`),
+  });
+}
+
+async function seatInOrg(assignmentId: string, organisationId: string) {
+  const seat = await seatAny(assignmentId);
+  const { data: pool } = await admin().from("seat_pools").select("organisation_id").eq("id", seat.seat_pool_id).single();
+  if (pool?.organisation_id !== organisationId) throw new Error("Seat not found");
+  return seat;
+}
+
+async function seatAny(assignmentId: string) {
+  const { data: seat } = await admin().from("seat_assignments").select("*").eq("id", assignmentId).maybeSingle();
+  if (!seat) throw new Error("Seat not found");
+  return seat as {
+    id: string;
+    seat_pool_id: string;
+    status: string;
+    email_ciphertext: string;
+    course_id: string;
+  };
+}
+
+async function lapseInvites(): Promise<void> {
+  const { data: pools } = await admin().from("seat_pools").select("id, seats_left, hold_until").lt("hold_until", new Date().toISOString());
+  for (const pool of pools ?? []) {
+    const { data: open } = await admin().from("seat_assignments").select("id").eq("seat_pool_id", pool.id).eq("status", "invited");
+    if (!open?.length) continue;
+    await admin().from("seat_assignments").update({ status: "lapsed", token_hash: null }).eq("seat_pool_id", pool.id).eq("status", "invited");
+    await admin().from("seat_pools").update({ seats_left: (pool.seats_left as number) + open.length }).eq("id", pool.id);
+  }
+}
+
+async function revokeDue(): Promise<void> {
+  const { data } = await admin().from("enrolments").select("*").eq("lms_access", "open");
+  for (const row of (data ?? []) as Enrolment[]) {
+    const decision = decideAccess(snapshot(row, await extensionOpen(row)), new Date());
+    if (decision === "revoke_time" || decision === "revoke_completed") {
+      try {
+        await revokeEnrolment(row, decision === "revoke_time" ? "time_ended" : "completed");
+      } catch {
+        // Leave the row open so the next cron, or the open-course click, tries again.
+      }
+    }
+  }
+}
+
+async function syncOpenProgress(): Promise<void> {
+  const { data } = await admin().from("enrolments").select("user_id").eq("lms_access", "open");
+  const seen = new Set<string>();
+  for (const row of data ?? []) {
+    const userId = row.user_id as string;
+    if (seen.has(userId)) continue;
+    seen.add(userId);
+    await syncLearner(userId);
+  }
+}
+
+async function retryCredits(): Promise<void> {
+  const { data } = await admin().from("refund_requests").select("*").eq("status", "processed").eq("credit_status", "failed");
+  for (const row of data ?? []) {
+    const payer = await loadUser(row.payer_user_id as string);
+    const { data: enrolment } = await admin().from("enrolments").select("*").eq("id", row.enrolment_id).maybeSingle();
+    if (payer && enrolment) await attachCredit(row.id as string, payer, enrolment as Enrolment, row.amount_cents as number);
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : "Unknown error";
+}
+
+export function assertRole(user: AppUser, role: Role): void {
+  if (!user.roles.includes(role)) throw new Error("You do not have access to this portal");
+}

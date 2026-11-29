@@ -1,0 +1,283 @@
+import { decryptString, encryptString } from "./crypto";
+import { admin } from "./db";
+
+type Connection = {
+  refresh_token_ciphertext: string;
+  tenant_id: string;
+  pays_tax: boolean;
+  sales_tax_type: string | null;
+};
+
+type Token = {
+  accessToken: string;
+  tenantId: string;
+  paysTax: boolean;
+  taxType: string | null;
+};
+
+export async function xeroConfigured(): Promise<boolean> {
+  const { data } = await admin().from("xero_connections").select("id").eq("id", 1).maybeSingle();
+  return Boolean(data && process.env.XERO_CLIENT_ID && process.env.XERO_CLIENT_SECRET);
+}
+
+async function connection(): Promise<Connection> {
+  const { data, error } = await admin().from("xero_connections").select("*").eq("id", 1).single();
+  if (error || !data) throw new Error("Xero is not connected");
+  return data as Connection;
+}
+
+async function token(): Promise<Token> {
+  const row = await connection();
+  const response = await fetch("https://identity.xero.com/connect/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: decryptString(row.refresh_token_ciphertext),
+      client_id: process.env.XERO_CLIENT_ID ?? "",
+      client_secret: process.env.XERO_CLIENT_SECRET ?? "",
+    }),
+  });
+  const json = (await response.json()) as { access_token?: string; refresh_token?: string; error?: string };
+  if (!response.ok || !json.access_token) {
+    throw new Error(json.error ?? "Xero token refresh failed");
+  }
+  if (json.refresh_token) {
+    await admin()
+      .from("xero_connections")
+      .update({
+        refresh_token_ciphertext: encryptString(json.refresh_token),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", 1);
+  }
+  return {
+    accessToken: json.access_token,
+    tenantId: row.tenant_id,
+    paysTax: row.pays_tax,
+    taxType: row.sales_tax_type,
+  };
+}
+
+async function xeroFetch(path: string, init: RequestInit, auth: Token): Promise<Response> {
+  return fetch(`https://api.xero.com/api.xro/2.0${path}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${auth.accessToken}`,
+      "Xero-Tenant-Id": auth.tenantId,
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      ...(init.headers ?? {}),
+    },
+  });
+}
+
+export async function upsertXeroContact(name: string, email: string): Promise<string> {
+  const auth = await token();
+  const found = await xeroFetch(`/Contacts?where=EmailAddress=="${email}"`, { method: "GET" }, auth);
+  const foundJson = (await found.json()) as { Contacts?: { ContactID: string }[] };
+  if (foundJson.Contacts?.[0]) return foundJson.Contacts[0].ContactID;
+  const created = await xeroFetch(
+    "/Contacts",
+    { method: "POST", body: JSON.stringify({ Contacts: [{ Name: name, EmailAddress: email }] }) },
+    auth,
+  );
+  const json = (await created.json()) as { Contacts?: { ContactID: string }[] };
+  const id = json.Contacts?.[0]?.ContactID;
+  if (!id) throw new Error("Xero did not return a contact");
+  return id;
+}
+
+export async function createPaidInvoice(input: {
+  contactId: string;
+  description: string;
+  quantity: number;
+  unitAmount: number;
+  reference: string;
+}): Promise<{ invoiceId: string; pdfBase64: string | null }> {
+  const auth = await token();
+  const settings = await admin().from("platform_settings").select("xero_clearing_account_code").eq("id", 1).single();
+  const clearing = settings.data?.xero_clearing_account_code as string | undefined;
+  if (!clearing) throw new Error("Set the Payfast clearing account before invoices can be recorded");
+  const taxType = auth.paysTax ? auth.taxType || "OUTPUT" : "NONE";
+  const created = await xeroFetch(
+    "/Invoices",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        Invoices: [
+          {
+            Type: "ACCREC",
+            Contact: { ContactID: input.contactId },
+            LineAmountTypes: auth.paysTax ? "Inclusive" : "NoTax",
+            Reference: input.reference,
+            Status: "AUTHORISED",
+            LineItems: [
+              {
+                Description: input.description,
+                Quantity: input.quantity,
+                UnitAmount: input.unitAmount,
+                AccountCode: process.env.XERO_SALES_ACCOUNT_CODE ?? "200",
+                TaxType: taxType,
+              },
+            ],
+          },
+        ],
+      }),
+    },
+    auth,
+  );
+  const json = (await created.json()) as {
+    Invoices?: { InvoiceID: string; Total: number }[];
+    Elements?: { ValidationErrors?: { Message: string }[] }[];
+  };
+  const invoice = json.Invoices?.[0];
+  if (!invoice) {
+    throw new Error(json.Elements?.[0]?.ValidationErrors?.[0]?.Message ?? "Xero invoice failed");
+  }
+  const paid = await xeroFetch(
+    "/Payments",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        Payments: [
+          {
+            Invoice: { InvoiceID: invoice.InvoiceID },
+            Account: { Code: clearing },
+            Amount: invoice.Total,
+            Date: new Date().toISOString().slice(0, 10),
+          },
+        ],
+      }),
+    },
+    auth,
+  );
+  if (!paid.ok) throw new Error("Xero payment was not recorded");
+  await xeroFetch(`/Invoices/${invoice.InvoiceID}/Email`, { method: "POST" }, auth);
+  let pdfBase64: string | null = null;
+  const pdf = await fetch(`https://api.xero.com/api.xro/2.0/Invoices/${invoice.InvoiceID}`, {
+    headers: {
+      Authorization: `Bearer ${auth.accessToken}`,
+      "Xero-Tenant-Id": auth.tenantId,
+      Accept: "application/pdf",
+    },
+  });
+  if (pdf.ok) {
+    pdfBase64 = Buffer.from(await pdf.arrayBuffer()).toString("base64");
+  }
+  return { invoiceId: invoice.InvoiceID, pdfBase64 };
+}
+
+export async function createCreditNote(input: {
+  contactId: string;
+  invoiceId: string;
+  description: string;
+  amount: number;
+}): Promise<string> {
+  const auth = await token();
+  const taxType = auth.paysTax ? auth.taxType || "OUTPUT" : "NONE";
+  const created = await xeroFetch(
+    "/CreditNotes",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        CreditNotes: [
+          {
+            Type: "ACCRECCREDIT",
+            Contact: { ContactID: input.contactId },
+            Status: "AUTHORISED",
+            LineAmountTypes: auth.paysTax ? "Inclusive" : "NoTax",
+            LineItems: [
+              {
+                Description: input.description,
+                Quantity: 1,
+                UnitAmount: input.amount,
+                AccountCode: process.env.XERO_SALES_ACCOUNT_CODE ?? "200",
+                TaxType: taxType,
+              },
+            ],
+          },
+        ],
+      }),
+    },
+    auth,
+  );
+  const json = (await created.json()) as { CreditNotes?: { CreditNoteID: string }[] };
+  const id = json.CreditNotes?.[0]?.CreditNoteID;
+  if (!id) throw new Error("Xero credit note failed");
+  await xeroFetch(
+    "/CreditNotes",
+    {
+      method: "PUT",
+      body: JSON.stringify({
+        CreditNotes: [
+          {
+            CreditNoteID: id,
+            Allocations: [{ Invoice: { InvoiceID: input.invoiceId }, Amount: input.amount }],
+          },
+        ],
+      }),
+    },
+    auth,
+  );
+  return id;
+}
+
+export async function exchangeXeroCode(code: string, redirectUri: string): Promise<void> {
+  const response = await fetch("https://identity.xero.com/connect/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectUri,
+      client_id: process.env.XERO_CLIENT_ID ?? "",
+      client_secret: process.env.XERO_CLIENT_SECRET ?? "",
+    }),
+  });
+  const json = (await response.json()) as { access_token?: string; refresh_token?: string };
+  if (!json.access_token || !json.refresh_token) throw new Error("Xero authorisation failed");
+  const connections = await fetch("https://api.xero.com/connections", {
+    headers: { Authorization: `Bearer ${json.access_token}` },
+  });
+  const list = (await connections.json()) as { tenantId: string }[];
+  const tenantId = list[0]?.tenantId;
+  if (!tenantId) throw new Error("No Xero organisation on this connection");
+  const org = await fetch("https://api.xero.com/api.xro/2.0/Organisation", {
+    headers: {
+      Authorization: `Bearer ${json.access_token}`,
+      "Xero-Tenant-Id": tenantId,
+      Accept: "application/json",
+    },
+  });
+  const orgJson = (await org.json()) as { Organisations?: { PaysTax?: boolean }[] };
+  const rates = await fetch("https://api.xero.com/api.xro/2.0/TaxRates", {
+    headers: {
+      Authorization: `Bearer ${json.access_token}`,
+      "Xero-Tenant-Id": tenantId,
+      Accept: "application/json",
+    },
+  });
+  const rateJson = (await rates.json()) as {
+    TaxRates?: { Name: string; TaxType: string; Status: string; ReportTaxType: string }[];
+  };
+  const sales = (rateJson.TaxRates ?? []).filter(
+    (rate) => rate.Status === "ACTIVE" && rate.ReportTaxType === "OUTPUT",
+  );
+  await admin().from("xero_connections").upsert({
+    id: 1,
+    refresh_token_ciphertext: encryptString(json.refresh_token),
+    tenant_id: tenantId,
+    pays_tax: Boolean(orgJson.Organisations?.[0]?.PaysTax),
+    sales_tax_type: sales[0]?.TaxType ?? null,
+    tax_rates: sales.map((rate) => ({ name: rate.Name, taxType: rate.TaxType })),
+    updated_at: new Date().toISOString(),
+  });
+}
+
+
+/** Cached Xero Organisation.PaysTax. False until Xero is connected or while the company is not registered. */
+export async function pricesIncludeVat(): Promise<boolean> {
+  const { data } = await admin().from("xero_connections").select("pays_tax").eq("id", 1).maybeSingle();
+  return Boolean(data?.pays_tax);
+}

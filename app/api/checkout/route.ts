@@ -1,0 +1,35 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { createCheckout } from "@/lib/commerce";
+import { paragraph, sendMail } from "@/lib/mailer";
+import { jsonError, limit, viewer } from "@/lib/http";
+
+const bodySchema = z.object({
+  courseSlug: z.string().min(1),
+  kind: z.enum(["individual", "seats", "individual_extension", "org_extension"]),
+  quantity: z.number().int().positive().default(1),
+  enrolmentIds: z.array(z.string().uuid()).optional(),
+  months: z.number().int().positive().max(24).optional(),
+});
+
+export async function POST(request: Request) {
+  const blocked = limit(request, "checkout", 20);
+  if (blocked) return blocked;
+  const user = await viewer();
+  if (!user) return NextResponse.json({ error: "Sign in required" }, { status: 401 });
+  try {
+    const body = bodySchema.parse(await request.json());
+    const result = await createCheckout(user, body, new URL(request.url).origin);
+    return NextResponse.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Checkout failed";
+    if (message.includes("already enrolled")) {
+      await sendMail({
+        to: user.email,
+        subject: "Already enrolled",
+        html: paragraph(message),
+      }).catch(() => undefined);
+    }
+    return jsonError(error);
+  }
+}

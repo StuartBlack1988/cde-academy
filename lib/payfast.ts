@@ -1,0 +1,83 @@
+import { createHash } from "crypto";
+
+export type PayfastFields = Record<string, string>;
+
+/** PHP urlencode: spaces as +, then Payfast's signature string. */
+export function payfastEncode(value: string): string {
+  return encodeURIComponent(value.trim()).replace(/%20/g, "+");
+}
+
+export function payfastSignature(fields: PayfastFields, passphrase: string): string {
+  const pairs = Object.entries(fields)
+    .filter(([key, value]) => key !== "signature" && value !== undefined && value !== "")
+    .map(([key, value]) => `${key}=${payfastEncode(value)}`);
+  let payload = pairs.join("&");
+  if (passphrase) {
+    payload += `&passphrase=${payfastEncode(passphrase)}`;
+  }
+  return createHash("md5").update(payload).digest("hex");
+}
+
+export function payfastProcessUrl(): string {
+  return process.env.PAYFAST_PROCESS_URL ?? "https://sandbox.payfast.co.za/eng/process";
+}
+
+export function payfastValidateUrl(): string {
+  return process.env.PAYFAST_VALIDATE_URL ?? "https://sandbox.payfast.co.za/eng/query/validate";
+}
+
+export function payfastApiUrl(): string {
+  return process.env.PAYFAST_API_URL ?? "https://api.payfast.co.za";
+}
+
+export function zar(cents: number): string {
+  return (cents / 100).toFixed(2);
+}
+
+export async function validateItnWithPayfast(body: string): Promise<boolean> {
+  const response = await fetch(payfastValidateUrl(), {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body,
+  });
+  const text = (await response.text()).trim();
+  return text === "VALID";
+}
+
+export async function refundPayfastPayment(pfPaymentId: string, amountCents: number): Promise<string> {
+  const merchantId = requiredEnv("PAYFAST_MERCHANT_ID");
+  const passphrase = process.env.PAYFAST_PASSPHRASE ?? "";
+  const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, "+00:00");
+  const headers: PayfastFields = {
+    "merchant-id": merchantId,
+    version: "v1",
+    timestamp,
+  };
+  const signature = payfastSignature(
+    { ...headers, amount: String(amountCents) },
+    passphrase,
+  );
+  const response = await fetch(`${payfastApiUrl()}/refunds/${encodeURIComponent(pfPaymentId)}`, {
+    method: "POST",
+    headers: {
+      "merchant-id": merchantId,
+      version: "v1",
+      timestamp,
+      signature,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ amount: amountCents }),
+  });
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(`Payfast refund failed (${response.status}): ${detail.slice(0, 300)}`);
+  }
+  const json = (await response.json()) as { data?: { pf_refund_id?: string }; pf_refund_id?: string };
+  return json.data?.pf_refund_id ?? json.pf_refund_id ?? pfPaymentId;
+}
+
+function requiredEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set`);
+  return value;
+}

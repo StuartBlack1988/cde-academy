@@ -1,0 +1,1 @@
+-- Course seed lives in migrations/001_init.sql.

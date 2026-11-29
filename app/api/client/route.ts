@@ -1,0 +1,85 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import {
+  assertRole,
+  cancelInvite,
+  createCheckout,
+  inviteLearner,
+  inviteOrgAdmin,
+  removeOrgAdmin,
+  requestRefund,
+  resendSeatInvite,
+  saveBillingEmail,
+} from "@/lib/commerce";
+import { jsonError, viewer } from "@/lib/http";
+
+const bodySchema = z.object({
+  action: z.enum(["invite", "cancel", "extend", "refund", "billing", "admin-invite", "admin-remove", "resend", "buy-seats"]),
+  poolId: z.string().uuid().optional(),
+  assignmentId: z.string().uuid().optional(),
+  enrolmentId: z.string().uuid().optional(),
+  enrolmentIds: z.array(z.string().uuid()).optional(),
+  name: z.string().optional(),
+  email: z.string().optional(),
+  userId: z.string().uuid().optional(),
+  courseSlug: z.string().optional(),
+  quantity: z.number().int().positive().optional(),
+  months: z.number().int().positive().max(24).optional(),
+});
+
+export async function POST(request: Request) {
+  const user = await viewer();
+  if (!user) return NextResponse.json({ error: "Sign in required" }, { status: 401 });
+  try {
+    assertRole(user, "client");
+    const body = bodySchema.parse(await request.json());
+    const origin = new URL(request.url).origin;
+    if (body.action === "buy-seats") {
+      if (!body.courseSlug || !body.quantity) throw new Error("Choose a course and a number of seats");
+      return NextResponse.json(await createCheckout(user, { courseSlug: body.courseSlug, kind: "seats", quantity: body.quantity }, origin));
+    }
+    if (body.action === "invite") {
+      if (!body.poolId || !body.name || !body.email) throw new Error("Name, email, and a seat pool are required");
+      await inviteLearner(user, { poolId: body.poolId, name: body.name, email: body.email }, origin);
+      return NextResponse.json({ ok: true });
+    }
+    if (body.action === "cancel" && body.assignmentId) {
+      await cancelInvite(user, body.assignmentId);
+      return NextResponse.json({ ok: true });
+    }
+    if (body.action === "resend" && body.assignmentId) {
+      await resendSeatInvite(user, body.assignmentId, origin);
+      return NextResponse.json({ ok: true });
+    }
+    if (body.action === "extend") {
+      if (!body.courseSlug || !body.enrolmentIds?.length) throw new Error("Choose learners to extend");
+      return NextResponse.json(
+        await createCheckout(
+          user,
+          { courseSlug: body.courseSlug, kind: "org_extension", quantity: body.enrolmentIds.length, enrolmentIds: body.enrolmentIds, months: body.months ?? 1 },
+          origin,
+        ),
+      );
+    }
+    if (body.action === "refund" && body.enrolmentId) {
+      await requestRefund(user, body.enrolmentId);
+      return NextResponse.json({ ok: true });
+    }
+    if (body.action === "billing" && body.email) {
+      await saveBillingEmail(user, body.email);
+      return NextResponse.json({ ok: true });
+    }
+    if (body.action === "admin-invite") {
+      if (!body.name || !body.email) throw new Error("Name and email are required");
+      await inviteOrgAdmin(user, { name: body.name, email: body.email }, origin);
+      return NextResponse.json({ ok: true });
+    }
+    if (body.action === "admin-remove" && body.userId) {
+      await removeOrgAdmin(user, body.userId);
+      return NextResponse.json({ ok: true });
+    }
+    throw new Error("That action is not available");
+  } catch (error) {
+    return jsonError(error);
+  }
+}

@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+@theme {
+  --color-navy: #234b87;
+  --color-blue: #2e5d9f;
+  --color-bright: #1ca3ec;
+  --color-ink: #32373c;
+  --color-paper: #f4f8fc;
+  --color-line: #dce6f0;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: "Segoe UI", Helvetica, Arial, sans-serif;
+}
+
+a {
+  color: var(--color-navy);
+}
+
+input, select, textarea {
+  width: 100%;
+  border: 1px solid var(--color-line);
+  border-radius: 0.5rem;
+  padding: 0.65rem 0.75rem;
+  background: white;
+  color: var(--color-ink);
+}
+
+label {
+  display: block;
+  font-size: 0.875rem;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+button, .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  padding: 0.7rem 1.2rem;
+  font-weight: 650;
+  background: var(--color-navy);
+  color: white;
+  border: 0;
+  cursor: pointer;
+}
+
+button.secondary, .btn.secondary {
+  background: white;
+  color: var(--color-navy);
+  border: 1px solid var(--color-navy);
+}
+
+button.danger {
+  background: #9f2e2e;
+}
+
+.card {
+  background: white;
+  border: 1px solid var(--color-line);
+  border-radius: 1rem;
+  padding: 1.25rem;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.95rem;
+}
+
+th, td {
+  text-align: left;
+  padding: 0.65rem 0.4rem;
+  border-bottom: 1px solid var(--color-line);
+  vertical-align: top;
+}
+
+.field-error {
+  color: #9f2e2e;
+  font-size: 0.875rem;
+  margin-top: 0.25rem;
+}
