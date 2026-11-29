@@ -28,6 +28,7 @@ export function PublicFooter() {
         <Link href="/terms">Terms</Link>
         <Link href="/disclaimer">Disclaimer</Link>
         <span className="text-ink/70">Academy@CDEDiabetes.co.za</span>
+        <span className="text-ink/50">© 2026 CDE Academy</span>
       </div>
     </footer>
   );
