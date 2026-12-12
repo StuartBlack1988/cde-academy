@@ -32,26 +32,57 @@ type ProfileRow = {
 };
 
 export async function loadUser(id: string): Promise<AppUser | null> {
-  const { data: profile } = await admin().from("profiles").select("*").eq("id", id).maybeSingle();
+  const [{ data: profile }, { data: roles }, { data: member }] = await Promise.all([
+    admin().from("profiles").select("*").eq("id", id).maybeSingle(),
+    admin().from("user_roles").select("role").eq("user_id", id),
+    admin().from("organisation_members").select("organisation_id").eq("user_id", id).maybeSingle(),
+  ]);
   if (!profile) return null;
-  return hydrate(profile as ProfileRow);
+  return toAppUser(profile as ProfileRow, roles ?? [], (member?.organisation_id as string | undefined) ?? null);
+}
+
+/** Loads many users in three queries, in the order of `ids`, skipping any without a profile. */
+export async function loadUsers(ids: string[]): Promise<AppUser[]> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  const [{ data: profiles }, { data: roles }, { data: members }] = await Promise.all([
+    admin().from("profiles").select("*").in("id", unique),
+    admin().from("user_roles").select("user_id, role").in("user_id", unique),
+    admin().from("organisation_members").select("user_id, organisation_id").in("user_id", unique),
+  ]);
+  const byId = new Map(((profiles ?? []) as ProfileRow[]).map((row) => [row.id, row]));
+  const users: AppUser[] = [];
+  for (const id of unique) {
+    const profile = byId.get(id);
+    if (!profile) continue;
+    users.push(
+      toAppUser(
+        profile,
+        (roles ?? []).filter((row) => row.user_id === id),
+        ((members ?? []).find((row) => row.user_id === id)?.organisation_id as string | undefined) ?? null,
+      ),
+    );
+  }
+  return users;
 }
 
 async function hydrate(profile: ProfileRow): Promise<AppUser> {
-  const { data: roles } = await admin().from("user_roles").select("role").eq("user_id", profile.id);
-  const { data: member } = await admin()
-    .from("organisation_members")
-    .select("organisation_id")
-    .eq("user_id", profile.id)
-    .maybeSingle();
+  const [{ data: roles }, { data: member }] = await Promise.all([
+    admin().from("user_roles").select("role").eq("user_id", profile.id),
+    admin().from("organisation_members").select("organisation_id").eq("user_id", profile.id).maybeSingle(),
+  ]);
+  return toAppUser(profile, roles ?? [], (member?.organisation_id as string | undefined) ?? null);
+}
+
+function toAppUser(profile: ProfileRow, roles: { role: unknown }[], organisationId: string | null): AppUser {
   return {
     id: profile.id,
     username: profile.username,
     name: decryptString(profile.name_ciphertext),
     email: decryptString(profile.email_ciphertext),
     emailConfirmed: profile.email_confirmed,
-    roles: (roles ?? []).map((row) => row.role as Role),
-    organisationId: (member?.organisation_id as string | undefined) ?? null,
+    roles: roles.map((row) => row.role as Role),
+    organisationId,
   };
 }
 

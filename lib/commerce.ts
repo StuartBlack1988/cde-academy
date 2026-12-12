@@ -1,5 +1,6 @@
 import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd, type AccessSnapshot } from "./access";
-import { loadUser, type AppUser, type Role } from "./accounts";
+import { after } from "next/server";
+import { loadUser, loadUsers, type AppUser, type Role } from "./accounts";
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomPassword, randomToken } from "./crypto";
 import { admin } from "./db";
 import {
@@ -110,6 +111,19 @@ async function courseById(id: string): Promise<Course> {
   const { data, error } = await admin().from("courses").select("*").eq("id", id).single();
   if (error || !data) throw new Error("Course not found");
   return data as Course;
+}
+
+/** Loads the given courses in one query. `known` rows are reused instead of fetched again. */
+async function coursesById(ids: string[], known: Course[] = []): Promise<Map<string, Course>> {
+  const map = new Map(known.map((course) => [course.id, course]));
+  const missing = [...new Set(ids)].filter((id) => !map.has(id));
+  if (missing.length) {
+    const { data, error } = await admin().from("courses").select("*").in("id", missing);
+    if (error) throw new Error(error.message);
+    for (const course of (data ?? []) as Course[]) map.set(course.id, course);
+  }
+  for (const id of ids) if (!map.has(id)) throw new Error("Course not found");
+  return map;
 }
 
 export async function createCheckout(
@@ -571,73 +585,95 @@ async function ownIndividualEnrolment(userId: string, enrolmentId?: string): Pro
 }
 
 export async function studentPortal(user: AppUser) {
-  await syncLearner(user.id);
+  // TalentLMS is slow. Give the progress refresh a moment so fresh numbers usually show,
+  // but never hold the page for it: whatever is left finishes after the response.
+  const sync = syncLearner(user.id).catch((error) => console.error("Learner progress sync failed", error));
+  const settled = await Promise.race([sync.then(() => true), new Promise<false>((resolve) => setTimeout(() => resolve(false), SYNC_WAIT_MS))]);
+  if (!settled) after(() => sync);
   const { data } = await admin().from("enrolments").select("*").eq("user_id", user.id);
-  const enrolments = [];
-  for (const row of (data ?? []) as Enrolment[]) {
-    const course = await courseById(row.course_id);
-    const refund = await refundOffer(user, row);
-    enrolments.push({
-      id: row.id,
-      courseTitle: course.title,
-      courseSlug: course.slug,
-      progress: row.progress_percent,
-      accessEndsAt: row.access_ends_at,
-      accessStartsAt: row.access_starts_at,
-      lmsAccess: row.lms_access,
-      revokeReason: row.revoke_reason,
-      source: row.source,
-      preparing: row.lms_access === "open" && !row.talentlms_user_id,
-      canExtend: row.source === "individual" && canExtend(snapshot(row, false)),
-      extensionPriceCents: course.extension_price_cents,
-      ...refund,
-    });
-  }
+  const rows = (data ?? []) as Enrolment[];
+  const courses = await coursesById(rows.map((row) => row.course_id));
+  const enrolments = await Promise.all(
+    rows.map(async (row) => {
+      const course = courses.get(row.course_id) as Course;
+      const refund = await refundOffer(user, row);
+      return {
+        id: row.id,
+        courseTitle: course.title,
+        courseSlug: course.slug,
+        progress: row.progress_percent,
+        accessEndsAt: row.access_ends_at,
+        accessStartsAt: row.access_starts_at,
+        lmsAccess: row.lms_access,
+        revokeReason: row.revoke_reason,
+        source: row.source,
+        preparing: row.lms_access === "open" && !row.talentlms_user_id,
+        canExtend: row.source === "individual" && canExtend(snapshot(row, false)),
+        extensionPriceCents: course.extension_price_cents,
+        ...refund,
+      };
+    }),
+  );
   return { name: user.name, roles: user.roles, enrolments };
 }
 
+const SYNC_WAIT_MS = 1500;
+
 async function syncLearner(userId: string): Promise<void> {
   const { data } = await admin().from("enrolments").select("*").eq("user_id", userId).eq("lms_access", "open");
-  for (const row of (data ?? []) as Enrolment[]) {
-    if (!row.talentlms_user_id) continue;
-    const course = await courseById(row.course_id);
-    if (!course.talentlms_course_id) continue;
-    try {
-      const progress = await talentProgress(row.talentlms_user_id, course.talentlms_course_id);
-      const completedAt = progress.completed && !row.completed_at ? new Date().toISOString() : row.completed_at;
-      await admin().from("enrolments").update({ progress_percent: progress.percent, completed_at: completedAt }).eq("id", row.id);
-      const updated = { ...row, completed_at: completedAt, progress_percent: progress.percent };
-      const decision = decideAccess(snapshot(updated, await extensionOpen(updated)), new Date());
-      if (decision === "revoke_completed" || decision === "revoke_time") {
-        await revokeEnrolment(updated, decision === "revoke_time" ? "time_ended" : "completed");
+  const rows = ((data ?? []) as Enrolment[]).filter((row) => row.talentlms_user_id);
+  if (rows.length === 0) return;
+  const courses = await coursesById(rows.map((row) => row.course_id));
+  await Promise.all(
+    rows.map(async (row) => {
+      const course = courses.get(row.course_id) as Course;
+      if (!course.talentlms_course_id) return;
+      try {
+        const progress = await talentProgress(row.talentlms_user_id as string, course.talentlms_course_id);
+        const completedAt = progress.completed && !row.completed_at ? new Date().toISOString() : row.completed_at;
+        await admin().from("enrolments").update({ progress_percent: progress.percent, completed_at: completedAt }).eq("id", row.id);
+        const updated = { ...row, completed_at: completedAt, progress_percent: progress.percent };
+        const decision = decideAccess(snapshot(updated, await extensionOpen(updated)), new Date());
+        if (decision === "revoke_completed" || decision === "revoke_time") {
+          await revokeEnrolment(updated, decision === "revoke_time" ? "time_ended" : "completed");
+        }
+      } catch {
+        // Progress refresh is best-effort. The open-course route still enforces access.
       }
-    } catch {
-      // Progress refresh is best-effort. The open-course route still enforces access.
-    }
-  }
+    }),
+  );
 }
 
 async function refundOffer(user: AppUser, enrolment: Enrolment) {
   const empty = { canRefund: false, refundAmountCents: 0, refundStatus: null as string | null };
   if (!enrolment.order_id || enrolment.revoke_reason === "refunded") return empty;
-  const { data: existing } = await admin().from("refund_requests").select("status").eq("enrolment_id", enrolment.id).maybeSingle();
+  const [{ data: existing }, parts] = await Promise.all([
+    admin().from("refund_requests").select("status").eq("enrolment_id", enrolment.id).maybeSingle(),
+    refundPartsFor(user.id, enrolment),
+  ]);
   if (existing) return { ...empty, refundStatus: existing.status as string };
-  const parts = await refundPartsFor(user.id, enrolment);
   if (parts.length === 0) return empty;
   return { canRefund: true, refundAmountCents: refundTotal(parts), refundStatus: null };
 }
 
 async function refundPartsFor(payerId: string, enrolment: Enrolment): Promise<RefundPart[]> {
   if (!enrolment.order_id) return [];
-  const order = await reloadOrder(enrolment.order_id);
+  const [order, { data: extensions }] = await Promise.all([
+    reloadOrder(enrolment.order_id),
+    admin().from("enrolment_extensions").select("order_id").eq("enrolment_id", enrolment.id).eq("source", "payfast"),
+  ]);
   if (order.payer_user_id !== payerId || order.status !== "paid" || !order.pf_payment_id) return [];
   const parts: RefundPart[] = [
     { pfPaymentId: order.pf_payment_id, shareCents: order.unit_amount_cents, percent: order.refund_percent },
   ];
-  const { data: extensions } = await admin().from("enrolment_extensions").select("order_id").eq("enrolment_id", enrolment.id).eq("source", "payfast");
-  for (const extension of extensions ?? []) {
-    if (!extension.order_id) continue;
-    const extra = await reloadOrder(extension.order_id as string);
+  const extensionIds = (extensions ?? []).map((row) => row.order_id as string | null).filter((id): id is string => Boolean(id));
+  const { data: extraRows } = extensionIds.length
+    ? await admin().from("orders").select("*").in("id", extensionIds)
+    : { data: [] };
+  const extras = new Map(((extraRows ?? []) as Order[]).map((row) => [row.id, row]));
+  for (const id of extensionIds) {
+    const extra = extras.get(id);
+    if (!extra) throw new Error("Order not found");
     if (extra.payer_user_id !== payerId || !extra.pf_payment_id) continue;
     const people = extra.metadata.enrolmentIds?.length || 1;
     parts.push({
@@ -782,47 +818,45 @@ async function attachCredit(requestId: string, payer: AppUser, enrolment: Enrolm
 export async function clientPortal(user: AppUser) {
   if (!user.organisationId || !user.roles.includes("client")) throw new Error("Client portal only");
   const orgId = user.organisationId;
-  const { data: org } = await admin().from("organisations").select("*").eq("id", orgId).single();
-  const { data: members } = await admin().from("organisation_members").select("user_id").eq("organisation_id", orgId);
-  const admins = [];
-  for (const member of members ?? []) {
-    const person = await loadUser(member.user_id as string);
-    if (person) admins.push({ id: person.id, name: person.name, username: person.username });
-  }
-  const { data: courses } = await admin().from("courses").select("*").eq("published", true);
-  const { data: pools } = await admin().from("seat_pools").select("*").eq("organisation_id", orgId);
-  const poolViews = [];
-  for (const pool of pools ?? []) {
-    const course = await courseById(pool.course_id as string);
-    poolViews.push({
-      id: pool.id as string,
-      courseTitle: course.title,
-      seatsLeft: pool.seats_left as number,
-      holdUntil: pool.hold_until as string,
-      accessMonths: pool.access_months as number,
-    });
-  }
+  const [{ data: org }, { data: members }, { data: courses }, { data: pools }, { data: orders }] = await Promise.all([
+    admin().from("organisations").select("*").eq("id", orgId).single(),
+    admin().from("organisation_members").select("user_id").eq("organisation_id", orgId),
+    admin().from("courses").select("*").eq("published", true),
+    admin().from("seat_pools").select("*").eq("organisation_id", orgId),
+    admin().from("orders").select("*").eq("organisation_id", orgId).order("created_at", { ascending: false }),
+  ]);
   const poolIds = (pools ?? []).map((pool) => pool.id as string);
-  const { data: seats } = poolIds.length
-    ? await admin().from("seat_assignments").select("*").in("seat_pool_id", poolIds)
+  const [orgAdmins, { data: seats }] = await Promise.all([
+    loadUsers((members ?? []).map((member) => member.user_id as string)),
+    poolIds.length ? admin().from("seat_assignments").select("*").in("seat_pool_id", poolIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+  ]);
+  const admins = orgAdmins.map((person) => ({ id: person.id, name: person.name, username: person.username }));
+  const courseMap = await coursesById(
+    [...(pools ?? []).map((pool) => pool.course_id as string), ...(seats ?? []).map((seat) => seat.course_id as string)],
+    (courses ?? []) as Course[],
+  );
+  const poolViews = (pools ?? []).map((pool) => ({
+    id: pool.id as string,
+    courseTitle: (courseMap.get(pool.course_id as string) as Course).title,
+    seatsLeft: pool.seats_left as number,
+    holdUntil: pool.hold_until as string,
+    accessMonths: pool.access_months as number,
+  }));
+  const learnerIds = [...new Set((seats ?? []).filter((seat) => seat.user_id && seat.status === "accepted").map((seat) => seat.user_id as string))];
+  const { data: learnerEnrolments } = learnerIds.length
+    ? await admin().from("enrolments").select("*").in("user_id", learnerIds)
     : { data: [] };
-  const people = [];
-  for (const seat of seats ?? []) {
-    let progress: number | null = null;
-    let accessEndsAt: string | null = null;
-    let lmsAccess: string | null = null;
-    let enrolmentId: string | null = null;
-    let canRefund = false;
-    let refundAmountCents = 0;
-    if (seat.user_id && seat.status === "accepted") {
-      const { data: enrolment } = await admin()
-        .from("enrolments")
-        .select("*")
-        .eq("user_id", seat.user_id)
-        .eq("course_id", seat.course_id)
-        .maybeSingle();
-      if (enrolment) {
-        const row = enrolment as Enrolment;
+  const enrolmentOf = new Map(((learnerEnrolments ?? []) as Enrolment[]).map((row) => [`${row.user_id}:${row.course_id}`, row]));
+  const people = await Promise.all(
+    (seats ?? []).map(async (seat) => {
+      let progress: number | null = null;
+      let accessEndsAt: string | null = null;
+      let lmsAccess: string | null = null;
+      let enrolmentId: string | null = null;
+      let canRefund = false;
+      let refundAmountCents = 0;
+      const row = seat.user_id && seat.status === "accepted" ? enrolmentOf.get(`${seat.user_id}:${seat.course_id}`) : undefined;
+      if (row) {
         progress = row.progress_percent;
         accessEndsAt = row.access_ends_at;
         lmsAccess = row.revoke_reason ?? row.lms_access;
@@ -831,25 +865,24 @@ export async function clientPortal(user: AppUser) {
         canRefund = offer.canRefund;
         refundAmountCents = offer.refundAmountCents;
       }
-    }
-    const course = await courseById(seat.course_id as string);
-    people.push({
-      id: seat.id as string,
-      name: decryptString(seat.name_ciphertext as string),
-      email: decryptString(seat.email_ciphertext as string),
-      status: seat.status as string,
-      courseTitle: course.title,
-      courseSlug: course.slug,
-      progress,
-      accessEndsAt,
-      lmsAccess,
-      enrolmentId,
-      canRefund,
-      refundAmountCents,
-      extensionPriceCents: course.extension_price_cents,
-    });
-  }
-  const { data: orders } = await admin().from("orders").select("*").eq("organisation_id", orgId).order("created_at", { ascending: false });
+      const course = courseMap.get(seat.course_id as string) as Course;
+      return {
+        id: seat.id as string,
+        name: decryptString(seat.name_ciphertext as string),
+        email: decryptString(seat.email_ciphertext as string),
+        status: seat.status as string,
+        courseTitle: course.title,
+        courseSlug: course.slug,
+        progress,
+        accessEndsAt,
+        lmsAccess,
+        enrolmentId,
+        canRefund,
+        refundAmountCents,
+        extensionPriceCents: course.extension_price_cents,
+      };
+    }),
+  );
   return {
     name: user.name,
     roles: user.roles,
@@ -1156,18 +1189,30 @@ export async function saveBillingEmail(user: AppUser, email: string): Promise<vo
 }
 
 export async function adminHome() {
-  const { data: courses } = await admin().from("courses").select("*").order("title");
-  const { data: orders } = await admin().from("orders").select("*").order("created_at", { ascending: false }).limit(100);
-  const { data: refunds } = await admin().from("refund_requests").select("*").order("created_at", { ascending: false }).limit(100);
-  const { data: users } = await admin().from("profiles").select("id, username").limit(100);
-  const people = [];
-  for (const row of users ?? []) {
-    const person = await loadUser(row.id as string);
-    if (person) people.push({ id: person.id, username: person.username, name: person.name, email: person.email, roles: person.roles });
-  }
-  const config = await settings();
-  const { data: xero } = await admin().from("xero_connections").select("pays_tax, sales_tax_type, tax_rates").eq("id", 1).maybeSingle();
-  const { data: pools } = await admin().from("seat_pools").select("id, hold_until, seats_left, course_id").order("hold_until").limit(50);
+  const [
+    { data: courses },
+    { data: orders },
+    { data: refunds },
+    { data: users },
+    config,
+    { data: xero },
+    { data: pools },
+  ] = await Promise.all([
+    admin().from("courses").select("*").order("title"),
+    admin().from("orders").select("*").order("created_at", { ascending: false }).limit(100),
+    admin().from("refund_requests").select("*").order("created_at", { ascending: false }).limit(100),
+    admin().from("profiles").select("id").limit(100),
+    settings(),
+    admin().from("xero_connections").select("pays_tax, sales_tax_type, tax_rates").eq("id", 1).maybeSingle(),
+    admin().from("seat_pools").select("id, hold_until, seats_left, course_id").order("hold_until").limit(50),
+  ]);
+  const people = (await loadUsers((users ?? []).map((row) => row.id as string))).map((person) => ({
+    id: person.id,
+    username: person.username,
+    name: person.name,
+    email: person.email,
+    roles: person.roles,
+  }));
   return {
     courses: courses ?? [],
     orders: orders ?? [],
@@ -1179,8 +1224,8 @@ export async function adminHome() {
   };
 }
 
-export async function saveCourse(input: {
-  id: string;
+export type CourseInput = {
+  slug: string;
   title: string;
   summary: string;
   overview: string;
@@ -1190,28 +1235,48 @@ export async function saveCourse(input: {
   extensionPriceCents: number;
   accessMonths: number;
   refundPercent: number;
+  cpdPoints: number;
   talentlmsCourseId: string;
   published: boolean;
-}): Promise<void> {
+};
+
+function courseColumns(input: CourseInput, landing: Landing) {
+  return {
+    slug: input.slug,
+    title: input.title,
+    summary: input.summary,
+    landing,
+    individual_price_cents: input.individualPriceCents,
+    seat_price_cents: input.seatPriceCents,
+    extension_price_cents: input.extensionPriceCents,
+    access_months: input.accessMonths,
+    refund_percent: input.refundPercent,
+    cpd_points: input.cpdPoints,
+    talentlms_course_id: input.talentlmsCourseId,
+    published: input.published,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function courseWriteError(error: { code?: string; message: string }): Error {
+  if (error.code === "23505") return new Error("Another course already uses that web address (slug). Choose a different one.");
+  return new Error(error.message);
+}
+
+/** Creates a course and returns its id. Modules and testimonials start empty. */
+export async function createCourse(input: CourseInput): Promise<string> {
+  const landing: Landing = { overview: input.overview, accreditation: input.accreditation };
+  const { data, error } = await admin().from("courses").insert(courseColumns(input, landing)).select("id").single();
+  if (error) throw courseWriteError(error);
+  return data.id as string;
+}
+
+/** Updates a course, keeping landing-page content (modules, testimonials) that this form does not edit. */
+export async function saveCourse(input: CourseInput & { id: string }): Promise<void> {
   const course = await courseById(input.id);
-  const landing = { ...(course.landing ?? {}), overview: input.overview, accreditation: input.accreditation };
-  const { error } = await admin()
-    .from("courses")
-    .update({
-      title: input.title,
-      summary: input.summary,
-      landing,
-      individual_price_cents: input.individualPriceCents,
-      seat_price_cents: input.seatPriceCents,
-      extension_price_cents: input.extensionPriceCents,
-      access_months: input.accessMonths,
-      refund_percent: input.refundPercent,
-      talentlms_course_id: input.talentlmsCourseId,
-      published: input.published,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", input.id);
-  if (error) throw new Error(error.message);
+  const landing: Landing = { ...(course.landing ?? {}), overview: input.overview, accreditation: input.accreditation };
+  const { error } = await admin().from("courses").update(courseColumns(input, landing)).eq("id", input.id);
+  if (error) throw courseWriteError(error);
 }
 
 export async function saveSettings(input: { seatHoldMonths: number; clearingCode: string; salesTaxType?: string }): Promise<void> {

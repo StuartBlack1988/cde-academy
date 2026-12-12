@@ -1,16 +1,18 @@
 import { NextResponse } from "next/server";
+import { cache } from "react";
 import { loadUser, type AppUser } from "./accounts";
 import { isSupabaseConfigured } from "./db";
 import { rateLimit } from "./rate-limit";
 import { authClient } from "./supabase/server";
 
-export async function viewer(): Promise<AppUser | null> {
+// Cached per request, so a page and its layout or helpers that each ask share one lookup.
+export const viewer = cache(async (): Promise<AppUser | null> => {
   if (!isSupabaseConfigured()) return null;
   const supabase = await authClient();
   const { data } = await supabase.auth.getUser();
   if (!data.user) return null;
   return loadUser(data.user.id);
-}
+});
 
 export function jsonError(error: unknown, status = 400) {
   const message = error instanceof Error ? error.message : "Something went wrong";

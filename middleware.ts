@@ -75,8 +75,11 @@ export async function middleware(request: NextRequest) {
     },
   });
 
-  const { data } = await supabase.auth.getUser();
-  const user = data.user;
+  // getClaims refreshes the session like getUser, but checks the JWT locally when the project
+  // signs with asymmetric keys, instead of calling Supabase Auth on every request. Pages and
+  // API routes still call viewer(), which asks Supabase Auth, before showing or changing data.
+  const { data } = await supabase.auth.getClaims();
+  const user = data?.claims?.sub ? data.claims : null;
   if (!user && !isPublic(pathname)) {
     if (pathname.startsWith("/api/")) {
       return NextResponse.json({ error: "Sign in required" }, { status: 401 });
