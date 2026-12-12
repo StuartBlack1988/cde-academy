@@ -195,7 +195,7 @@ export default async function CoursePage({
                 </ul>
                 <div className="mt-6">
                   {user?.roles.includes("client") ? (
-                    <Link className="btn secondary no-underline" href="/client#seats">
+                    <Link className="btn secondary no-underline" href="/client#buy">
                       Buy seats in the client portal
                     </Link>
                   ) : (

@@ -1,79 +1,185 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { PortalHeader, rands } from "@/components/chrome";
+import { PortalHeader, months, rands } from "@/components/chrome";
 import { ActionForm, PayButton } from "@/components/pay-form";
+import { ExtendPay } from "@/components/seat-extend";
+import { LmsBadge, seatDate } from "@/components/seats";
 import { assertRole, studentPortal } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
-import { Notice, StatusBadge } from "@/components/ui";
+import { Chip, Notice, StatusBadge } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
-export default async function StudentPage({ searchParams }: { searchParams: Promise<{ notice?: string; paid?: string }> }) {
+type Data = Awaited<ReturnType<typeof studentPortal>>;
+
+export default async function StudentPage({ searchParams }: { searchParams: Promise<{ notice?: string; paid?: string; tab?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
   if (!user.roles.includes("student")) redirect("/choose-portal");
   assertRole(user, "student");
   const query = await searchParams;
+  const tab = query.tab === "courses" ? "courses" : "my-courses";
   const data = await studentPortal(user);
   return (
     <>
-      <PortalHeader title="Student portal" name={data.name} roles={data.roles} portal="student" />
-      <main id="main" className="mx-auto max-w-6xl px-4 py-8">
-        <div id="courses" className="grid gap-4">
+      <PortalHeader title="Student portal" name={data.name} roles={data.roles} portal="student" active={tab} />
+      <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
         {query.notice ? <Notice>{query.notice}</Notice> : null}
         {query.paid ? <Notice tone="success">Payment received. If the course is still being prepared, refresh in a moment.</Notice> : null}
-        {data.enrolments.length === 0 ? (
-          <div className="card">
-            <p>You are not enrolled on a course yet.</p>
-            <Link className="btn mt-4 no-underline" href="/">
-              View courses
-            </Link>
-          </div>
-        ) : (
-          data.enrolments.map((enrolment) => (
-            <article key={enrolment.id} className="card grid gap-3">
-              <h2 className="text-xl font-semibold text-navy">{enrolment.courseTitle}</h2>
-              <p>Progress {enrolment.progress}%</p>
-              <p className="flex flex-wrap items-center gap-3">
-                <StatusBadge status={enrolment.revokeReason ?? enrolment.lmsAccess} prefix="Access" />
-                <span>Access until {new Date(enrolment.accessEndsAt).toLocaleDateString("en-ZA")}</span>
-              </p>
-              {enrolment.preparing ? <p>Payment was received and access is being prepared.</p> : null}
-              {enrolment.lmsAccess === "open" && !enrolment.preparing && !enrolment.revokeReason ? (
-                <a className="btn w-fit no-underline" href={`/api/lms/open?enrolment=${enrolment.id}`}>
-                  Open course
-                </a>
-              ) : null}
-              {enrolment.canExtend ? (
-                <div>
-                  <p className="mb-2">Extend by one month for {rands(enrolment.extensionPriceCents)}.</p>
-                  <PayButton
-                    label="Pay for one more month"
-                    endpoint="/api/student"
-                    body={{ action: "extend", enrolmentId: enrolment.id, courseSlug: enrolment.courseSlug, months: 1 }}
-                  />
-                </div>
-              ) : null}
-              {enrolment.canRefund ? (
+        {tab === "my-courses" ? <MyCourses data={data} /> : <AvailableCourses data={data} />}
+      </main>
+    </>
+  );
+}
+
+/** One card per seat the student holds, whether they bought it or an organisation gave it to them. */
+function MyCourses({ data }: { data: Data }) {
+  if (data.enrolments.length === 0) {
+    return (
+      <div className="card grid justify-items-start gap-4">
+        <p>You do not have a seat on a course yet.</p>
+        <Link className="btn no-underline" href="?tab=courses">
+          Browse courses
+        </Link>
+      </div>
+    );
+  }
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      {data.enrolments.map((enrolment) => {
+        const progress = Math.min(100, Math.max(0, enrolment.liveProgress));
+        const fromOrg = enrolment.source === "org_seat";
+        return (
+          <article key={enrolment.id} className="card grid content-start gap-4">
+            <header className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-semibold text-navy">{enrolment.courseTitle}</h2>
+                <p className="text-sm text-ink/75">{fromOrg ? `Seat from ${enrolment.organisationName || "your organisation"}` : "Bought by you"}</p>
+              </div>
+              <LmsBadge status={enrolment.lms} />
+            </header>
+
+            <div>
+              <div className="flex justify-between text-sm">
+                <span>Progress</span>
+                <span className="font-semibold">{enrolment.liveProgress}%</span>
+              </div>
+              <div
+                className="mt-1 h-2 overflow-hidden rounded-full bg-mist"
+                role="progressbar"
+                aria-label={`Progress on ${enrolment.courseTitle}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progress}
+              >
+                <div className="h-full rounded-full bg-blue" style={{ width: `${progress}%` }} />
+              </div>
+            </div>
+
+            <p className="flex flex-wrap items-center gap-3 text-sm">
+              <StatusBadge status={enrolment.revokeReason ?? enrolment.lmsAccess} prefix="Access" />
+              <span>
+                {new Date(enrolment.accessEndsAt).getTime() > Date.now() ? "Access until" : "Access ended"} {seatDate(enrolment.accessEndsAt)}
+              </span>
+            </p>
+
+            {enrolment.preparing ? <p>Payment was received and access is being prepared.</p> : null}
+            {enrolment.lmsAccess === "open" && !enrolment.preparing && !enrolment.revokeReason ? (
+              <a className="btn w-fit no-underline" href={`/api/lms/open?enrolment=${enrolment.id}`}>
+                Open course
+              </a>
+            ) : null}
+
+            {enrolment.canExtend ? (
+              <div className="grid gap-2 border-t border-line pt-4">
+                <p className="text-sm">Extend your access for {rands(enrolment.extensionPriceCents)} a month.</p>
+                <ExtendPay
+                  id={enrolment.id}
+                  learner={data.name}
+                  endpoint="/api/student"
+                  body={{ action: "extend", enrolmentId: enrolment.id, courseSlug: enrolment.courseSlug }}
+                  monthPriceCents={enrolment.extensionPriceCents}
+                  align="start"
+                />
+              </div>
+            ) : enrolment.canRequestExtension ? (
+              <div className="grid gap-2 border-t border-line pt-4">
+                <p className="text-sm">Need more time? We will email {enrolment.organisationName || "your organisation"}&rsquo;s admins to ask them to extend your seat.</p>
                 <ActionForm
                   endpoint="/api/student"
-                  body={{ action: "refund", enrolmentId: enrolment.id }}
-                  label={`Request a refund of ${rands(enrolment.refundAmountCents)}`}
-                  confirmText="Request this refund? An admin still has to process it."
+                  body={{ action: "request-extension", enrolmentId: enrolment.id }}
+                  label="Request extension"
                   pendingLabel="Sending…"
+                  confirmText={`Email ${enrolment.organisationName || "your organisation"}'s admins to ask for more time on this course?`}
                   variant="secondary"
+                  compact
                 />
-              ) : null}
-              {enrolment.refundStatus ? (
-                <p className="flex items-center gap-2">
-                  Refund <StatusBadge status={enrolment.refundStatus} prefix="Refund" />
-                </p>
-              ) : null}
-            </article>
-          ))
-        )}
+              </div>
+            ) : null}
+
+            {enrolment.canRefund ? (
+              <ActionForm
+                endpoint="/api/student"
+                body={{ action: "refund", enrolmentId: enrolment.id }}
+                label={`Request a refund of ${rands(enrolment.refundAmountCents)}`}
+                confirmText="Request this refund? An admin still has to process it."
+                pendingLabel="Sending…"
+                variant="secondary"
+                compact
+              />
+            ) : null}
+            {enrolment.refundStatus ? (
+              <p className="flex items-center gap-2 text-sm">
+                Refund <StatusBadge status={enrolment.refundStatus} prefix="Refund" />
+              </p>
+            ) : null}
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Published courses this student has never had a seat on, to buy as an individual. */
+function AvailableCourses({ data }: { data: Data }) {
+  return (
+    <>
+      {!data.emailConfirmed ? <Notice>Confirm your email before paying. Use the link we sent you.</Notice> : null}
+      {data.available.length === 0 ? (
+        <div className="card grid justify-items-start gap-4">
+          <p>You already have a seat on every course we offer.</p>
+          <Link className="btn secondary no-underline" href="?tab=my-courses">
+            Go to my courses
+          </Link>
         </div>
-      </main>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {data.available.map((course) => (
+            <article key={course.slug} className="card grid content-start gap-4">
+              <header>
+                <h2 className="text-xl font-semibold text-navy">{course.title}</h2>
+                {course.summary ? <p className="mt-2 text-ink/85">{course.summary}</p> : null}
+              </header>
+              <div className="flex flex-wrap gap-2">
+                <Chip>{months(course.accessMonths)} access</Chip>
+                {course.cpdPoints ? <Chip>{course.cpdPoints} CPD points</Chip> : null}
+                <Chip>Extensions {rands(course.extensionPriceCents)} / month</Chip>
+              </div>
+              <p className="text-2xl font-semibold text-navy">{rands(course.individualPriceCents)}</p>
+              <div className="flex flex-wrap items-start gap-3 border-t border-line pt-4">
+                <PayButton
+                  label="Sign up and pay"
+                  endpoint="/api/checkout"
+                  body={{ courseSlug: course.slug, kind: "individual", quantity: 1 }}
+                />
+                <Link className="btn secondary no-underline" href={`/courses/${course.slug}`}>
+                  Course details
+                </Link>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
     </>
   );
 }

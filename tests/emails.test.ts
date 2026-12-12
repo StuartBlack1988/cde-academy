@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { formatRands, seatInviteEmail, setPasswordEmail } from "../lib/emails.ts";
+import { formatRands, seatExtensionRequestEmail, seatInviteEmail, setPasswordEmail } from "../lib/emails.ts";
 
 describe("emails", () => {
   it("escapes names so they cannot add HTML or links", () => {
@@ -37,5 +37,23 @@ describe("emails", () => {
     });
     assert.match(email.subject, /Test Clinic A/);
     assert.ok(email.html.includes("Foundation Course"));
+  });
+
+  it("tells the organisation who wants more time and links to the client portal", () => {
+    const email = seatExtensionRequestEmail({
+      learnerName: "<b>Ann</b>",
+      learnerEmail: "ann@example.com",
+      courseTitle: "Foundation Course",
+      organisation: "Test Clinic A",
+      accessEndsAt: "2027-01-31T00:00:00Z",
+      progress: 40,
+      monthPriceCents: 150000,
+      origin: "https://site.example",
+    });
+    assert.match(email.subject, /Foundation Course/);
+    assert.ok(email.html.includes("ann@example.com"));
+    assert.ok(email.html.includes("40%"));
+    assert.ok(email.html.includes('href="https://site.example/client#seats"'));
+    assert.ok(!email.html.includes("<b>Ann</b>"));
   });
 });

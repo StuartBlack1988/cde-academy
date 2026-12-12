@@ -5,7 +5,8 @@ import { ActionForm } from "@/components/pay-form";
 import { SeatExtension } from "@/components/admin-seats";
 import { adminHome, adminSeats, type AdminSeat } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
-import { Badge, Notice, StatusBadge, TableWrap, humanise } from "@/components/ui";
+import { LmsBadge, ProgressCell, seatDate } from "@/components/seats";
+import { Notice, StatusBadge, TableWrap, humanise } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -149,7 +150,6 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
 }
 
 function SeatsPanel({ seats }: { seats: AdminSeat[] }) {
-  const date = (value: string) => new Date(value).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" });
   return (
     <section className="card grid gap-4">
       <div>
@@ -187,31 +187,16 @@ function SeatsPanel({ seats }: { seats: AdminSeat[] }) {
                   </td>
                   <td>
                     <StatusBadge status={seat.seatStatus} prefix="Seat" />
-                    <div className="mt-1 whitespace-nowrap text-xs text-ink/70">Invited {date(seat.invitedAt)}</div>
+                    <div className="mt-1 whitespace-nowrap text-xs text-ink/70">Invited {seatDate(seat.invitedAt)}</div>
                   </td>
                   <td className="num">
-                    {seat.progress === null ? (
-                      <span className="text-ink/60" aria-label="No progress yet">—</span>
-                    ) : (
-                      <div className="grid justify-items-end gap-1">
-                        <span className="font-semibold">{seat.progress}%</span>
-                        <span aria-hidden="true" className="block h-1.5 w-20 overflow-hidden rounded-full bg-mist">
-                          <span className="block h-full rounded-full bg-blue" style={{ width: `${Math.min(100, Math.max(0, seat.progress))}%` }} />
-                        </span>
-                      </div>
-                    )}
+                    <ProgressCell percent={seat.progress} />
                   </td>
                   <td>
-                    {seat.lms === "active" ? (
-                      <Badge tone="success"><span className="sr-only">TalentLMS: </span>Active</Badge>
-                    ) : seat.lms === "inactive" ? (
-                      <Badge tone="neutral"><span className="sr-only">TalentLMS: </span>Inactive</Badge>
-                    ) : (
-                      <Badge tone="warning"><span className="sr-only">TalentLMS: </span>Unknown</Badge>
-                    )}
+                    <LmsBadge status={seat.lms} />
                   </td>
                   <td className="whitespace-nowrap">
-                    {seat.accessEndsAt ? date(seat.accessEndsAt) : <span className="text-ink/60">—</span>}
+                    {seat.accessEndsAt ? seatDate(seat.accessEndsAt) : <span className="text-ink/60">—</span>}
                     {seat.revokeReason ? <div className="mt-1"><StatusBadge status={seat.revokeReason} prefix="Ended because" /></div> : null}
                   </td>
                   <td className="text-right">

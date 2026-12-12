@@ -63,10 +63,13 @@ const labels: Record<Role, string> = { admin: "Admin", client: "Client", student
 
 type Portal = "student" | "client" | "admin";
 
+// Portals whose sections are separate tabs (?tab=…), and the tab shown when none is chosen.
+const defaultTab: Partial<Record<Portal, string>> = { admin: "courses", student: "my-courses" };
+
 const portalLinks: Record<Portal, [string, string][]> = {
   client: [
+    ["#buy", "Buy seats"],
     ["#seats", "Seats"],
-    ["#people", "People"],
     ["#payments", "Payments"],
   ],
   admin: [
@@ -77,7 +80,10 @@ const portalLinks: Record<Portal, [string, string][]> = {
     ["?tab=users", "Users"],
     ["?tab=settings", "Settings"],
   ],
-  student: [["#courses", "My courses"]],
+  student: [
+    ["?tab=my-courses", "My courses"],
+    ["?tab=courses", "Courses"],
+  ],
 };
 
 /**
@@ -96,7 +102,7 @@ export function PortalHeader({
   name: string;
   roles: Role[];
   portal?: Portal;
-  /** The current admin tab, e.g. "orders"; highlighted and marked aria-current. */
+  /** The current tab of a tabbed portal, e.g. "orders"; highlighted and marked aria-current. */
   active?: string;
   eyebrow?: string;
 }) {
@@ -135,7 +141,8 @@ export function PortalHeader({
             <nav aria-label={`${title} sections`} className="-mx-4 mt-4 overflow-x-auto px-4">
               <ul className="flex min-w-max gap-1">
                 {links.map(([href, label]) => {
-                  const current = portal === "admin" && href === `?tab=${active ?? "courses"}`;
+                  const fallback = portal ? defaultTab[portal] : undefined;
+                  const current = Boolean(fallback) && href === `?tab=${active ?? fallback}`;
                   return (
                     <li key={href}>
                       <a

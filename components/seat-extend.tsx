@@ -1,0 +1,44 @@
+"use client";
+
+import { useState } from "react";
+import { PayButton } from "./pay-form";
+
+const choices = [1, 2, 3, 6, 12];
+
+/** Inline "choose months, pay with PayFast" control for a seat row. */
+export function ExtendPay({
+  id,
+  learner,
+  endpoint,
+  body,
+  monthPriceCents,
+  align = "end",
+}: {
+  id: string;
+  learner: string;
+  endpoint: string;
+  /** Everything the endpoint needs except `months`. */
+  body: Record<string, unknown>;
+  monthPriceCents: number;
+  /** "end" for table rows, "start" inside cards. */
+  align?: "start" | "end";
+}) {
+  const [months, setMonths] = useState(1);
+  const selectId = `extend-${id}`;
+  const total = `R${((monthPriceCents * months) / 100).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return (
+    <div className={`flex flex-wrap items-start gap-2 ${align === "end" ? "justify-end" : "justify-start"}`}>
+      <label htmlFor={selectId} className="sr-only">
+        Extension length for {learner}
+      </label>
+      <select id={selectId} className="w-auto py-1.5 text-sm" value={months} onChange={(event) => setMonths(Number(event.target.value))}>
+        {choices.map((count) => (
+          <option key={count} value={count}>
+            {count} mo
+          </option>
+        ))}
+      </select>
+      <PayButton label={`Extend · ${total}`} endpoint={endpoint} body={{ ...body, months }} variant="secondary" />
+    </div>
+  );
+}

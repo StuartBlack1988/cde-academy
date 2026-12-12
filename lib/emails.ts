@@ -386,6 +386,38 @@ export function seatInviteEmail(input: {
   });
 }
 
+/** Sent to an organisation's client admins when a learner on one of its seats asks for more time. */
+export function seatExtensionRequestEmail(input: {
+  learnerName: string;
+  learnerEmail: string;
+  courseTitle: string;
+  organisation: string;
+  accessEndsAt: string;
+  progress: number;
+  monthPriceCents: number;
+  origin?: string;
+}): Email {
+  const site = siteUrl(input.origin);
+  return layout({
+    subject: `${input.learnerName} has asked for more time on ${input.courseTitle}`,
+    preview: `${input.learnerName} would like you to extend their access.`,
+    heading: "A learner has asked for an extension",
+    origin: input.origin,
+    blocks: [
+      p(`${input.learnerName} is on a seat that ${input.organisation} assigned, and has asked for their course access to be extended.`),
+      facts(
+        ["Learner", `${input.learnerName} (${input.learnerEmail})`],
+        ["Course", input.courseTitle],
+        ["Progress", `${input.progress}%`],
+        [new Date(input.accessEndsAt).getTime() > Date.now() ? "Access ends" : "Access ended", formatDate(input.accessEndsAt)],
+        ["Extension price", `${formatRands(input.monthPriceCents)} per month`],
+      ),
+      ...(site ? [button("Extend in the client portal", `${site}/client#seats`)] : []),
+      note("Nothing is charged until you pay for the extension in the client portal. If you do not want to extend, you can ignore this email."),
+    ],
+  });
+}
+
 /** Sent to someone who tried to do something that is already done (already enrolled or invited). */
 export function noticeEmail(input: { subject: string; heading: string; message: string; origin?: string }): Email {
   return layout({

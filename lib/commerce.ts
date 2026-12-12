@@ -10,6 +10,7 @@ import {
   refundDeclinedEmail,
   refundProcessedEmail,
   refundRequestedEmail,
+  seatExtensionRequestEmail,
   seatInviteEmail,
 } from "./emails";
 import { sendMail } from "./mailer";
@@ -606,7 +607,20 @@ export async function studentPortal(user: AppUser) {
   if (!settled) after(() => sync);
   const { data } = await admin().from("enrolments").select("*").eq("user_id", user.id);
   const rows = (data ?? []) as Enrolment[];
-  const courses = await coursesById(rows.map((row) => row.course_id));
+  const orgIds = [...new Set(rows.map((row) => row.organisation_id).filter((id): id is string => Boolean(id)))];
+  const [{ data: published }, { data: openInvites }, { data: orgs }] = await Promise.all([
+    admin().from("courses").select("*").eq("published", true).order("title"),
+    admin().from("seat_assignments").select("course_id").eq("email_hash", emailHash(normaliseEmail(user.email))).eq("status", "invited"),
+    orgIds.length ? admin().from("organisations").select("id, name").in("id", orgIds) : Promise.resolve({ data: [] as { id: string; name: string }[] }),
+  ]);
+  const courses = await coursesById(rows.map((row) => row.course_id), (published ?? []) as Course[]);
+  // Courses to offer: published, and never a seat for this person (no enrolment, no open invite).
+  const taken = new Set([...rows.map((row) => row.course_id), ...(openInvites ?? []).map((invite) => invite.course_id as string)]);
+  const available = ((published ?? []) as Course[])
+    .filter((course) => !taken.has(course.id))
+    .map((course) => ({ ...publicCourse(course), refundPercent: course.refund_percent }));
+  const orgName = new Map((orgs ?? []).map((org) => [org.id as string, org.name as string]));
+  const live = await liveLmsStatus(rows, courses, PORTAL_TALENT_WAIT_MS);
   const enrolments = await Promise.all(
     rows.map(async (row) => {
       const course = courses.get(row.course_id) as Course;
@@ -623,15 +637,55 @@ export async function studentPortal(user: AppUser) {
         source: row.source,
         preparing: row.lms_access === "open" && !row.talentlms_user_id,
         canExtend: row.source === "individual" && canExtend(snapshot(row, false)),
+        canRequestExtension: row.source === "org_seat" && Boolean(row.organisation_id) && canExtend(snapshot(row, false)),
+        organisationName: row.organisation_id ? (orgName.get(row.organisation_id) ?? "") : "",
+        lms: live.get(row.id)?.lms ?? ("unknown" as LmsStatus),
+        liveProgress: live.get(row.id)?.progress ?? row.progress_percent,
         extensionPriceCents: course.extension_price_cents,
         ...refund,
       };
     }),
   );
-  return { name: user.name, roles: user.roles, enrolments };
+  return { name: user.name, roles: user.roles, emailConfirmed: user.emailConfirmed, enrolments, available };
 }
 
 const SYNC_WAIT_MS = 1500;
+const PORTAL_TALENT_WAIT_MS = 4000;
+
+/**
+ * A learner on an organisation seat asks for more time: emails the organisation's client
+ * admins, who can then pay for the extension in the client portal.
+ */
+export async function requestSeatExtension(user: AppUser, enrolmentId: string, origin: string): Promise<void> {
+  const enrolment = await enrolmentVisibleToStudent(user.id, enrolmentId);
+  if (enrolment.source !== "org_seat" || !enrolment.organisation_id) throw new Error("This course is yours to extend. Use Pay for an extension instead.");
+  if (!canExtend(snapshot(enrolment, false))) throw new Error("This course cannot be extended");
+  const [course, { data: members }, organisation] = await Promise.all([
+    courseById(enrolment.course_id),
+    admin().from("organisation_members").select("user_id").eq("organisation_id", enrolment.organisation_id),
+    organisationName(enrolment.organisation_id),
+  ]);
+  const clientAdmins = (await loadUsers((members ?? []).map((row) => row.user_id as string))).filter(
+    (person) => person.roles.includes("client") && person.id !== user.id,
+  );
+  if (clientAdmins.length === 0) throw new Error("Your organisation has no admin to ask. Please contact CDE Academy.");
+  const email = seatExtensionRequestEmail({
+    learnerName: user.name,
+    learnerEmail: user.email,
+    courseTitle: course.title,
+    organisation: organisation ?? "your organisation",
+    accessEndsAt: enrolment.access_ends_at,
+    progress: enrolment.progress_percent,
+    monthPriceCents: course.extension_price_cents,
+    origin,
+  });
+  await Promise.all(clientAdmins.map((person) => sendMail({ to: person.email, ...email })));
+  await admin().from("audit_log").insert({
+    actor_id: user.id,
+    action: "seat_extension_requested",
+    detail: { enrolmentId, organisationId: enrolment.organisation_id, notified: clientAdmins.length },
+  });
+}
 
 async function syncLearner(userId: string): Promise<void> {
   const { data } = await admin().from("enrolments").select("*").eq("user_id", userId).eq("lms_access", "open");
@@ -861,6 +915,10 @@ export async function clientPortal(user: AppUser) {
     ? await admin().from("enrolments").select("*").in("user_id", learnerIds)
     : { data: [] };
   const enrolmentOf = new Map(((learnerEnrolments ?? []) as Enrolment[]).map((row) => [`${row.user_id}:${row.course_id}`, row]));
+  const takenUp = (seats ?? [])
+    .map((seat) => (seat.user_id && seat.status === "accepted" ? enrolmentOf.get(`${seat.user_id}:${seat.course_id}`) : undefined))
+    .filter((row): row is Enrolment => Boolean(row));
+  const live = await liveLmsStatus(takenUp, courseMap, PORTAL_TALENT_WAIT_MS);
   const people = await Promise.all(
     (seats ?? []).map(async (seat) => {
       let progress: number | null = null;
@@ -869,9 +927,14 @@ export async function clientPortal(user: AppUser) {
       let enrolmentId: string | null = null;
       let canRefund = false;
       let refundAmountCents = 0;
+      let lms: LmsStatus = "inactive";
+      let canExtendSeat = false;
       const row = seat.user_id && seat.status === "accepted" ? enrolmentOf.get(`${seat.user_id}:${seat.course_id}`) : undefined;
       if (row) {
-        progress = row.progress_percent;
+        const status = live.get(row.id);
+        progress = status?.progress ?? row.progress_percent;
+        lms = status?.lms ?? "unknown";
+        canExtendSeat = canExtend(snapshot(row, false));
         accessEndsAt = row.access_ends_at;
         lmsAccess = row.revoke_reason ?? row.lms_access;
         enrolmentId = row.id;
@@ -893,10 +956,14 @@ export async function clientPortal(user: AppUser) {
         enrolmentId,
         canRefund,
         refundAmountCents,
+        lms,
+        canExtend: canExtendSeat,
+        invitedAt: seat.invited_at as string,
         extensionPriceCents: course.extension_price_cents,
       };
     }),
   );
+  people.sort((a, b) => b.invitedAt.localeCompare(a.invitedAt));
   return {
     name: user.name,
     roles: user.roles,
@@ -1252,7 +1319,7 @@ export type AdminSeat = {
   /** From TalentLMS when it answered, otherwise the last synced value. Null before the seat is taken up. */
   progress: number | null;
   /** Whether TalentLMS has the learner active and enrolled on the course; "unknown" when it could not be asked. */
-  lms: "active" | "inactive" | "unknown";
+  lms: LmsStatus;
   canExtend: boolean;
 };
 
@@ -1281,38 +1348,18 @@ export async function adminSeats(): Promise<AdminSeat[]> {
   const orgName = new Map((orgs ?? []).map((org) => [org.id as string, org.name as string]));
   const enrolmentOf = new Map(((enrolments ?? []) as Enrolment[]).map((row) => [`${row.user_id}:${row.course_id}`, row]));
 
-  // Ask TalentLMS once per learner, a few at a time, and never let it hold the page for long.
-  const talentIds = [
-    ...new Set(
-      rows
-        .map((seat) => (seat.user_id ? enrolmentOf.get(`${seat.user_id}:${seat.course_id}`)?.talentlms_user_id : null))
-        .filter((id): id is string => Boolean(id)),
-    ),
-  ];
-  const talentStates = new Map<string, TalentSeatState | null>();
-  if (talentConfigured()) {
-    await withTimeout(
-      eachLimited(talentIds, 6, async (id) => {
-        talentStates.set(id, await talentUserState(id).catch(() => null));
-      }),
-      TALENT_LOOKUP_MS,
-    );
-  }
+  const live = await liveLmsStatus(
+    rows.map((seat) => (seat.user_id ? enrolmentOf.get(`${seat.user_id}:${seat.course_id}`) : undefined)).filter((row): row is Enrolment => Boolean(row)),
+    courses,
+    TALENT_LOOKUP_MS,
+  );
 
   return rows.map((seat) => {
     const course = courses.get(seat.course_id as string) as Course;
     const enrolment = seat.user_id ? enrolmentOf.get(`${seat.user_id}:${seat.course_id}`) : undefined;
-    let lms: AdminSeat["lms"] = "inactive";
-    let progress: number | null = enrolment ? enrolment.progress_percent : null;
-    if (enrolment?.talentlms_user_id && course.talentlms_course_id) {
-      const state = talentStates.get(enrolment.talentlms_user_id);
-      if (!state) lms = "unknown";
-      else {
-        const percent = state.courses.get(course.talentlms_course_id);
-        lms = state.userActive && percent !== undefined ? "active" : "inactive";
-        if (percent !== undefined) progress = percent;
-      }
-    }
+    const status = enrolment ? live.get(enrolment.id) : undefined;
+    const lms: LmsStatus = status?.lms ?? "inactive";
+    const progress: number | null = status ? status.progress : null;
     return {
       id: seat.id as string,
       name: decryptString(seat.name_ciphertext as string),
@@ -1329,6 +1376,47 @@ export async function adminSeats(): Promise<AdminSeat[]> {
       canExtend: enrolment ? canExtend(snapshot(enrolment, false)) : false,
     };
   });
+}
+
+export type LmsStatus = "active" | "inactive" | "unknown";
+
+/**
+ * Live TalentLMS state for each enrolment: one call per TalentLMS user, a few at a time, and
+ * never holding the page past `waitMs`. Active means the user is active in TalentLMS and still
+ * enrolled on the course. Progress falls back to the last synced figure when TalentLMS is quiet.
+ */
+async function liveLmsStatus(
+  enrolments: Enrolment[],
+  courses: Map<string, Course>,
+  waitMs: number,
+): Promise<Map<string, { lms: LmsStatus; progress: number }>> {
+  const talentIds = [...new Set(enrolments.map((row) => row.talentlms_user_id).filter((id): id is string => Boolean(id)))];
+  const states = new Map<string, TalentSeatState | null>();
+  if (talentConfigured() && talentIds.length) {
+    await withTimeout(
+      eachLimited(talentIds, 6, async (id) => {
+        states.set(id, await talentUserState(id).catch(() => null));
+      }),
+      waitMs,
+    );
+  }
+  const result = new Map<string, { lms: LmsStatus; progress: number }>();
+  for (const row of enrolments) {
+    const course = courses.get(row.course_id);
+    let lms: LmsStatus = "inactive";
+    let progress = row.progress_percent;
+    if (row.talentlms_user_id && course?.talentlms_course_id) {
+      const state = states.get(row.talentlms_user_id);
+      if (!state) lms = "unknown";
+      else {
+        const percent = state.courses.get(course.talentlms_course_id);
+        lms = state.userActive && percent !== undefined ? "active" : "inactive";
+        if (percent !== undefined) progress = percent;
+      }
+    }
+    result.set(row.id, { lms, progress });
+  }
+  return result;
 }
 
 async function eachLimited<T>(items: T[], limit: number, work: (item: T) => Promise<void>): Promise<void> {
