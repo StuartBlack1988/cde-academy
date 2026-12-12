@@ -4,12 +4,18 @@ import { LogoutButton } from "./logout-button";
 
 export function PublicHeader() {
   return (
-    <header className="bg-white border-b border-line">
-      <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3">
-        <Link href="/" className="text-navy no-underline">
+    <header className="sticky top-0 z-20 border-b border-line bg-white/90 backdrop-blur">
+      <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3">
+        <Link href="/" className="flex items-center gap-2 text-navy no-underline">
+          <span
+            aria-hidden="true"
+            className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-br from-navy to-bright text-sm font-bold text-white"
+          >
+            C
+          </span>
           <span className="text-xl font-bold tracking-tight">CDE Academy</span>
         </Link>
-        <nav className="flex items-center gap-3 text-sm">
+        <nav aria-label="Account" className="flex items-center gap-4 text-sm font-semibold">
           <Link href="/login">Log in</Link>
           <Link href="/register" className="btn no-underline">
             Register
@@ -23,7 +29,7 @@ export function PublicHeader() {
 export function PublicFooter() {
   return (
     <footer className="mt-16 border-t border-line bg-white">
-      <div className="mx-auto flex max-w-5xl flex-wrap gap-4 px-4 py-6 text-sm">
+      <div className="mx-auto flex max-w-6xl flex-wrap gap-4 px-4 py-6 text-sm">
         <Link href="/privacy">Privacy</Link>
         <Link href="/terms">Terms</Link>
         <Link href="/disclaimer">Disclaimer</Link>

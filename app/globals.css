@@ -7,6 +7,19 @@
   --color-ink: #32373c;
   --color-paper: #f4f8fc;
   --color-line: #dce6f0;
+  --color-deep: #16325c;
+  --color-mist: #e8f1fa;
+  --color-sky: #a9dcf8;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
 }
 
 body {
@@ -54,6 +67,78 @@ button.secondary, .btn.secondary {
   border: 1px solid var(--color-navy);
 }
 
+button, .btn {
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+
+button:hover, .btn:hover {
+  background: var(--color-deep);
+}
+
+button.secondary:hover, .btn.secondary:hover {
+  background: var(--color-mist);
+}
+
+/* Outlined button for dark backgrounds. */
+.btn.ghost {
+  background: transparent;
+  color: white;
+  border: 1px solid rgb(255 255 255 / 0.6);
+}
+
+.btn.ghost:hover {
+  background: rgb(255 255 255 / 0.12);
+  border-color: white;
+}
+
+.btn.lg {
+  padding: 0.85rem 1.5rem;
+  font-size: 1.05rem;
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-bright);
+  outline-offset: 3px;
+}
+
+.on-dark :focus-visible {
+  outline-color: white;
+}
+
+/* Hero backdrop: a deep gradient with soft light and a faint dot grid, all decorative. */
+.hero-bg {
+  background:
+    radial-gradient(60rem 30rem at 85% -10%, rgb(28 163 236 / 0.35), transparent 60%),
+    radial-gradient(40rem 25rem at -10% 110%, rgb(28 163 236 / 0.18), transparent 60%),
+    linear-gradient(160deg, var(--color-deep) 0%, var(--color-navy) 55%, var(--color-blue) 100%);
+}
+
+.dot-grid {
+  background-image: radial-gradient(rgb(255 255 255 / 0.14) 1px, transparent 1px);
+  background-size: 22px 22px;
+  mask-image: linear-gradient(to bottom, black, transparent 85%);
+}
+
+.lift {
+  transition: transform 200ms ease, box-shadow 200ms ease, border-color 200ms ease;
+}
+
+.lift:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 30px -12px rgb(35 75 135 / 0.35);
+  border-color: rgb(35 75 135 / 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+  .lift:hover {
+    transform: none;
+  }
+}
+
 button.danger {
   background: #9f2e2e;
 }
@@ -82,4 +167,8 @@ th, td {
   color: #9f2e2e;
   font-size: 0.875rem;
   margin-top: 0.25rem;
+}
+
+button.danger:hover {
+  background: #7f2424;
 }
