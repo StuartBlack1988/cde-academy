@@ -1,0 +1,47 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+CDE Academy: a Next.js 15 (App Router, React 19, Tailwind 4) site that sells online courses, delivered through TalentLMS. Hosted on Vercel, data in Supabase (Postgres + Auth). Payments go through PayFast and invoices/credit notes through Xero; prices are in ZAR cents. Email is sent via Resend.
+
+## Commands
+
+```
+npm run dev                 # dev server (Turbopack) on :3000
+npm run build               # production build
+npm run lint                # ESLint
+npm test                    # node:test on tests/*.test.ts, run with --experimental-strip-types (no build step)
+node --experimental-strip-types --test --test-name-pattern="lapsed" tests/domain.test.ts   # single test
+npm run create-admin        # creates the first admin from ADMIN_* env vars (needs SUPABASE_SERVICE_ROLE_KEY)
+```
+
+Tests import with explicit `.ts` extensions (`../lib/access.ts`) because they run under Node's type stripping, not the Next bundler. Only the pure modules (`lib/access.ts`, `lib/refund-math.ts`, `lib/payfast.ts` signing) are unit-tested; keep business rules that need tests in pure modules like these, free of DB calls and `@/` imports.
+
+Environment variables are listed in `.env.example`; local values live in `.env.local`. Without the Supabase vars the app still boots: middleware lets public pages through and redirects everything else to `/login`, and `viewer()` returns null.
+
+## Architecture
+
+**Two Supabase clients, used differently.**
+- `lib/supabase/server.ts` `authClient()`: anon key + cookies. Used only to find out who is signed in (`supabase.auth.getUser()`).
+- `lib/db.ts` `admin()`: service-role client that bypasses RLS. **All data reads and writes go through this.** Authorization is enforced in application code (`viewer()` + `assertRole()` and ownership/organisation checks inside `lib/commerce.ts`), not by RLS. The RLS policies in `001_init.sql` are a select-only backstop in case a query is ever made with a user's key.
+
+**Request flow.** `middleware.ts` gates every route: a `PUBLIC_PREFIXES` allow-list (add new public pages/APIs there), a 15‑minute idle timeout via the `cde_active` cookie (exempt: PayFast ITN and cron), and Supabase session refresh. Pages are server components with `dynamic = "force-dynamic"` that call `viewer()` and then a `lib/commerce.ts` loader (`studentPortal`, `clientPortal`, `adminHome`). API routes under `app/api/*` validate with zod, call `viewer()`, and dispatch on an `action` field to `lib/commerce.ts` functions; errors become `{ error }` JSON via `jsonError`. `limit()` in `lib/http.ts` is an in-memory per-IP rate limiter (per serverless instance only).
+
+**Roles.** `admin`, `client` (an organisation's admin who buys seat pools and invites learners) and `student`. A user can hold several roles (`user_roles`); `/choose-portal` picks between them. `AppUser.organisationId` comes from `organisation_members`.
+
+**PII is encrypted at rest.** `profiles` stores `name_ciphertext`/`email_ciphertext` (AES-256-GCM, `lib/crypto.ts`) plus `email_hash` (HMAC) for lookups. Never query by plaintext email; use `emailHash(normaliseEmail(...))`. Tokens (invites, set-password) are stored as `hashToken()` output. Changing `FIELD_ENCRYPTION_KEY` makes existing data unreadable.
+
+**Order pipeline (`lib/commerce.ts`, the core of the app).**
+1. `createCheckout` inserts a `pending` order and returns signed PayFast form fields. Order types: `individual_enrolment`, `seat_purchase`, `individual_extension`, `org_extension`.
+2. PayFast POSTs to `/api/payfast/itn` → `handleItn` checks the signature, validates the notification with PayFast, checks the amount, and marks the order `paid` (idempotent). It then runs `processQueues()` in `after()`.
+3. `processQueues()` is the single background worker. It also runs daily from Vercel cron (`vercel.json` → `/api/cron`, `Authorization: Bearer $CRON_SECRET`). It provisions paid orders (seat pools, enrolments, extensions + TalentLMS user/enrolment), creates Xero invoices, lapses expired seat invites, revokes LMS access that is due, syncs progress from TalentLMS, and retries credit notes. Each order tracks `provision_status` and `invoice_status` separately (`pending`/`complete`/`failed`, with the error stored in `metadata`), so a failure in one integration doesn't block the other and is retried on the next run. Keep new steps idempotent; they will be re-run.
+
+**Access rules** live in `lib/access.ts` (`decideAccess`, `nextAccessEnd`): extensions extend a running enrolment from its end date and a lapsed one from today; completion revokes access unless an extension window is open; refunded enrolments can never be reopened or extended. Refunds are split across the original PayFast payments with `lib/refund-math.ts`, and produce a Xero credit note.
+
+**Integrations.** `lib/payfast.ts` (signing must match PayFast's field order and encoding; sandbox URLs by default), `lib/talent.ts` (TalentLMS REST API, throws if unconfigured), `lib/xero.ts` (OAuth tokens kept in the single-row `xero_connections` table, connected through `/api/admin/xero`), `lib/mailer.ts` (Resend; outside production with no key it just logs the email).
+
+## Database
+
+Schema changes are SQL files in `supabase/migrations/`, numbered in order (`001_init.sql` holds the schema, RLS policies, the `is_admin()`/`my_org()` helpers, the `platform_settings` row and the seed course). Every new table needs `enable row level security` and a select policy in the same style; `002_api_grants.sql` grants the anon/authenticated roles table access, so RLS is the only thing limiting rows. Singleton tables (`platform_settings`, `xero_connections`) use `id = 1`.
