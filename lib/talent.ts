@@ -113,6 +113,24 @@ export async function talentProgress(
   return { percent: Number.isFinite(percent) ? percent : 0, completed };
 }
 
+export type TalentSeatState = {
+  /** The TalentLMS user's own status is "active". */
+  userActive: boolean;
+  /** Completion percentage per TalentLMS course id the user is enrolled in. */
+  courses: Map<string, number>;
+};
+
+/** One call that answers both "is this user active" and "which courses, how far along". */
+export async function talentUserState(userId: string): Promise<TalentSeatState> {
+  const result = await call(`users/id:${encodeURIComponent(userId)}`, {}, "GET");
+  const courses = new Map<string, number>();
+  for (const course of (Array.isArray(result.courses) ? result.courses : []) as Record<string, unknown>[]) {
+    const percent = Number.parseFloat(String(course.completion_percentage ?? "0"));
+    courses.set(String(course.id), Number.isFinite(percent) ? Math.round(percent) : 0);
+  }
+  return { userActive: String(result.status ?? "").toLowerCase() === "active", courses };
+}
+
 export async function removeFromTalentCourse(userId: string, courseId: string): Promise<void> {
   await call("removeuserfromcourse", { user_id: userId, course_id: courseId }, "POST");
 }

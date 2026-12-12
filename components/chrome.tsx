@@ -72,6 +72,7 @@ const portalLinks: Record<Portal, [string, string][]> = {
   admin: [
     ["?tab=courses", "Courses"],
     ["?tab=orders", "Orders"],
+    ["?tab=seats", "Seats"],
     ["?tab=refunds", "Refunds"],
     ["?tab=users", "Users"],
     ["?tab=settings", "Settings"],

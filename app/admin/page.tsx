@@ -2,9 +2,10 @@ import { redirect } from "next/navigation";
 import { PortalHeader, rands } from "@/components/chrome";
 import { CoursesPanel, type AdminCourse } from "@/components/admin-courses";
 import { ActionForm } from "@/components/pay-form";
-import { adminHome } from "@/lib/commerce";
+import { SeatExtension } from "@/components/admin-seats";
+import { adminHome, adminSeats, type AdminSeat } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
-import { Notice, StatusBadge, TableWrap, humanise } from "@/components/ui";
+import { Badge, Notice, StatusBadge, TableWrap, humanise } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +15,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   if (!user.roles.includes("admin")) redirect("/choose-portal");
   const query = await searchParams;
   const tab = query.tab ?? "courses";
-  const data = await adminHome();
+  const [data, seats] = await Promise.all([adminHome(), tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[])]);
   const courses = data.courses as AdminCourse[];
   return (
     <>
@@ -66,6 +67,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
             </ActionForm>
           </section>
         ) : null}
+        {tab === "seats" ? <SeatsPanel seats={seats} /> : null}
         {tab === "refunds" ? (
           <section className="card grid gap-4">
             <h2 className="text-xl font-semibold text-navy">Refund requests</h2>
@@ -143,6 +145,89 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
         ) : null}
       </main>
     </>
+  );
+}
+
+function SeatsPanel({ seats }: { seats: AdminSeat[] }) {
+  const date = (value: string) => new Date(value).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" });
+  return (
+    <section className="card grid gap-4">
+      <div>
+        <h2 className="text-xl font-semibold text-navy">Seats</h2>
+        <p className="text-sm text-ink/75">
+          Every seat an organisation has assigned, newest first. Active means the learner is active and enrolled on the course in TalentLMS right now.
+        </p>
+      </div>
+      {seats.length === 0 ? (
+        <p>No seats have been assigned yet.</p>
+      ) : (
+        <TableWrap label="Seats">
+          <table>
+            <thead>
+              <tr>
+                <th>Learner</th>
+                <th>Course</th>
+                <th>Seat</th>
+                <th className="num">Progress</th>
+                <th>TalentLMS</th>
+                <th>Access ends</th>
+                <th><span className="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {seats.map((seat) => (
+                <tr key={seat.id}>
+                  <td>
+                    <div className="font-semibold text-navy">{seat.name}</div>
+                    <div className="text-sm text-ink/75">{seat.email}</div>
+                  </td>
+                  <td>
+                    <div>{seat.courseTitle}</div>
+                    {seat.organisationName ? <div className="text-sm text-ink/75">{seat.organisationName}</div> : null}
+                  </td>
+                  <td>
+                    <StatusBadge status={seat.seatStatus} prefix="Seat" />
+                    <div className="mt-1 whitespace-nowrap text-xs text-ink/70">Invited {date(seat.invitedAt)}</div>
+                  </td>
+                  <td className="num">
+                    {seat.progress === null ? (
+                      <span className="text-ink/60" aria-label="No progress yet">—</span>
+                    ) : (
+                      <div className="grid justify-items-end gap-1">
+                        <span className="font-semibold">{seat.progress}%</span>
+                        <span aria-hidden="true" className="block h-1.5 w-20 overflow-hidden rounded-full bg-mist">
+                          <span className="block h-full rounded-full bg-blue" style={{ width: `${Math.min(100, Math.max(0, seat.progress))}%` }} />
+                        </span>
+                      </div>
+                    )}
+                  </td>
+                  <td>
+                    {seat.lms === "active" ? (
+                      <Badge tone="success"><span className="sr-only">TalentLMS: </span>Active</Badge>
+                    ) : seat.lms === "inactive" ? (
+                      <Badge tone="neutral"><span className="sr-only">TalentLMS: </span>Inactive</Badge>
+                    ) : (
+                      <Badge tone="warning"><span className="sr-only">TalentLMS: </span>Unknown</Badge>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap">
+                    {seat.accessEndsAt ? date(seat.accessEndsAt) : <span className="text-ink/60">—</span>}
+                    {seat.revokeReason ? <div className="mt-1"><StatusBadge status={seat.revokeReason} prefix="Ended because" /></div> : null}
+                  </td>
+                  <td className="text-right">
+                    {seat.enrolmentId && seat.canExtend ? (
+                      <SeatExtension enrolmentId={seat.enrolmentId} learner={seat.name} />
+                    ) : (
+                      <span className="text-sm text-ink/60">{seat.enrolmentId ? "Refunded" : "Not taken up"}</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+    </section>
   );
 }
 

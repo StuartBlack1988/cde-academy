@@ -15,7 +15,17 @@ import {
 import { sendMail } from "./mailer";
 import { payfastProcessUrl, payfastSignature, refundPayfastPayment, validateItnWithPayfast, zar, type PayfastFields } from "./payfast";
 import { readSentRefunds, refundSplits, refundTotal, remainingRefunds, type RefundPart } from "./refund-math";
-import { enrolTalent, ensureTalentUser, removeFromTalentCourse, setTalentUserActive, talentLoginUrl, talentProgress } from "./talent";
+import {
+  enrolTalent,
+  ensureTalentUser,
+  removeFromTalentCourse,
+  setTalentUserActive,
+  talentConfigured,
+  talentLoginUrl,
+  talentProgress,
+  talentUserState,
+  type TalentSeatState,
+} from "./talent";
 import { createCreditNote, createPaidInvoice, upsertXeroContact } from "./xero";
 
 type Course = {
@@ -1226,6 +1236,111 @@ export async function adminHome() {
     xero: xero ?? null,
     pools: pools ?? [],
   };
+}
+
+export type AdminSeat = {
+  id: string;
+  name: string;
+  email: string;
+  seatStatus: string;
+  courseTitle: string;
+  organisationName: string;
+  invitedAt: string;
+  enrolmentId: string | null;
+  accessEndsAt: string | null;
+  revokeReason: string | null;
+  /** From TalentLMS when it answered, otherwise the last synced value. Null before the seat is taken up. */
+  progress: number | null;
+  /** Whether TalentLMS has the learner active and enrolled on the course; "unknown" when it could not be asked. */
+  lms: "active" | "inactive" | "unknown";
+  canExtend: boolean;
+};
+
+const SEAT_LIMIT = 200;
+const TALENT_LOOKUP_MS = 6000;
+
+/** Every seat ever assigned, newest first, with live TalentLMS status for the people who took one up. */
+export async function adminSeats(): Promise<AdminSeat[]> {
+  const { data: seats } = await admin()
+    .from("seat_assignments")
+    .select("*")
+    .order("invited_at", { ascending: false })
+    .limit(SEAT_LIMIT);
+  const rows = seats ?? [];
+  if (rows.length === 0) return [];
+  const poolIds = [...new Set(rows.map((seat) => seat.seat_pool_id as string))];
+  const userIds = [...new Set(rows.map((seat) => seat.user_id as string | null).filter((id): id is string => Boolean(id)))];
+  const [{ data: pools }, { data: enrolments }, courses] = await Promise.all([
+    admin().from("seat_pools").select("id, organisation_id").in("id", poolIds),
+    userIds.length ? admin().from("enrolments").select("*").in("user_id", userIds) : Promise.resolve({ data: [] }),
+    coursesById(rows.map((seat) => seat.course_id as string)),
+  ]);
+  const orgIds = [...new Set((pools ?? []).map((pool) => pool.organisation_id as string))];
+  const { data: orgs } = orgIds.length ? await admin().from("organisations").select("id, name").in("id", orgIds) : { data: [] };
+  const orgOfPool = new Map((pools ?? []).map((pool) => [pool.id as string, pool.organisation_id as string]));
+  const orgName = new Map((orgs ?? []).map((org) => [org.id as string, org.name as string]));
+  const enrolmentOf = new Map(((enrolments ?? []) as Enrolment[]).map((row) => [`${row.user_id}:${row.course_id}`, row]));
+
+  // Ask TalentLMS once per learner, a few at a time, and never let it hold the page for long.
+  const talentIds = [
+    ...new Set(
+      rows
+        .map((seat) => (seat.user_id ? enrolmentOf.get(`${seat.user_id}:${seat.course_id}`)?.talentlms_user_id : null))
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  const talentStates = new Map<string, TalentSeatState | null>();
+  if (talentConfigured()) {
+    await withTimeout(
+      eachLimited(talentIds, 6, async (id) => {
+        talentStates.set(id, await talentUserState(id).catch(() => null));
+      }),
+      TALENT_LOOKUP_MS,
+    );
+  }
+
+  return rows.map((seat) => {
+    const course = courses.get(seat.course_id as string) as Course;
+    const enrolment = seat.user_id ? enrolmentOf.get(`${seat.user_id}:${seat.course_id}`) : undefined;
+    let lms: AdminSeat["lms"] = "inactive";
+    let progress: number | null = enrolment ? enrolment.progress_percent : null;
+    if (enrolment?.talentlms_user_id && course.talentlms_course_id) {
+      const state = talentStates.get(enrolment.talentlms_user_id);
+      if (!state) lms = "unknown";
+      else {
+        const percent = state.courses.get(course.talentlms_course_id);
+        lms = state.userActive && percent !== undefined ? "active" : "inactive";
+        if (percent !== undefined) progress = percent;
+      }
+    }
+    return {
+      id: seat.id as string,
+      name: decryptString(seat.name_ciphertext as string),
+      email: decryptString(seat.email_ciphertext as string),
+      seatStatus: seat.status as string,
+      courseTitle: course.title,
+      organisationName: orgName.get(orgOfPool.get(seat.seat_pool_id as string) ?? "") ?? "",
+      invitedAt: seat.invited_at as string,
+      enrolmentId: enrolment?.id ?? null,
+      accessEndsAt: enrolment?.access_ends_at ?? null,
+      revokeReason: enrolment?.revoke_reason ?? null,
+      progress,
+      lms,
+      canExtend: enrolment ? canExtend(snapshot(enrolment, false)) : false,
+    };
+  });
+}
+
+async function eachLimited<T>(items: T[], limit: number, work: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await work(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+function withTimeout(promise: Promise<void>, ms: number): Promise<void> {
+  return Promise.race([promise, new Promise<void>((resolve) => setTimeout(resolve, ms))]);
 }
 
 export type CourseInput = {
