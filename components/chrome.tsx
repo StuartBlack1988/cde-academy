@@ -4,17 +4,6 @@ import { BrandMark } from "./brand-mark";
 import { LogoutButton } from "./logout-button";
 import { initials } from "./ui";
 
-function SkipLink() {
-  return (
-    <a
-      href="#main"
-      className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-white focus:px-4 focus:py-2 focus:text-navy focus:shadow-lg"
-    >
-      Skip to content
-    </a>
-  );
-}
-
 function Logo({ onDark = false }: { onDark?: boolean }) {
   return (
     <Link href="/" className={`flex items-center gap-2.5 no-underline ${onDark ? "text-white" : "text-navy"}`}>
@@ -27,7 +16,6 @@ function Logo({ onDark = false }: { onDark?: boolean }) {
 export function PublicHeader() {
   return (
     <>
-      <SkipLink />
       <header className="sticky top-0 z-20 border-b border-line bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3">
           <Logo />
@@ -109,7 +97,6 @@ export function PortalHeader({
   const links = portal ? portalLinks[portal] : [];
   return (
     <>
-      <SkipLink />
       <header className="hero-bg on-dark relative overflow-hidden text-white">
         <div aria-hidden="true" className="dot-grid absolute inset-0" />
         <div className="relative mx-auto max-w-6xl px-4">
