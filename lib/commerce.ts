@@ -138,8 +138,10 @@ export async function createCheckout(
   origin: string,
 ) {
   if (!user.emailConfirmed) throw new Error("Confirm your email before paying. Use the link we sent you.");
-  const { data: courseRow } = await admin().from("courses").select("*").eq("slug", input.courseSlug).eq("published", true).maybeSingle();
-  if (!courseRow) throw new Error("Course not found");
+  const { data: courseRow } = await admin().from("courses").select("*").eq("slug", input.courseSlug).maybeSingle();
+  // An unpublished course is closed to new buyers, but people already on it can still extend.
+  const isExtension = input.kind === "individual_extension" || input.kind === "org_extension";
+  if (!courseRow || (!courseRow.published && !isExtension)) throw new Error("Course not found");
   const course = courseRow as Course;
   const months = input.months && input.months > 0 ? input.months : 1;
   let type = "individual_enrolment";
@@ -159,6 +161,7 @@ export async function createCheckout(
     organisationId = user.organisationId;
   } else if (input.kind === "individual_extension") {
     const enrolment = await ownIndividualEnrolment(user.id, input.enrolmentIds?.[0]);
+    if (enrolment.course_id !== course.id) throw new Error("That enrolment is for a different course");
     if (!canExtend(snapshot(enrolment, false))) throw new Error("This enrolment cannot be extended");
     type = "individual_extension";
     quantity = months;
@@ -172,6 +175,7 @@ export async function createCheckout(
     const { data: rows } = await admin().from("enrolments").select("*").in("id", ids).eq("organisation_id", user.organisationId);
     if (!rows || rows.length !== ids.length) throw new Error("One of those learners is not in your organisation");
     for (const row of rows as Enrolment[]) {
+      if (row.course_id !== course.id) throw new Error("One of those learners is on a different course");
       if (!canExtend(snapshot(row, false))) throw new Error("A refunded learner cannot be extended");
     }
     type = "org_extension";
