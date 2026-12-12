@@ -97,7 +97,11 @@ function layout(input: {
   origin?: string;
 }): Email {
   const base = siteUrl(input.origin);
-  const brand = `<span style="font:700 20px/1.2 ${FONT};color:#ffffff;letter-spacing:-0.01em;">CDE Academy</span>`;
+  const wordmark = `<span style="font:700 20px/1.2 ${FONT};color:#ffffff;letter-spacing:-0.01em;">CDE Academy</span>`;
+  // Inboxes don't render SVG, so the mark is a PNG served by the site; without a site address, text only.
+  const brand = base
+    ? `<table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="padding-right:10px;vertical-align:middle;"><img src="${escapeHtml(`${base}/brand/mark-on-dark.png`)}" width="34" height="32" alt="" style="display:block;border:0;"></td><td style="vertical-align:middle;">${wordmark}</td></tr></table>`
+    : wordmark;
   const footerLinks = base
     ? `<a href="${escapeHtml(`${base}/privacy`)}" style="color:${COLOURS.navy};">Privacy</a> &nbsp;·&nbsp; <a href="${escapeHtml(`${base}/terms`)}" style="color:${COLOURS.navy};">Terms</a> &nbsp;·&nbsp; `
     : "";

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 52">
+  <style>
+    .left { fill: #234b87 }
+    @media (prefers-color-scheme: dark) { .left { fill: #ffffff } }
+  </style>
+  <mask id="cut">
+    <rect width="56" height="52" fill="#fff"/>
+    <path d="M28 16.5s-7.5 8.6-7.5 13.4a7.5 7.5 0 0 0 15 0C35.5 25.1 28 16.5 28 16.5z" fill="#000"/>
+  </mask>
+  <g mask="url(#cut)">
+    <path class="left" d="M27 14C19.5 8.2 10 8 3 10v32c7-1.8 16.5-1.4 24 4z"/>
+    <path fill="#1ca3ec" d="M29 14c7.5-5.8 17-6 24-4v32c-7-1.8-16.5-1.4-24 4z"/>
+  </g>
+</svg>

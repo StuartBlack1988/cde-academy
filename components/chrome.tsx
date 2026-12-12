@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { Role } from "@/lib/accounts";
+import { BrandMark } from "./brand-mark";
 import { LogoutButton } from "./logout-button";
 import { initials } from "./ui";
 
@@ -16,15 +17,8 @@ function SkipLink() {
 
 function Logo({ onDark = false }: { onDark?: boolean }) {
   return (
-    <Link href="/" className={`flex items-center gap-2 no-underline ${onDark ? "text-white" : "text-navy"}`}>
-      <span
-        aria-hidden="true"
-        className={`grid h-8 w-8 place-items-center rounded-lg text-sm font-bold text-white ${
-          onDark ? "bg-white/15 ring-1 ring-white/30" : "bg-gradient-to-br from-navy to-bright"
-        }`}
-      >
-        C
-      </span>
+    <Link href="/" className={`flex items-center gap-2.5 no-underline ${onDark ? "text-white" : "text-navy"}`}>
+      <BrandMark onDark={onDark} className="h-8 w-auto" />
       <span className="text-xl font-bold tracking-tight">CDE Academy</span>
     </Link>
   );
