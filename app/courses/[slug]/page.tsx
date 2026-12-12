@@ -1,13 +1,18 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { PublicFooter, PublicHeader, rands } from "@/components/chrome";
+import { ArrowRightIcon, BookIcon, CheckIcon, ClockIcon, QuoteIcon, ShieldIcon, UsersIcon } from "@/components/icons";
 import { PayButton } from "@/components/pay-form";
+import { Notice, SectionIntro, initials } from "@/components/ui";
 import { getPublishedCourse } from "@/lib/commerce";
 import { isSupabaseConfigured } from "@/lib/db";
 import { viewer } from "@/lib/http";
 import { pricesIncludeVat } from "@/lib/xero";
 
 export const dynamic = "force-dynamic";
+
+type Course = NonNullable<Awaited<ReturnType<typeof getPublishedCourse>>>;
+type Viewer = Awaited<ReturnType<typeof viewer>>;
 
 export default async function CoursePage({
   params,
@@ -23,68 +28,217 @@ export default async function CoursePage({
   if (!course) notFound();
   const user = await viewer();
   const paysTax = await pricesIncludeVat();
+  const modules = course.landing.modules ?? [];
+  const testimonials = course.landing.testimonials ?? [];
+
   return (
     <>
       <PublicHeader />
-      <main className="mx-auto grid max-w-5xl gap-6 px-4 py-10">
-        {query.cancelled ? <p className="card">Payment was cancelled. You can try again when you are ready.</p> : null}
-        <section className="rounded-2xl bg-blue px-6 py-10 text-white">
-          <p className="text-sm uppercase tracking-wide text-white/80">{course.cpdPoints} CPD points</p>
-          <h1 className="mt-2 text-4xl font-semibold">{course.title}</h1>
-          <p className="mt-4 max-w-3xl text-lg">{course.summary}</p>
-          <p className="mt-6 text-2xl font-semibold">{rands(course.individualPriceCents)}</p>
-          <p className="text-sm text-white/80">
-            {course.accessMonths} months of access. Organisations pay {rands(course.seatPriceCents)} per seat.
-            {paysTax ? " Price includes VAT." : ""}
-          </p>
-        </section>
-        <section className="card">
-          <h2 className="text-xl font-semibold text-navy">About this course</h2>
-          <p className="mt-3">{course.landing.overview}</p>
-          <p className="mt-3">{course.landing.accreditation}</p>
-        </section>
-        <section className="card">
-          <h2 className="text-xl font-semibold text-navy">Modules</h2>
-          <ol className="mt-4 grid gap-2">
-            {(course.landing.modules ?? []).map((module, index) => (
-              <li key={module.title}>
-                {index + 1}. {module.title}
-                <span className="text-ink/70"> — {module.presenter}</span>
-              </li>
-            ))}
-          </ol>
-        </section>
-        <section className="grid gap-3 md:grid-cols-3">
-          {(course.landing.testimonials ?? []).map((item) => (
-            <blockquote key={item.name} className="card">
-              <p>“{item.quote}”</p>
-              <footer className="mt-3 text-sm font-semibold">
-                {item.name}, {item.role}
-              </footer>
-            </blockquote>
-          ))}
-        </section>
-        <section className="card" id="buy">
-          <h2 className="text-xl font-semibold text-navy">Register and pay</h2>
-          <p className="mt-2">Individuals pay now and access starts immediately. Organisations buy seats, then invite people. A seat clock starts when that person accepts.</p>
-          <p className="mt-2">An extension is {rands(course.extensionPriceCents)} per person per month.</p>
-          <div className="mt-4 flex flex-wrap gap-3">
-            {user?.roles.includes("student") ? (
-              <PayButton label="Pay and start" endpoint="/api/checkout" body={{ courseSlug: course.slug, kind: "individual", quantity: 1 }} />
-            ) : (
-              <Link className="btn no-underline" href="/register">
-                Register to buy
+      <main id="main">
+        <section aria-labelledby="course-heading" className="hero-bg on-dark relative overflow-hidden text-white">
+          <div aria-hidden="true" className="dot-grid absolute inset-0" />
+          <div className="relative mx-auto grid max-w-6xl items-start gap-10 px-4 py-12 md:py-16 lg:grid-cols-[1fr_22rem]">
+            <div>
+              <Link href="/" className="inline-flex items-center gap-1 text-sm font-medium text-white/90 no-underline hover:text-white hover:underline">
+                <span aria-hidden="true">←</span> All courses
               </Link>
-            )}
-            {user?.roles.includes("client") ? (
-              <Link className="btn secondary no-underline" href="/client#seats">
-                Buy seats in the client portal
-              </Link>
-            ) : null}
+              <h1 id="course-heading" className="mt-4 max-w-3xl text-3xl font-semibold leading-tight tracking-tight sm:text-4xl lg:text-5xl">
+                {course.title}
+              </h1>
+              <p className="mt-5 max-w-2xl text-lg leading-relaxed text-white/90">{course.summary}</p>
+              <ul className="mt-8 flex flex-wrap gap-3 text-sm">
+                {modules.length ? <HeroFact icon={<BookIcon className="h-5 w-5" />}>{modules.length} modules</HeroFact> : null}
+                {course.cpdPoints ? <HeroFact icon={<ShieldIcon className="h-5 w-5" />}>{course.cpdPoints} CEUs</HeroFact> : null}
+                <HeroFact icon={<ClockIcon className="h-5 w-5" />}>{course.accessMonths} months access</HeroFact>
+              </ul>
+            </div>
+
+            <aside aria-label="Price and enrolment" className="rounded-2xl bg-white p-6 text-ink shadow-2xl ring-1 ring-black/5">
+              <p className="text-sm font-medium text-ink/75">Individual price</p>
+              <p className="mt-1 text-3xl font-semibold text-navy">{rands(course.individualPriceCents)}</p>
+              <p className="mt-1 text-sm text-ink/75">{paysTax ? "Includes VAT. " : ""}One payment, no subscription.</p>
+              <ul className="mt-5 grid gap-2 text-sm">
+                <Included>{course.accessMonths} months of access, starting today</Included>
+                <Included>Self-paced and fully online</Included>
+                {course.cpdPoints ? <Included>{course.cpdPoints} CEUs on completion</Included> : null}
+              </ul>
+              <div className="mt-6 grid gap-3">
+                <PrimaryAction course={course} user={user} />
+                <a href="#buy" className="text-center text-sm font-semibold">
+                  Buying for a team? See seat pricing
+                </a>
+              </div>
+            </aside>
           </div>
         </section>
+
+        <div className="mx-auto grid max-w-6xl gap-16 px-4 py-16">
+          {query.cancelled ? <Notice>Payment was cancelled. You can try again when you are ready.</Notice> : null}
+
+          {course.landing.overview || course.landing.accreditation ? (
+            <section aria-labelledby="about-heading" className="grid gap-8 lg:grid-cols-[1fr_22rem]">
+              <div>
+                <SectionIntro eyebrow="About this course" id="about-heading" title="Practical training for everyday diabetes care" />
+                {course.landing.overview ? <p className="mt-5 max-w-3xl text-lg leading-relaxed">{course.landing.overview}</p> : null}
+              </div>
+              {course.landing.accreditation ? (
+                <div className="card flex gap-3 self-start border-navy/20 bg-mist">
+                  <ShieldIcon className="mt-0.5 h-6 w-6 shrink-0 text-navy" />
+                  <div>
+                    <h3 className="font-semibold text-navy">Accreditation</h3>
+                    <p className="mt-1 text-sm leading-relaxed">{course.landing.accreditation}</p>
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
+
+          {modules.length ? (
+            <section aria-labelledby="modules-heading">
+              <SectionIntro
+                eyebrow="Curriculum"
+                id="modules-heading"
+                title={`${modules.length} modules, taught by practising clinicians`}
+              />
+              <ol className="mt-8 grid gap-3 sm:grid-cols-2">
+                {modules.map((module, index) => (
+                  <li key={`${index}-${module.title}`} className="flex items-start gap-4 rounded-xl border border-line bg-white p-4">
+                    <span
+                      aria-hidden="true"
+                      className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-mist text-sm font-semibold tabular-nums text-navy"
+                    >
+                      {String(index + 1).padStart(2, "0")}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold leading-snug text-navy">
+                        <span className="sr-only">Module {index + 1}: </span>
+                        {module.title}
+                      </p>
+                      {module.presenter ? (
+                        <p className="mt-2 flex items-center gap-2 text-sm text-ink/80">
+                          <span
+                            aria-hidden="true"
+                            className="grid h-6 w-6 place-items-center rounded-full bg-gradient-to-br from-navy to-blue text-[0.65rem] font-semibold text-white"
+                          >
+                            {initials(module.presenter)}
+                          </span>
+                          <span>
+                            <span className="sr-only">Presented by </span>
+                            {module.presenter}
+                          </span>
+                        </p>
+                      ) : null}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          ) : null}
+
+          {testimonials.length ? (
+            <section aria-labelledby="voices-heading">
+              <SectionIntro eyebrow="From past learners" id="voices-heading" title="What health professionals say" />
+              <div className="mt-8 grid gap-6 md:grid-cols-3">
+                {testimonials.map((item) => (
+                  <figure key={item.name} className="card flex flex-col">
+                    <QuoteIcon className="h-7 w-7 text-bright" />
+                    <blockquote className="mt-3 flex-1 text-lg leading-relaxed">{item.quote}</blockquote>
+                    <figcaption className="mt-5 border-t border-line pt-4 text-sm">
+                      <span className="block font-semibold text-navy">{item.name}</span>
+                      <span className="text-ink/75">{item.role}</span>
+                    </figcaption>
+                  </figure>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          <section id="buy" aria-labelledby="buy-heading" className="scroll-mt-24">
+            <SectionIntro
+              eyebrow="Register and pay"
+              id="buy-heading"
+              title="Choose how you'd like to enrol"
+              lead={paysTax ? "All prices include VAT." : undefined}
+            />
+            <div className="mt-8 grid gap-6 md:grid-cols-2">
+              <div className="card flex flex-col p-6 md:p-8">
+                <div className="flex items-center gap-3">
+                  <span className="grid h-11 w-11 place-items-center rounded-xl bg-mist text-navy">
+                    <BookIcon />
+                  </span>
+                  <h3 className="text-xl font-semibold text-navy">For yourself</h3>
+                </div>
+                <p className="mt-4 text-3xl font-semibold text-navy">{rands(course.individualPriceCents)}</p>
+                <ul className="mt-5 grid flex-1 gap-3">
+                  <Included>Pay now and access starts immediately</Included>
+                  <Included>{course.accessMonths} months to work through every module</Included>
+                  <Included>Need more time? Extend for {rands(course.extensionPriceCents)} per month</Included>
+                </ul>
+                <div className="mt-6">
+                  <PrimaryAction course={course} user={user} />
+                </div>
+              </div>
+              <div className="card flex flex-col p-6 md:p-8">
+                <div className="flex items-center gap-3">
+                  <span className="grid h-11 w-11 place-items-center rounded-xl bg-mist text-navy">
+                    <UsersIcon />
+                  </span>
+                  <h3 className="text-xl font-semibold text-navy">For your organisation</h3>
+                </div>
+                <p className="mt-4 text-3xl font-semibold text-navy">
+                  {rands(course.seatPriceCents)} <span className="text-base font-medium text-ink/75">per seat</span>
+                </p>
+                <ul className="mt-5 grid flex-1 gap-3">
+                  <Included>Buy a pool of seats, then invite people by email</Included>
+                  <Included>Each seat&rsquo;s {course.accessMonths}-month clock starts when that person accepts</Included>
+                  <Included>Extensions are {rands(course.extensionPriceCents)} per person per month</Included>
+                </ul>
+                <div className="mt-6">
+                  {user?.roles.includes("client") ? (
+                    <Link className="btn secondary no-underline" href="/client#seats">
+                      Buy seats in the client portal
+                    </Link>
+                  ) : (
+                    <Link className="btn secondary no-underline" href="/register">
+                      Register an organisation
+                    </Link>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
       </main>
       <PublicFooter />
     </>
+  );
+}
+
+function PrimaryAction({ course, user }: { course: Course; user: Viewer }) {
+  if (user?.roles.includes("student")) {
+    return <PayButton label="Pay and start" endpoint="/api/checkout" body={{ courseSlug: course.slug, kind: "individual", quantity: 1 }} />;
+  }
+  return (
+    <Link className="btn w-full gap-2 no-underline" href="/register">
+      Register to buy <ArrowRightIcon className="h-4 w-4" />
+    </Link>
+  );
+}
+
+function HeroFact({ icon, children }: { icon: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <li className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 px-4 py-2 font-medium">
+      {icon}
+      {children}
+    </li>
+  );
+}
+
+function Included({ children }: { children: React.ReactNode }) {
+  return (
+    <li className="flex gap-3">
+      <CheckIcon className="mt-0.5 h-5 w-5 shrink-0 text-navy" />
+      <span>{children}</span>
+    </li>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { PublicHeader } from "@/components/chrome";
+import { PublicFooter, PublicHeader } from "@/components/chrome";
 
 export default function ForgotPasswordPage() {
   const [message, setMessage] = useState("");
@@ -9,7 +9,7 @@ export default function ForgotPasswordPage() {
   return (
     <>
       <PublicHeader />
-      <main className="mx-auto max-w-md px-4 py-10">
+      <main id="main" className="mx-auto max-w-md px-4 py-10">
         <form
           className="card grid gap-3"
           onSubmit={async (event) => {
@@ -37,6 +37,7 @@ export default function ForgotPasswordPage() {
           <button type="submit">Email me a link</button>
         </form>
       </main>
+      <PublicFooter />
     </>
   );
 }

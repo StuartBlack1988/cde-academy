@@ -2,7 +2,7 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
-import { PublicHeader } from "@/components/chrome";
+import { PublicFooter, PublicHeader } from "@/components/chrome";
 
 function SetPasswordForm() {
   const params = useSearchParams();
@@ -11,7 +11,7 @@ function SetPasswordForm() {
   const tokenHash = params.get("token_hash") ?? "";
 
   return (
-    <main className="mx-auto max-w-md px-4 py-10">
+    <main id="main" className="mx-auto max-w-md px-4 py-10">
       <form
         className="card grid gap-3"
         onSubmit={async (event) => {
@@ -56,6 +56,7 @@ export default function SetPasswordPage() {
       <Suspense>
         <SetPasswordForm />
       </Suspense>
+      <PublicFooter />
     </>
   );
 }

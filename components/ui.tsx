@@ -1,0 +1,167 @@
+// Shared presentational pieces so every page carries the landing page's look.
+
+import { AlertIcon, CheckIcon, InfoIcon } from "./icons";
+
+export function SectionIntro({
+  eyebrow,
+  id,
+  title,
+  lead,
+  as: Heading = "h2",
+}: {
+  eyebrow?: string;
+  id?: string;
+  title: string;
+  lead?: React.ReactNode;
+  as?: "h1" | "h2";
+}) {
+  return (
+    <div className="max-w-2xl">
+      {eyebrow ? <p className="text-sm font-semibold uppercase tracking-wider text-blue">{eyebrow}</p> : null}
+      <Heading id={id} className="mt-2 text-3xl font-semibold tracking-tight text-navy">
+        {title}
+      </Heading>
+      {lead ? <p className="mt-3 text-lg text-ink/85">{lead}</p> : null}
+    </div>
+  );
+}
+
+/** Gradient title band used at the top of simple public pages (legal, 404). */
+export function PageHero({ eyebrow, title, lead }: { eyebrow?: string; title: string; lead?: React.ReactNode }) {
+  return (
+    <section className="hero-bg on-dark relative overflow-hidden text-white">
+      <div aria-hidden="true" className="dot-grid absolute inset-0" />
+      <div className="relative mx-auto max-w-6xl px-4 py-12 md:py-16">
+        {eyebrow ? <p className="text-sm font-semibold uppercase tracking-wider text-white/85">{eyebrow}</p> : null}
+        <h1 className="mt-2 max-w-3xl text-3xl font-semibold tracking-tight sm:text-4xl">{title}</h1>
+        {lead ? <p className="mt-3 max-w-2xl text-lg text-white/90">{lead}</p> : null}
+      </div>
+    </section>
+  );
+}
+
+export function Chip({ children }: { children: React.ReactNode }) {
+  return <span className="inline-block rounded-full bg-mist px-3 py-1 text-sm font-medium text-navy">{children}</span>;
+}
+
+type Tone = "success" | "warning" | "danger" | "info" | "neutral";
+
+const toneClasses: Record<Tone, string> = {
+  success: "bg-emerald-50 text-emerald-800 ring-emerald-600/25",
+  warning: "bg-amber-50 text-amber-900 ring-amber-600/30",
+  danger: "bg-red-50 text-red-800 ring-red-600/25",
+  info: "bg-mist text-navy ring-navy/20",
+  neutral: "bg-slate-100 text-slate-700 ring-slate-500/20",
+};
+
+const dotClasses: Record<Tone, string> = {
+  success: "bg-emerald-600",
+  warning: "bg-amber-500",
+  danger: "bg-red-600",
+  info: "bg-blue",
+  neutral: "bg-slate-400",
+};
+
+// Every status the database can hold (see the enums in 001_init.sql), in plain words.
+const statuses: Record<string, { label: string; tone: Tone }> = {
+  pending: { label: "Pending", tone: "warning" },
+  paid: { label: "Paid", tone: "success" },
+  failed: { label: "Failed", tone: "danger" },
+  complete: { label: "Complete", tone: "success" },
+  invited: { label: "Invited", tone: "info" },
+  accepted: { label: "Accepted", tone: "success" },
+  cancelled: { label: "Cancelled", tone: "neutral" },
+  lapsed: { label: "Lapsed", tone: "neutral" },
+  open: { label: "Open", tone: "success" },
+  revoked: { label: "Access ended", tone: "neutral" },
+  time_ended: { label: "Time ended", tone: "warning" },
+  completed: { label: "Course completed", tone: "success" },
+  refunded: { label: "Refunded", tone: "neutral" },
+  requested: { label: "Requested", tone: "warning" },
+  processing: { label: "Processing", tone: "info" },
+  processed: { label: "Processed", tone: "success" },
+  declined: { label: "Declined", tone: "neutral" },
+};
+
+export function humanise(value: string): string {
+  const text = value.replaceAll("_", " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+export function Badge({ tone = "neutral", children }: { tone?: Tone; children: React.ReactNode }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-sm font-medium ring-1 ring-inset ${toneClasses[tone]}`}
+    >
+      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${dotClasses[tone]}`} />
+      {children}
+    </span>
+  );
+}
+
+/** A labelled badge for any status value; `prefix` adds context for screen readers and sighted users alike. */
+export function StatusBadge({ status, prefix }: { status: string; prefix?: string }) {
+  const known = statuses[status] ?? { label: humanise(status), tone: "neutral" as Tone };
+  return (
+    <Badge tone={known.tone}>
+      {prefix ? <span className="sr-only">{prefix}: </span> : null}
+      {known.label}
+    </Badge>
+  );
+}
+
+/** Lets wide tables scroll sideways on small screens instead of breaking the layout. */
+export function TableWrap({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="table-wrap" role="region" aria-label={label} tabIndex={0}>
+      {children}
+    </div>
+  );
+}
+
+const noticeStyles: Record<"info" | "success" | "error", { box: string; icon: React.ReactNode }> = {
+  info: { box: "border-navy/20 bg-mist text-navy", icon: <InfoIcon className="h-5 w-5 shrink-0" /> },
+  success: { box: "border-emerald-600/25 bg-emerald-50 text-emerald-900", icon: <CheckIcon className="h-5 w-5 shrink-0" /> },
+  error: { box: "border-red-600/25 bg-red-50 text-red-900", icon: <AlertIcon className="h-5 w-5 shrink-0" /> },
+};
+
+export function Notice({ tone = "info", children }: { tone?: "info" | "success" | "error"; children: React.ReactNode }) {
+  const style = noticeStyles[tone];
+  return (
+    <div role={tone === "error" ? "alert" : "status"} className={`flex items-start gap-3 rounded-xl border px-4 py-3 ${style.box}`}>
+      <span className="mt-0.5">{style.icon}</span>
+      <div>{children}</div>
+    </div>
+  );
+}
+
+export function initials(name: string) {
+  const parts = name.replace(/^Dr\.?\s+/i, "").split(/\s+/).filter(Boolean);
+  return ((parts[0]?.[0] ?? "") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
+}
+
+/** Placeholder shown while a portal's data loads (used by the portals' loading.tsx). */
+export function PortalSkeleton({ label }: { label: string }) {
+  return (
+    <div role="status" aria-live="polite">
+      <span className="sr-only">Loading {label}…</span>
+      <div aria-hidden="true" className="hero-bg relative overflow-hidden">
+        <div className="dot-grid absolute inset-0" />
+        <div className="relative mx-auto max-w-6xl px-4 pb-10 pt-6">
+          <div className="h-8 w-40 rounded-lg bg-white/15" />
+          <div className="mt-10 h-4 w-28 rounded bg-white/15" />
+          <div className="mt-3 h-8 w-64 rounded-lg bg-white/20" />
+        </div>
+      </div>
+      <div aria-hidden="true" className="mx-auto grid max-w-6xl animate-pulse gap-4 px-4 py-8">
+        {[0, 1, 2].map((row) => (
+          <div key={row} className="card grid gap-3">
+            <div className="h-5 w-1/3 rounded bg-mist" />
+            <div className="h-4 w-2/3 rounded bg-mist" />
+            <div className="h-4 w-1/2 rounded bg-mist" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

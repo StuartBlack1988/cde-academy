@@ -1,17 +1,12 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { PortalHeader, PortalNav, rands } from "@/components/chrome";
+import { PortalHeader, rands } from "@/components/chrome";
 import { ActionForm, PayButton } from "@/components/pay-form";
 import { assertRole, studentPortal } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
+import { Notice, StatusBadge } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
-
-const reasons: Record<string, string> = {
-  time_ended: "Time ended",
-  completed: "Course completed",
-  refunded: "Refunded",
-};
 
 export default async function StudentPage({ searchParams }: { searchParams: Promise<{ notice?: string; paid?: string }> }) {
   const user = await viewer();
@@ -22,11 +17,11 @@ export default async function StudentPage({ searchParams }: { searchParams: Prom
   const data = await studentPortal(user);
   return (
     <>
-      <PortalHeader title="Student portal" name={data.name} roles={data.roles} />
-      <PortalNav current="student" />
-      <main id="courses" className="mx-auto grid max-w-5xl gap-4 px-4 py-8">
-        {query.notice ? <p className="card">{query.notice}</p> : null}
-        {query.paid ? <p className="card">Payment received. If the course is still being prepared, refresh in a moment.</p> : null}
+      <PortalHeader title="Student portal" name={data.name} roles={data.roles} portal="student" />
+      <main id="main" className="mx-auto max-w-6xl px-4 py-8">
+        <div id="courses" className="grid gap-4">
+        {query.notice ? <Notice>{query.notice}</Notice> : null}
+        {query.paid ? <Notice tone="success">Payment received. If the course is still being prepared, refresh in a moment.</Notice> : null}
         {data.enrolments.length === 0 ? (
           <div className="card">
             <p>You are not enrolled on a course yet.</p>
@@ -39,9 +34,9 @@ export default async function StudentPage({ searchParams }: { searchParams: Prom
             <article key={enrolment.id} className="card grid gap-3">
               <h2 className="text-xl font-semibold text-navy">{enrolment.courseTitle}</h2>
               <p>Progress {enrolment.progress}%</p>
-              <p>
-                Access until {new Date(enrolment.accessEndsAt).toLocaleDateString("en-ZA")}
-                {enrolment.revokeReason ? ` · ${reasons[enrolment.revokeReason]}` : enrolment.lmsAccess === "open" ? " · Open" : " · Access ended"}
+              <p className="flex flex-wrap items-center gap-3">
+                <StatusBadge status={enrolment.revokeReason ?? enrolment.lmsAccess} prefix="Access" />
+                <span>Access until {new Date(enrolment.accessEndsAt).toLocaleDateString("en-ZA")}</span>
               </p>
               {enrolment.preparing ? <p>Payment was received and access is being prepared.</p> : null}
               {enrolment.lmsAccess === "open" && !enrolment.preparing && !enrolment.revokeReason ? (
@@ -65,12 +60,19 @@ export default async function StudentPage({ searchParams }: { searchParams: Prom
                   body={{ action: "refund", enrolmentId: enrolment.id }}
                   label={`Request a refund of ${rands(enrolment.refundAmountCents)}`}
                   confirmText="Request this refund? An admin still has to process it."
+                  pendingLabel="Sending…"
+                  variant="secondary"
                 />
               ) : null}
-              {enrolment.refundStatus ? <p>Refund status: {enrolment.refundStatus}</p> : null}
+              {enrolment.refundStatus ? (
+                <p className="flex items-center gap-2">
+                  Refund <StatusBadge status={enrolment.refundStatus} prefix="Refund" />
+                </p>
+              ) : null}
             </article>
           ))
         )}
+        </div>
       </main>
     </>
   );

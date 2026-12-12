@@ -1,8 +1,9 @@
 import { redirect } from "next/navigation";
-import { PortalHeader, PortalNav, rands } from "@/components/chrome";
+import { PortalHeader, rands } from "@/components/chrome";
 import { ActionForm } from "@/components/pay-form";
 import { adminHome } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
+import { Notice, StatusBadge, TableWrap, humanise } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -30,25 +31,24 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   const courses = data.courses as CourseRow[];
   return (
     <>
-      <PortalHeader title="Admin portal" name={user.name} roles={user.roles} />
-      <PortalNav current="admin" />
-      <main className="mx-auto grid max-w-5xl gap-4 px-4 py-8">
-        {query.xero ? <p className="card">Xero is connected. VAT follows that organisation.</p> : null}
+      <PortalHeader title="Admin portal" name={user.name} roles={user.roles} portal="admin" active={tab} />
+      <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
+        {query.xero ? <Notice tone="success">Xero is connected. VAT follows that organisation.</Notice> : null}
         {tab === "courses"
           ? courses.map((course) => (
               <section key={course.id} className="card">
                 <ActionForm endpoint="/api/admin" body={{ action: "course" }} label="Save course">
                   <input type="hidden" name="id" value={course.id} />
-                  <Field name="title" label="Title" defaultValue={course.title} />
-                  <Field name="summary" label="Summary" defaultValue={course.summary} />
-                  <Field name="overview" label="Overview" defaultValue={course.landing?.overview ?? ""} />
-                  <Field name="accreditation" label="Accreditation" defaultValue={course.landing?.accreditation ?? ""} />
-                  <Field name="individualPriceCents" label="Individual price (cents)" defaultValue={String(course.individual_price_cents)} />
-                  <Field name="seatPriceCents" label="Seat price (cents)" defaultValue={String(course.seat_price_cents)} />
-                  <Field name="extensionPriceCents" label="Extension price per month (cents)" defaultValue={String(course.extension_price_cents)} />
-                  <Field name="accessMonths" label="Access months" defaultValue={String(course.access_months)} />
-                  <Field name="refundPercent" label="Partial refund percent" defaultValue={String(course.refund_percent)} />
-                  <Field name="talentlmsCourseId" label="TalentLMS course id" defaultValue={course.talentlms_course_id} />
+                  <Field scope={course.id} name="title" label="Title" defaultValue={course.title} />
+                  <Field scope={course.id} name="summary" label="Summary" defaultValue={course.summary} />
+                  <Field scope={course.id} name="overview" label="Overview" defaultValue={course.landing?.overview ?? ""} />
+                  <Field scope={course.id} name="accreditation" label="Accreditation" defaultValue={course.landing?.accreditation ?? ""} />
+                  <Field scope={course.id} name="individualPriceCents" label="Individual price (cents)" defaultValue={String(course.individual_price_cents)} />
+                  <Field scope={course.id} name="seatPriceCents" label="Seat price (cents)" defaultValue={String(course.seat_price_cents)} />
+                  <Field scope={course.id} name="extensionPriceCents" label="Extension price per month (cents)" defaultValue={String(course.extension_price_cents)} />
+                  <Field scope={course.id} name="accessMonths" label="Access months" defaultValue={String(course.access_months)} />
+                  <Field scope={course.id} name="refundPercent" label="Partial refund percent" defaultValue={String(course.refund_percent)} />
+                  <Field scope={course.id} name="talentlmsCourseId" label="TalentLMS course id" defaultValue={course.talentlms_course_id} />
                   <div>
                     <label htmlFor={`published-${course.id}`}>Published</label>
                     <select id={`published-${course.id}`} name="published" defaultValue={course.published ? "true" : "false"}>
@@ -62,13 +62,14 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
           : null}
         {tab === "orders" ? (
           <section className="card">
-            <h2 className="text-xl font-semibold text-navy">Orders</h2>
+            <h2 className="mb-4 text-xl font-semibold text-navy">Orders</h2>
+            <TableWrap label="Orders">
             <table>
               <thead>
                 <tr>
                   <th>Type</th>
-                  <th>Amount</th>
-                  <th>Status</th>
+                  <th className="num">Amount</th>
+                  <th>Payment</th>
                   <th>Access</th>
                   <th>Invoice</th>
                 </tr>
@@ -76,19 +77,20 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
               <tbody>
                 {(data.orders as { id: string; type: string; amount_cents: number; status: string; provision_status: string; invoice_status: string; xero_invoice_id: string | null }[]).map((order) => (
                   <tr key={order.id}>
-                    <td>{order.type.replaceAll("_", " ")}</td>
-                    <td>{rands(order.amount_cents)}</td>
-                    <td>{order.status}</td>
-                    <td>{order.provision_status}</td>
-                    <td>{order.xero_invoice_id ?? order.invoice_status}</td>
+                    <td>{humanise(order.type)}</td>
+                    <td className="num">{rands(order.amount_cents)}</td>
+                    <td><StatusBadge status={order.status} prefix="Payment" /></td>
+                    <td><StatusBadge status={order.provision_status} prefix="Access" /></td>
+                    <td>{order.xero_invoice_id ? <span className="font-mono text-sm">{order.xero_invoice_id}</span> : <StatusBadge status={order.invoice_status} prefix="Invoice" />}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            </TableWrap>
             <h3 className="mt-6 font-semibold">Free months</h3>
-            <ActionForm endpoint="/api/admin" body={{ action: "months" }} label="Add free months">
-              <Field name="enrolmentId" label="Enrolment id" />
-              <Field name="months" label="Months" defaultValue="1" />
+            <ActionForm endpoint="/api/admin" body={{ action: "months" }} label="Add free months" resetOnSuccess>
+              <Field scope="free" name="enrolmentId" label="Enrolment id" />
+              <Field scope="free" name="months" label="Months" defaultValue="1" />
             </ActionForm>
             <h3 className="mt-6 font-semibold">Extend a seat hold</h3>
             {(data.pools as { id: string; hold_until: string; seats_left: number }[]).map((pool) => (
@@ -96,9 +98,9 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                 {pool.id.slice(0, 8)} · {pool.seats_left} left · until {new Date(pool.hold_until).toLocaleDateString("en-ZA")}
               </p>
             ))}
-            <ActionForm endpoint="/api/admin" body={{ action: "hold" }} label="Extend hold">
-              <Field name="poolId" label="Seat pool id" />
-              <Field name="months" label="Extra months" defaultValue="1" />
+            <ActionForm endpoint="/api/admin" body={{ action: "hold" }} label="Extend hold" resetOnSuccess>
+              <Field scope="hold" name="poolId" label="Seat pool id" />
+              <Field scope="hold" name="months" label="Extra months" defaultValue="1" />
             </ActionForm>
           </section>
         ) : null}
@@ -108,13 +110,15 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
             {(data.refunds as { id: string; amount_cents: number; status: string; enrolment_id: string }[]).length === 0 ? <p>No refund requests.</p> : null}
             {(data.refunds as { id: string; amount_cents: number; status: string; enrolment_id: string }[]).map((refund) => (
               <div key={refund.id} className="grid gap-2 border-b border-line pb-3">
-                <p>
-                  {rands(refund.amount_cents)} · {refund.status} · enrolment {refund.enrolment_id.slice(0, 8)}
+                <p className="flex flex-wrap items-center gap-3">
+                  <span className="font-semibold">{rands(refund.amount_cents)}</span>
+                  <StatusBadge status={refund.status} prefix="Refund" />
+                  <span className="text-sm text-ink/75">Enrolment {refund.enrolment_id.slice(0, 8)}</span>
                 </p>
                 {refund.status === "requested" || refund.status === "processing" ? (
-                  <div className="flex gap-2">
-                    <ActionForm endpoint="/api/admin" body={{ action: "refund", requestId: refund.id, decision: "process" }} label="Process refund" confirmText="Send this partial refund and remove that person's access?" />
-                    <ActionForm endpoint="/api/admin" body={{ action: "refund", requestId: refund.id, decision: "decline" }} label="Decline" />
+                  <div className="flex flex-wrap items-start gap-2">
+                    <ActionForm endpoint="/api/admin" body={{ action: "refund", requestId: refund.id, decision: "process" }} label="Process refund" pendingLabel="Processing…" confirmText="Send this partial refund and remove that person's access?" compact />
+                    <ActionForm endpoint="/api/admin" body={{ action: "refund", requestId: refund.id, decision: "decline" }} label="Decline" confirmText="Decline this refund request? The person keeps their access." variant="secondary" compact />
                   </div>
                 ) : null}
               </div>
@@ -124,6 +128,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
         {tab === "users" ? (
           <section className="card grid gap-4">
             <h2 className="text-xl font-semibold text-navy">Users</h2>
+            <TableWrap label="Users">
             <table>
               <thead>
                 <tr>
@@ -137,14 +142,15 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                   <tr key={person.id}>
                     <td>{person.name}</td>
                     <td>{person.username}</td>
-                    <td>{person.roles.join(", ")}</td>
+                    <td>{person.roles.map(humanise).join(", ")}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <ActionForm endpoint="/api/admin" body={{ action: "invite-admin" }} label="Invite an admin">
-              <Field name="name" label="Name" />
-              <Field name="email" label="Email" />
+            </TableWrap>
+            <ActionForm endpoint="/api/admin" body={{ action: "invite-admin" }} label="Invite an admin" resetOnSuccess>
+              <Field scope="invite" name="name" label="Name" autoComplete="off" />
+              <Field scope="invite" name="email" label="Email" type="email" autoComplete="off" />
             </ActionForm>
           </section>
         ) : null}
@@ -156,8 +162,8 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
               Connect Xero
             </a>
             <ActionForm endpoint="/api/admin" body={{ action: "settings" }} label="Save settings">
-              <Field name="seatHoldMonths" label="Seat hold in months" defaultValue={String(data.settings.seat_hold_months)} />
-              <Field name="clearingCode" label="Payfast clearing account code" defaultValue={data.settings.xero_clearing_account_code} />
+              <Field scope="settings" name="seatHoldMonths" label="Seat hold in months" defaultValue={String(data.settings.seat_hold_months)} />
+              <Field scope="settings" name="clearingCode" label="Payfast clearing account code" defaultValue={data.settings.xero_clearing_account_code} />
               {Array.isArray(data.xero?.tax_rates) && (data.xero?.tax_rates as { name: string; taxType: string }[]).length > 0 ? (
                 <div>
                   <label htmlFor="salesTaxType">Sales tax rate from Xero</label>
@@ -178,11 +184,27 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   );
 }
 
-function Field({ name, label, defaultValue = "" }: { name: string; label: string; defaultValue?: string }) {
+// `scope` keeps ids unique when the same field name appears in more than one form on a page.
+function Field({
+  scope,
+  name,
+  label,
+  defaultValue = "",
+  type = "text",
+  autoComplete,
+}: {
+  scope: string;
+  name: string;
+  label: string;
+  defaultValue?: string;
+  type?: string;
+  autoComplete?: string;
+}) {
+  const id = `${scope}-${name}`;
   return (
     <div>
-      <label htmlFor={name}>{label}</label>
-      <input id={name} name={name} defaultValue={defaultValue} />
+      <label htmlFor={id}>{label}</label>
+      <input id={id} name={name} type={type} defaultValue={defaultValue} autoComplete={autoComplete} />
     </div>
   );
 }

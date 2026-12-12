@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
-import { PublicHeader } from "@/components/chrome";
+import { PublicFooter, PublicHeader } from "@/components/chrome";
 
 function LoginForm() {
   const router = useRouter();
@@ -12,7 +12,7 @@ function LoginForm() {
   const idle = params.get("reason") === "idle";
 
   return (
-    <main className="mx-auto max-w-md px-4 py-10">
+    <main id="main" className="mx-auto max-w-md px-4 py-10">
       <div className="card grid gap-4">
         <h1 className="text-2xl font-semibold text-navy">Log in</h1>
         {idle ? <p>Your session ended after 15 minutes of inactivity.</p> : null}
@@ -66,6 +66,7 @@ export default function LoginPage() {
       <Suspense>
         <LoginForm />
       </Suspense>
+      <PublicFooter />
     </>
   );
 }

@@ -2,6 +2,8 @@ import Link from "next/link";
 import { PublicFooter, PublicHeader, rands } from "@/components/chrome";
 import { isSupabaseConfigured } from "@/lib/db";
 import { listPublishedCourses } from "@/lib/commerce";
+import { AwardIcon, CheckIcon, PlayIcon, QuoteIcon, ShieldIcon, UserIcon } from "@/components/icons";
+import { Chip, SectionIntro, initials } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -17,12 +19,6 @@ export default async function HomePage() {
 
   return (
     <>
-      <a
-        href="#main"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-white focus:px-4 focus:py-2"
-      >
-        Skip to content
-      </a>
       <PublicHeader />
       <main id="main">
         <Hero course={featured} href={courseHref} moduleCount={modules.length} />
@@ -299,98 +295,5 @@ function AudienceCard({
         </Link>
       </div>
     </div>
-  );
-}
-
-function SectionIntro({ eyebrow, id, title }: { eyebrow: string; id: string; title: string }) {
-  return (
-    <div className="max-w-2xl">
-      <p className="text-sm font-semibold uppercase tracking-wider text-blue">{eyebrow}</p>
-      <h2 id={id} className="mt-2 text-3xl font-semibold tracking-tight text-navy">
-        {title}
-      </h2>
-    </div>
-  );
-}
-
-function Chip({ children }: { children: React.ReactNode }) {
-  return <span className="rounded-full bg-mist px-3 py-1 font-medium text-navy">{children}</span>;
-}
-
-function initials(name: string) {
-  const parts = name.replace(/^Dr\.?\s+/i, "").split(/\s+/).filter(Boolean);
-  return ((parts[0]?.[0] ?? "") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
-}
-
-type IconProps = { className?: string };
-
-function Svg({ className = "h-6 w-6", children }: IconProps & { children: React.ReactNode }) {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.8}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-    >
-      {children}
-    </svg>
-  );
-}
-
-function UserIcon(props: IconProps) {
-  return (
-    <Svg {...props}>
-      <circle cx="12" cy="8" r="4" />
-      <path d="M4 21a8 8 0 0 1 16 0" />
-    </Svg>
-  );
-}
-
-function PlayIcon(props: IconProps) {
-  return (
-    <Svg {...props}>
-      <rect x="3" y="4" width="18" height="14" rx="2" />
-      <path d="m10 8 5 3-5 3z" />
-      <path d="M8 21h8" />
-    </Svg>
-  );
-}
-
-function AwardIcon(props: IconProps) {
-  return (
-    <Svg {...props}>
-      <circle cx="12" cy="9" r="6" />
-      <path d="m8.5 14 -1.5 7 5-3 5 3-1.5-7" />
-    </Svg>
-  );
-}
-
-function ShieldIcon(props: IconProps) {
-  return (
-    <Svg {...props}>
-      <path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z" />
-      <path d="m9 12 2 2 4-4" />
-    </Svg>
-  );
-}
-
-function CheckIcon(props: IconProps) {
-  return (
-    <Svg {...props}>
-      <circle cx="12" cy="12" r="9" />
-      <path d="m8 12 3 3 5-6" />
-    </Svg>
-  );
-}
-
-function QuoteIcon(props: IconProps) {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className={props.className}>
-      <path d="M3 11a5 5 0 0 1 5-5v2a3 3 0 0 0-3 3h3v6H3zm10 0a5 5 0 0 1 5-5v2a3 3 0 0 0-3 3h3v6h-5z" />
-    </svg>
   );
 }

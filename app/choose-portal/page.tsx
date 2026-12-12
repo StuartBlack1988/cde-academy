@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { labels } from "@/components/chrome";
+import { PortalHeader, PublicFooter, labels } from "@/components/chrome";
 import { viewer } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
@@ -12,10 +12,12 @@ export default async function ChoosePortalPage() {
   if (!user) redirect("/login");
   if (user.roles.length === 1) redirect(href[user.roles[0]]);
   return (
-    <main className="mx-auto max-w-lg px-4 py-16">
+    <>
+    <PortalHeader title="Choose a portal" name={user.name} roles={[]} eyebrow={`Welcome, ${user.name}`} />
+    <main id="main" className="mx-auto max-w-lg px-4 py-12">
       <div className="card grid gap-4">
-        <h1 className="text-2xl font-semibold text-navy">Choose a portal</h1>
-        <p>{user.name}, this account has more than one role.</p>
+        <h2 className="text-xl font-semibold text-navy">Where would you like to go?</h2>
+        <p>This account has more than one role.</p>
         <div className="grid gap-3">
           {user.roles.map((role) => (
             <Link key={role} href={href[role]} className="btn no-underline">
@@ -25,5 +27,7 @@ export default async function ChoosePortalPage() {
         </div>
       </div>
     </main>
+    <PublicFooter />
+    </>
   );
 }

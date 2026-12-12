@@ -1,9 +1,10 @@
 import { redirect } from "next/navigation";
-import { PortalHeader, PortalNav, rands } from "@/components/chrome";
+import { PortalHeader, rands } from "@/components/chrome";
 import { ActionForm, PayButton } from "@/components/pay-form";
 import { SeatBuy } from "@/components/seat-buy";
 import { clientPortal } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
+import { StatusBadge, TableWrap, humanise } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -14,9 +15,8 @@ export default async function ClientPage() {
   const data = await clientPortal(user);
   return (
     <>
-      <PortalHeader title="Client portal" name={data.name} roles={data.roles} />
-      <PortalNav current="client" />
-      <main className="mx-auto grid max-w-5xl gap-6 px-4 py-8">
+      <PortalHeader title="Client portal" name={data.name} roles={data.roles} portal="client" />
+      <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8">
         <section id="seats" className="card grid gap-4">
           <h2 className="text-xl font-semibold text-navy">Buy seats</h2>
           {data.courses.length === 0 ? <p>No published courses yet.</p> : null}
@@ -36,7 +36,7 @@ export default async function ClientPage() {
                 {pool.courseTitle}: {pool.seatsLeft} left, accept by {new Date(pool.holdUntil).toLocaleDateString("en-ZA")}, {pool.accessMonths} months once accepted
               </p>
               {pool.seatsLeft > 0 ? (
-                <ActionForm endpoint="/api/client" body={{ action: "invite", poolId: pool.id }} label="Send invite">
+                <ActionForm endpoint="/api/client" body={{ action: "invite", poolId: pool.id }} label="Send invite" pendingLabel="Sending…" resetOnSuccess>
                   <div>
                     <label htmlFor={`name-${pool.id}`}>Name</label>
                     <input id={`name-${pool.id}`} name="name" required />
@@ -53,6 +53,8 @@ export default async function ClientPage() {
         <section id="people" className="card">
           <h2 className="text-xl font-semibold text-navy">People</h2>
           {data.people.length === 0 ? <p className="mt-2">Invited and accepted learners will show here. Progress is the last saved figure, not a live call.</p> : null}
+          <div className="mt-4">
+          <TableWrap label="People">
           <table>
             <thead>
               <tr>
@@ -72,11 +74,14 @@ export default async function ClientPage() {
                     <div className="text-sm">{person.email}</div>
                   </td>
                   <td>{person.courseTitle}</td>
-                  <td>{person.status === "invited" ? "Invited — starts when accepted" : person.status}</td>
+                  <td>
+                    <StatusBadge status={person.status} prefix="Seat" />
+                    {person.status === "invited" ? <div className="mt-1 text-sm text-ink/75">Starts when accepted</div> : null}
+                  </td>
                   <td>{person.progress === null ? "—" : `${person.progress}%`}</td>
                   <td>
                     {person.lmsAccess === "refunded" || person.lmsAccess === "time_ended" || person.lmsAccess === "completed"
-                      ? person.lmsAccess.replaceAll("_", " ")
+                      ? <StatusBadge status={person.lmsAccess} prefix="Access" />
                       : person.accessEndsAt
                         ? new Date(person.accessEndsAt).toLocaleDateString("en-ZA")
                         : "—"}
@@ -84,8 +89,8 @@ export default async function ClientPage() {
                   <td className="grid gap-2">
                     {person.status === "invited" ? (
                       <>
-                        <ActionForm endpoint="/api/client" body={{ action: "cancel", assignmentId: person.id }} label="Cancel invite" confirmText="Cancel this invite and free the seat?" />
-                        <ActionForm endpoint="/api/client" body={{ action: "resend", assignmentId: person.id }} label="Resend" />
+                        <ActionForm endpoint="/api/client" body={{ action: "resend", assignmentId: person.id }} label="Resend" pendingLabel="Sending…" variant="secondary" compact />
+                        <ActionForm endpoint="/api/client" body={{ action: "cancel", assignmentId: person.id }} label="Cancel invite" confirmText="Cancel this invite and free the seat?" variant="secondary" compact />
                       </>
                     ) : null}
                     {person.canRefund && person.enrolmentId ? (
@@ -94,6 +99,8 @@ export default async function ClientPage() {
                         body={{ action: "refund", enrolmentId: person.enrolmentId }}
                         label={`Request refund ${rands(person.refundAmountCents)}`}
                         confirmText="Request a refund for this person only?"
+                        variant="secondary"
+                        compact
                       />
                     ) : null}
                     {person.enrolmentId && person.status === "accepted" && person.lmsAccess !== "refunded" ? (
@@ -101,6 +108,7 @@ export default async function ClientPage() {
                         label="Extend 1 month"
                         endpoint="/api/client"
                         body={{ action: "extend", courseSlug: person.courseSlug, enrolmentIds: [person.enrolmentId], months: 1 }}
+                        variant="secondary"
                       />
                     ) : null}
                   </td>
@@ -108,6 +116,8 @@ export default async function ClientPage() {
               ))}
             </tbody>
           </table>
+          </TableWrap>
+          </div>
         </section>
         <section id="payments" className="card grid gap-3">
           <h2 className="text-xl font-semibold text-navy">Payments and admins</h2>
@@ -120,7 +130,7 @@ export default async function ClientPage() {
           <ul>
             {data.orders.map((order) => (
               <li key={order.id}>
-                {order.type.replaceAll("_", " ")} · {rands(order.amountCents)} · {order.status}
+                {humanise(order.type)} · {rands(order.amountCents)} · <StatusBadge status={order.status} prefix="Payment" />
                 {order.status === "paid" && order.provisionStatus !== "complete" ? " · access is being prepared" : ""}
               </li>
             ))}
@@ -133,12 +143,12 @@ export default async function ClientPage() {
                   {admin.name} ({admin.username})
                 </span>
                 {admin.id !== user.id ? (
-                  <ActionForm endpoint="/api/client" body={{ action: "admin-remove", userId: admin.id }} label="Remove" confirmText={`Remove ${admin.name} as a client admin?`} danger />
+                  <ActionForm endpoint="/api/client" body={{ action: "admin-remove", userId: admin.id }} label="Remove" pendingLabel="Removing…" confirmText={`Remove ${admin.name} as a client admin?`} danger compact />
                 ) : null}
               </li>
             ))}
           </ul>
-          <ActionForm endpoint="/api/client" body={{ action: "admin-invite" }} label="Invite a client admin">
+          <ActionForm endpoint="/api/client" body={{ action: "admin-invite" }} label="Invite a client admin" pendingLabel="Sending…" resetOnSuccess>
             <div>
               <label htmlFor="admin-name">Name</label>
               <input id="admin-name" name="name" required />

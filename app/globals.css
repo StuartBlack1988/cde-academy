@@ -16,159 +16,213 @@ html {
   scroll-behavior: smooth;
 }
 
+/* Pages stack header, main and footer in the body; main grows so the footer sits at the bottom. */
+#main {
+  flex: 1 0 auto;
+  width: 100%;
+  align-content: start;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
   }
 }
 
-body {
-  background: var(--color-paper);
-  color: var(--color-ink);
-  font-family: "Segoe UI", Helvetica, Arial, sans-serif;
-}
-
-a {
-  color: var(--color-navy);
-}
-
-input, select, textarea {
-  width: 100%;
-  border: 1px solid var(--color-line);
-  border-radius: 0.5rem;
-  padding: 0.65rem 0.75rem;
-  background: white;
-  color: var(--color-ink);
-}
-
-label {
-  display: block;
-  font-size: 0.875rem;
-  font-weight: 600;
-  margin-bottom: 0.25rem;
-}
-
-button, .btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  padding: 0.7rem 1.2rem;
-  font-weight: 650;
-  background: var(--color-navy);
-  color: white;
-  border: 0;
-  cursor: pointer;
-}
-
-button.secondary, .btn.secondary {
-  background: white;
-  color: var(--color-navy);
-  border: 1px solid var(--color-navy);
-}
-
-button, .btn {
-  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
-}
-
-button:hover, .btn:hover {
-  background: var(--color-deep);
-}
-
-button.secondary:hover, .btn.secondary:hover {
-  background: var(--color-mist);
-}
-
-/* Outlined button for dark backgrounds. */
-.btn.ghost {
-  background: transparent;
-  color: white;
-  border: 1px solid rgb(255 255 255 / 0.6);
-}
-
-.btn.ghost:hover {
-  background: rgb(255 255 255 / 0.12);
-  border-color: white;
-}
-
-.btn.lg {
-  padding: 0.85rem 1.5rem;
-  font-size: 1.05rem;
-}
-
-:focus-visible {
-  outline: 3px solid var(--color-bright);
-  outline-offset: 3px;
-}
-
-.on-dark :focus-visible {
-  outline-color: white;
-}
-
-/* Hero backdrop: a deep gradient with soft light and a faint dot grid, all decorative. */
-.hero-bg {
-  background:
-    radial-gradient(60rem 30rem at 85% -10%, rgb(28 163 236 / 0.35), transparent 60%),
-    radial-gradient(40rem 25rem at -10% 110%, rgb(28 163 236 / 0.18), transparent 60%),
-    linear-gradient(160deg, var(--color-deep) 0%, var(--color-navy) 55%, var(--color-blue) 100%);
-}
-
-.dot-grid {
-  background-image: radial-gradient(rgb(255 255 255 / 0.14) 1px, transparent 1px);
-  background-size: 22px 22px;
-  mask-image: linear-gradient(to bottom, black, transparent 85%);
-}
-
-.lift {
-  transition: transform 200ms ease, box-shadow 200ms ease, border-color 200ms ease;
-}
-
-.lift:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 12px 30px -12px rgb(35 75 135 / 0.35);
-  border-color: rgb(35 75 135 / 0.35);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    transition: none !important;
-    animation: none !important;
+/* Site styles live in a layer so Tailwind utility classes (text-white, w-full...) can override them. */
+@layer components {
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: "Segoe UI", Helvetica, Arial, sans-serif;
   }
+
+  a {
+    color: var(--color-navy);
+  }
+
+  input, select, textarea {
+    width: 100%;
+    border: 1px solid var(--color-line);
+    border-radius: 0.5rem;
+    padding: 0.65rem 0.75rem;
+    background: white;
+    color: var(--color-ink);
+  }
+
+  label {
+    display: block;
+    font-size: 0.875rem;
+    font-weight: 600;
+    margin-bottom: 0.25rem;
+  }
+
+  button, .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    padding: 0.7rem 1.2rem;
+    font-weight: 650;
+    background: var(--color-navy);
+    color: white;
+    border: 0;
+    cursor: pointer;
+  }
+
+  button.secondary, .btn.secondary {
+    background: white;
+    color: var(--color-navy);
+    border: 1px solid var(--color-navy);
+  }
+
+  button, .btn {
+    transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  }
+
+  button:hover, .btn:hover {
+    background: var(--color-deep);
+  }
+
+  button.secondary:hover, .btn.secondary:hover {
+    background: var(--color-mist);
+  }
+
+  /* Outlined button for dark backgrounds. */
+  .btn.ghost {
+    background: transparent;
+    color: white;
+    border: 1px solid rgb(255 255 255 / 0.6);
+  }
+
+  .btn.ghost:hover {
+    background: rgb(255 255 255 / 0.12);
+    border-color: white;
+  }
+
+  .btn.lg {
+    padding: 0.85rem 1.5rem;
+    font-size: 1.05rem;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--color-bright);
+    outline-offset: 3px;
+  }
+
+  .on-dark :focus-visible {
+    outline-color: white;
+  }
+
+  /* Hero backdrop: a deep gradient with soft light and a faint dot grid, all decorative. */
+  .hero-bg {
+    background:
+      radial-gradient(60rem 30rem at 85% -10%, rgb(28 163 236 / 0.35), transparent 60%),
+      radial-gradient(40rem 25rem at -10% 110%, rgb(28 163 236 / 0.18), transparent 60%),
+      linear-gradient(160deg, var(--color-deep) 0%, var(--color-navy) 55%, var(--color-blue) 100%);
+  }
+
+  .dot-grid {
+    background-image: radial-gradient(rgb(255 255 255 / 0.14) 1px, transparent 1px);
+    background-size: 22px 22px;
+    mask-image: linear-gradient(to bottom, black, transparent 85%);
+  }
+
+  .lift {
+    transition: transform 200ms ease, box-shadow 200ms ease, border-color 200ms ease;
+  }
+
   .lift:hover {
-    transform: none;
+    transform: translateY(-2px);
+    box-shadow: 0 12px 30px -12px rgb(35 75 135 / 0.35);
+    border-color: rgb(35 75 135 / 0.35);
   }
-}
 
-button.danger {
-  background: #9f2e2e;
-}
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition: none !important;
+      animation: none !important;
+    }
+    .lift:hover {
+      transform: none;
+    }
+  }
 
-.card {
-  background: white;
-  border: 1px solid var(--color-line);
-  border-radius: 1rem;
-  padding: 1.25rem;
-}
+  button.danger {
+    background: #9f2e2e;
+  }
 
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.95rem;
-}
+  .card {
+    /* Grid and flex children default to min-width: auto, which lets wide tables stretch the page. */
+    min-width: 0;
+    background: white;
+    border: 1px solid var(--color-line);
+    border-radius: 1rem;
+    padding: 1.25rem;
+  }
 
-th, td {
-  text-align: left;
-  padding: 0.65rem 0.4rem;
-  border-bottom: 1px solid var(--color-line);
-  vertical-align: top;
-}
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.95rem;
+  }
 
-.field-error {
-  color: #9f2e2e;
-  font-size: 0.875rem;
-  margin-top: 0.25rem;
-}
+  th, td {
+    text-align: left;
+    padding: 0.7rem 0.75rem;
+    border-bottom: 1px solid var(--color-line);
+    vertical-align: top;
+  }
 
-button.danger:hover {
-  background: #7f2424;
+  th {
+    background: var(--color-mist);
+    color: var(--color-navy);
+    font-size: 0.8rem;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+  }
+
+  tbody tr:hover {
+    background: rgb(232 241 250 / 0.45);
+  }
+
+  th.num, td.num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* Wide tables scroll sideways inside their card rather than overflowing the page. */
+  .table-wrap {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--color-line);
+    border-radius: 0.75rem;
+  }
+
+  .table-wrap table {
+    min-width: 36rem;
+  }
+
+  .table-wrap tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  button:disabled, .btn[aria-disabled="true"] {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .field-error {
+    color: #9f2e2e;
+    font-size: 0.875rem;
+    margin-top: 0.25rem;
+  }
+
+  button.danger:hover {
+    background: #7f2424;
+  }
 }

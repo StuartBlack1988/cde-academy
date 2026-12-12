@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { PublicHeader } from "@/components/chrome";
+import { PublicFooter, PublicHeader } from "@/components/chrome";
 
 export default function RegisterPage() {
   const [role, setRole] = useState<"student" | "client">("student");
@@ -13,7 +13,7 @@ export default function RegisterPage() {
   return (
     <>
       <PublicHeader />
-      <main className="mx-auto max-w-md px-4 py-10">
+      <main id="main" className="mx-auto max-w-md px-4 py-10">
         <form
           className="card grid gap-3"
           onSubmit={async (event) => {
@@ -87,6 +87,7 @@ export default function RegisterPage() {
           </p>
         </form>
       </main>
+      <PublicFooter />
     </>
   );
 }

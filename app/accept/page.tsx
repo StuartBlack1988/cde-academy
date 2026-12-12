@@ -2,7 +2,7 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
-import { PublicHeader } from "@/components/chrome";
+import { PublicFooter, PublicHeader } from "@/components/chrome";
 
 function AcceptForm() {
   const params = useSearchParams();
@@ -10,7 +10,7 @@ function AcceptForm() {
   const token = params.get("token") ?? "";
   const [error, setError] = useState("");
   return (
-    <main className="mx-auto max-w-md px-4 py-10">
+    <main id="main" className="mx-auto max-w-md px-4 py-10">
       <form
         className="card grid gap-3"
         onSubmit={async (event) => {
@@ -60,6 +60,7 @@ export default function AcceptPage() {
       <Suspense>
         <AcceptForm />
       </Suspense>
+      <PublicFooter />
     </>
   );
 }
