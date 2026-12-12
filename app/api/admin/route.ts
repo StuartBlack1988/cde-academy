@@ -3,6 +3,7 @@ import { z } from "zod";
 import { inviteAdmin } from "@/lib/accounts";
 import {
   assertRole,
+  createCourse,
   decideRefund,
   extendHold,
   grantFreeMonths,
@@ -12,20 +13,41 @@ import {
 } from "@/lib/commerce";
 import { jsonError, viewer } from "@/lib/http";
 
+const courseSchema = z.object({
+  slug: z
+    .string()
+    .trim()
+    .min(1, "Add a web address (slug)")
+    .max(80)
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "The slug may only use lowercase letters, numbers and single hyphens"),
+  title: z.string().trim().min(1, "Add a title").max(200),
+  summary: z.string().trim().max(1000),
+  overview: z.string().trim().max(5000),
+  accreditation: z.string().trim().max(2000),
+  individualPriceCents: z.number().int().nonnegative(),
+  seatPriceCents: z.number().int().nonnegative(),
+  extensionPriceCents: z.number().int().nonnegative(),
+  accessMonths: z.number().int().positive().max(120),
+  refundPercent: z.number().int().min(0).max(100),
+  cpdPoints: z.number().int().nonnegative().max(1000),
+  talentlmsCourseId: z.string().trim().max(100),
+  published: z.boolean(),
+});
+
+/** Validates course fields and reports the first problem in words an admin can act on. */
+function parseCourse(value: unknown) {
+  const result = courseSchema.safeParse(value);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    throw new Error(issue ? `${issue.path.join(".") || "Course"}: ${issue.message}` : "Check the course details");
+  }
+  return result.data;
+}
+
 const bodySchema = z.object({
-  action: z.enum(["course", "settings", "refund", "months", "hold", "invite-admin", "resend"]),
+  action: z.enum(["course", "course-create", "settings", "refund", "months", "hold", "invite-admin", "resend"]),
   id: z.string().uuid().optional(),
-  title: z.string().optional(),
-  summary: z.string().optional(),
-  overview: z.string().optional(),
-  accreditation: z.string().optional(),
-  individualPriceCents: z.number().int().nonnegative().optional(),
-  seatPriceCents: z.number().int().nonnegative().optional(),
-  extensionPriceCents: z.number().int().nonnegative().optional(),
-  accessMonths: z.number().int().positive().optional(),
-  refundPercent: z.number().int().min(0).max(100).optional(),
-  talentlmsCourseId: z.string().optional(),
-  published: z.boolean().optional(),
+  course: z.unknown().optional(),
   seatHoldMonths: z.number().int().positive().optional(),
   clearingCode: z.union([z.string(), z.number()]).optional(),
   salesTaxType: z.string().optional(),
@@ -46,22 +68,13 @@ export async function POST(request: Request) {
     assertRole(user, "admin");
     const body = bodySchema.parse(await request.json());
     const origin = new URL(request.url).origin;
-    if (body.action === "course" && body.id && body.title && body.individualPriceCents !== undefined && body.seatPriceCents !== undefined && body.extensionPriceCents !== undefined && body.accessMonths && body.refundPercent !== undefined && body.talentlmsCourseId !== undefined && body.published !== undefined) {
-      await saveCourse({
-        id: body.id,
-        title: body.title,
-        summary: body.summary ?? "",
-        overview: body.overview ?? "",
-        accreditation: body.accreditation ?? "",
-        individualPriceCents: body.individualPriceCents,
-        seatPriceCents: body.seatPriceCents,
-        extensionPriceCents: body.extensionPriceCents,
-        accessMonths: body.accessMonths,
-        refundPercent: body.refundPercent,
-        talentlmsCourseId: body.talentlmsCourseId,
-        published: body.published,
-      });
-      return NextResponse.json({ ok: true });
+    if (body.action === "course-create") {
+      const id = await createCourse(parseCourse(body.course));
+      return NextResponse.json({ ok: true, id, message: "Course added" });
+    }
+    if (body.action === "course" && body.id) {
+      await saveCourse({ id: body.id, ...parseCourse(body.course) });
+      return NextResponse.json({ ok: true, message: "Course saved" });
     }
     if (body.action === "settings" && body.seatHoldMonths && body.clearingCode !== undefined) {
       await saveSettings({

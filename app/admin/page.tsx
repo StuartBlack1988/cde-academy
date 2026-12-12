@@ -1,25 +1,12 @@
 import { redirect } from "next/navigation";
 import { PortalHeader, rands } from "@/components/chrome";
+import { CoursesPanel, type AdminCourse } from "@/components/admin-courses";
 import { ActionForm } from "@/components/pay-form";
 import { adminHome } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
 import { Notice, StatusBadge, TableWrap, humanise } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
-
-type CourseRow = {
-  id: string;
-  title: string;
-  summary: string;
-  landing: { overview?: string; accreditation?: string };
-  individual_price_cents: number;
-  seat_price_cents: number;
-  extension_price_cents: number;
-  access_months: number;
-  refund_percent: number;
-  talentlms_course_id: string;
-  published: boolean;
-};
 
 export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; xero?: string }> }) {
   const user = await viewer();
@@ -28,38 +15,13 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   const query = await searchParams;
   const tab = query.tab ?? "courses";
   const data = await adminHome();
-  const courses = data.courses as CourseRow[];
+  const courses = data.courses as AdminCourse[];
   return (
     <>
       <PortalHeader title="Admin portal" name={user.name} roles={user.roles} portal="admin" active={tab} />
       <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
         {query.xero ? <Notice tone="success">Xero is connected. VAT follows that organisation.</Notice> : null}
-        {tab === "courses"
-          ? courses.map((course) => (
-              <section key={course.id} className="card">
-                <ActionForm endpoint="/api/admin" body={{ action: "course" }} label="Save course">
-                  <input type="hidden" name="id" value={course.id} />
-                  <Field scope={course.id} name="title" label="Title" defaultValue={course.title} />
-                  <Field scope={course.id} name="summary" label="Summary" defaultValue={course.summary} />
-                  <Field scope={course.id} name="overview" label="Overview" defaultValue={course.landing?.overview ?? ""} />
-                  <Field scope={course.id} name="accreditation" label="Accreditation" defaultValue={course.landing?.accreditation ?? ""} />
-                  <Field scope={course.id} name="individualPriceCents" label="Individual price (cents)" defaultValue={String(course.individual_price_cents)} />
-                  <Field scope={course.id} name="seatPriceCents" label="Seat price (cents)" defaultValue={String(course.seat_price_cents)} />
-                  <Field scope={course.id} name="extensionPriceCents" label="Extension price per month (cents)" defaultValue={String(course.extension_price_cents)} />
-                  <Field scope={course.id} name="accessMonths" label="Access months" defaultValue={String(course.access_months)} />
-                  <Field scope={course.id} name="refundPercent" label="Partial refund percent" defaultValue={String(course.refund_percent)} />
-                  <Field scope={course.id} name="talentlmsCourseId" label="TalentLMS course id" defaultValue={course.talentlms_course_id} />
-                  <div>
-                    <label htmlFor={`published-${course.id}`}>Published</label>
-                    <select id={`published-${course.id}`} name="published" defaultValue={course.published ? "true" : "false"}>
-                      <option value="true">Yes</option>
-                      <option value="false">No</option>
-                    </select>
-                  </div>
-                </ActionForm>
-              </section>
-            ))
-          : null}
+        {tab === "courses" ? <CoursesPanel courses={courses} /> : null}
         {tab === "orders" ? (
           <section className="card">
             <h2 className="mb-4 text-xl font-semibold text-navy">Orders</h2>
