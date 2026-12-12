@@ -1,18 +1,22 @@
-type Mail = {
+import type { Email } from "./emails";
+
+type Mail = Email & {
   to: string;
-  subject: string;
-  html: string;
   attachments?: { filename: string; content: string }[];
 };
+
+/** Shown to visitors when an email cannot be sent. The details go to the server log only. */
+const SEND_FAILED = "We could not send the email just now. Try again in a few minutes, or contact Academy@CDEDiabetes.co.za.";
 
 export async function sendMail(message: Mail): Promise<void> {
   const key = process.env.RESEND_API_KEY;
   const from = process.env.EMAIL_FROM ?? "CDE Academy <academy@cdediabetes.co.za>";
   if (!key) {
     if (process.env.NODE_ENV === "production") {
-      throw new Error("RESEND_API_KEY is not set");
+      console.error("Email not sent: RESEND_API_KEY is not set", { subject: message.subject });
+      throw new Error(SEND_FAILED);
     }
-    console.info(`[mail:dev] To ${message.to} — ${message.subject}`);
+    console.info(`[mail:dev] To ${message.to} — ${message.subject}\n${message.text}`);
     return;
   }
   const response = await fetch("https://api.resend.com/emails", {
@@ -26,15 +30,13 @@ export async function sendMail(message: Mail): Promise<void> {
       to: [message.to],
       subject: message.subject,
       html: message.html,
+      text: message.text,
       attachments: message.attachments,
     }),
   });
   if (!response.ok) {
     const detail = await response.text();
-    throw new Error(`Email failed (${response.status}): ${detail.slice(0, 300)}`);
+    console.error(`Email failed (${response.status})`, { subject: message.subject, detail: detail.slice(0, 500) });
+    throw new Error(SEND_FAILED);
   }
-}
-
-export function paragraph(text: string): string {
-  return `<p style="font-family:Segoe UI,sans-serif;color:#32373c;line-height:1.5">${text}</p>`;
 }

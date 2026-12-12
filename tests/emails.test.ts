@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { formatRands, seatInviteEmail, setPasswordEmail } from "../lib/emails.ts";
+
+describe("emails", () => {
+  it("escapes names so they cannot add HTML or links", () => {
+    const email = setPasswordEmail({
+      name: '<a href="https://evil.example">Click</a>',
+      url: "https://site.example/set-password?token_hash=abc&type=recovery",
+      reason: "register",
+    });
+    assert.ok(!email.html.includes('<a href="https://evil.example">'));
+    assert.ok(email.html.includes("&lt;a href=&quot;https://evil.example&quot;&gt;"));
+  });
+
+  it("keeps the link working and gives a plain-text version", () => {
+    const url = "https://site.example/set-password?token_hash=abc&type=recovery";
+    const email = setPasswordEmail({ name: "Ann", url, reason: "reset", username: "ann" });
+    assert.ok(email.html.includes('href="https://site.example/set-password?token_hash=abc&amp;type=recovery"'));
+    assert.ok(email.text.includes(url));
+    assert.ok(email.text.includes("ann"));
+  });
+
+  it("formats money like the site", () => {
+    assert.equal(formatRands(782000).replace(/\s/g, " "), "R7 820,00");
+  });
+
+  it("names the organisation and course in a seat invite", () => {
+    const email = seatInviteEmail({
+      learnerName: "Ann",
+      courseTitle: "Foundation Course",
+      organisation: "Test Clinic A",
+      link: "https://site.example/accept?token=t",
+      hasAccount: false,
+      acceptBy: "2027-01-31T00:00:00Z",
+      accessMonths: 6,
+    });
+    assert.match(email.subject, /Test Clinic A/);
+    assert.ok(email.html.includes("Foundation Course"));
+  });
+});

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createCheckout } from "@/lib/commerce";
-import { paragraph, sendMail } from "@/lib/mailer";
+import { noticeEmail } from "@/lib/emails";
+import { sendMail } from "@/lib/mailer";
 import { jsonError, limit, viewer } from "@/lib/http";
 
 const bodySchema = z.object({
@@ -26,8 +27,7 @@ export async function POST(request: Request) {
     if (message.includes("already enrolled")) {
       await sendMail({
         to: user.email,
-        subject: "Already enrolled",
-        html: paragraph(message),
+        ...noticeEmail({ subject: "You are already enrolled", heading: "Already enrolled", message, origin: new URL(request.url).origin }),
       }).catch(() => undefined);
     }
     return jsonError(error);

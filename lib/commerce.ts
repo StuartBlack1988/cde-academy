@@ -2,7 +2,16 @@ import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, ne
 import { loadUser, type AppUser, type Role } from "./accounts";
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomPassword, randomToken } from "./crypto";
 import { admin } from "./db";
-import { paragraph, sendMail } from "./mailer";
+import {
+  clientAdminAddedEmail,
+  noticeEmail,
+  paymentReceivedEmail,
+  refundDeclinedEmail,
+  refundProcessedEmail,
+  refundRequestedEmail,
+  seatInviteEmail,
+} from "./emails";
+import { sendMail } from "./mailer";
 import { payfastProcessUrl, payfastSignature, refundPayfastPayment, validateItnWithPayfast, zar, type PayfastFields } from "./payfast";
 import { readSentRefunds, refundSplits, refundTotal, remainingRefunds, type RefundPart } from "./refund-math";
 import { enrolTalent, ensureTalentUser, removeFromTalentCourse, setTalentUserActive, talentLoginUrl, talentProgress } from "./talent";
@@ -445,8 +454,14 @@ async function invoiceOrder(order: Order): Promise<void> {
   await admin().from("orders").update({ invoice_status: "complete", xero_invoice_id: invoice.invoiceId }).eq("id", fresh.id);
   await sendMail({
     to,
-    subject: `Payment received — ${course.title}`,
-    html: `${paragraph(`Thank you. Your payment of R${zar(fresh.amount_cents)} is recorded.`)}${paragraph("The Xero invoice is attached.")}`,
+    ...paymentReceivedEmail({
+      courseTitle: course.title,
+      orderType: fresh.type,
+      quantity: fresh.quantity,
+      amountCents: fresh.amount_cents,
+      invoiceAttached: Boolean(invoice.pdfBase64),
+      forOrganisation: Boolean(fresh.organisation_id),
+    }),
     attachments: invoice.pdfBase64 ? [{ filename: "invoice.pdf", content: invoice.pdfBase64 }] : undefined,
   });
 }
@@ -650,11 +665,10 @@ export async function requestRefund(user: AppUser, enrolmentId: string): Promise
     amount_cents: amount,
   });
   if (error) throw new Error("A refund has already been requested for this person");
-  await sendMail({
-    to: user.email,
-    subject: "Refund request received",
-    html: paragraph(`We received your refund request for R${zar(amount)}. An admin will process it.`),
-  });
+  // The request is saved; a failed email must not tell the person it failed.
+  await sendMail({ to: user.email, ...refundRequestedEmail({ amountCents: amount }) }).catch((error) =>
+    console.error("Refund request email failed", error),
+  );
 }
 
 const REFUND_STALE_MS = 10 * 60 * 1000;
@@ -675,11 +689,9 @@ export async function decideRefund(adminUser: AppUser, requestId: string, action
       .eq("status", "requested")
       .select("id");
     if (!declined.data?.length) throw new Error("This refund is being processed and can no longer be declined");
-    await sendMail({
-      to: payer.email,
-      subject: "Refund request declined",
-      html: paragraph("Your refund request was declined. Course access is unchanged."),
-    });
+    await sendMail({ to: payer.email, ...refundDeclinedEmail() }).catch((error) =>
+      console.error("Refund declined email failed", error),
+    );
     return;
   }
   const { data: enrolmentRow } = await admin().from("enrolments").select("*").eq("id", data.enrolment_id).single();
@@ -730,11 +742,11 @@ export async function decideRefund(adminUser: AppUser, requestId: string, action
     .from("refund_requests")
     .update({ status: "processed", resolved_at: new Date().toISOString() })
     .eq("id", requestId);
+  // The refund has gone through. A failed email must not stop the credit note or show the admin an error.
   await sendMail({
     to: payer.email,
-    subject: "Refund processed",
-    html: paragraph(`A partial refund of R${zar(data.amount_cents as number)} was sent. That person's course access has ended.`),
-  });
+    ...refundProcessedEmail({ amountCents: data.amount_cents as number, forSomeoneElse: enrolment.user_id !== payer.id }),
+  }).catch((error) => console.error("Refund processed email failed", error));
   await attachCredit(requestId, payer, enrolment, data.amount_cents as number);
 }
 
@@ -879,9 +891,13 @@ export async function inviteLearner(user: AppUser, input: { poolId: string; name
     if (enrolment) {
       await sendMail({
         to: user.email,
-        subject: "Already enrolled",
-        html: paragraph(enrolledMessage(enrolment.lms_access === "revoked" || new Date(enrolment.access_ends_at).getTime() <= Date.now())),
-      });
+        ...noticeEmail({
+          subject: "That learner is already enrolled",
+          heading: "Already enrolled",
+          message: enrolledMessage(enrolment.lms_access === "revoked" || new Date(enrolment.access_ends_at).getTime() <= Date.now()),
+          origin,
+        }),
+      }).catch((mailError) => console.error("Already-enrolled email failed", mailError));
       throw new Error(enrolledMessage(enrolment.lms_access === "revoked"));
     }
   }
@@ -895,9 +911,13 @@ export async function inviteLearner(user: AppUser, input: { poolId: string; name
   if (openInvite) {
     await sendMail({
       to: user.email,
-      subject: "Already invited",
-      html: paragraph("This person already has an invite for the course."),
-    });
+      ...noticeEmail({
+        subject: "That learner already has an invite",
+        heading: "Already invited",
+        message: "This person already has an open invite for the course. You can resend it from the People list.",
+        origin,
+      }),
+    }).catch((mailError) => console.error("Already-invited email failed", mailError));
     throw new Error("This person already has an invite for the course.");
   }
   // Take the seat in one statement, so two invites sent at once cannot both get the last seat.
@@ -917,20 +937,41 @@ export async function inviteLearner(user: AppUser, input: { poolId: string; name
     if (error.code === "23505") throw new Error("This person already has an invite for the course.");
     throw new Error(error.message);
   }
-  const link = `${origin}/accept?token=${token}`;
-  if (existingUser) {
-    await sendMail({
-      to: email,
-      subject: "A CDE Academy seat is waiting",
-      html: paragraph(`Log in and open <a href="${link}">your seat</a>. Use the password you already have.`),
-    });
-  } else {
-    await sendMail({
-      to: email,
-      subject: "Set your password for CDE Academy",
-      html: paragraph(`A seat has been reserved for you. <a href="${link}">Set your password and accept the seat</a>.`),
-    });
-  }
+  await sendSeatInvite({
+    email,
+    learnerName: input.name.trim(),
+    pool: pool as SeatPoolRow,
+    token,
+    hasAccount: Boolean(existingUser),
+    origin,
+  });
+}
+
+type SeatPoolRow = { id: string; organisation_id: string; course_id: string; hold_until: string; access_months: number };
+
+async function sendSeatInvite(input: {
+  email: string;
+  learnerName: string;
+  pool: SeatPoolRow;
+  token: string;
+  hasAccount: boolean;
+  origin: string;
+}): Promise<void> {
+  const course = await courseById(input.pool.course_id);
+  const { data: org } = await admin().from("organisations").select("name").eq("id", input.pool.organisation_id).maybeSingle();
+  await sendMail({
+    to: input.email,
+    ...seatInviteEmail({
+      learnerName: input.learnerName,
+      courseTitle: course.title,
+      organisation: (org?.name as string | undefined) ?? "Your organisation",
+      link: `${input.origin}/accept?token=${input.token}`,
+      hasAccount: input.hasAccount,
+      acceptBy: input.pool.hold_until,
+      accessMonths: input.pool.access_months,
+      origin: input.origin,
+    }),
+  });
 }
 
 async function reserveSeat(poolId: string): Promise<boolean> {
@@ -1065,8 +1106,7 @@ export async function inviteOrgAdmin(actor: AppUser, input: { name: string; emai
     }
     await sendMail({
       to: existing.email,
-      subject: "You are a client admin",
-      html: paragraph("You can open the client portal the next time you log in."),
+      ...clientAdminAddedEmail({ organisation: (await organisationName(actor.organisationId)) ?? "your organisation", origin }),
     });
     return;
   }
@@ -1084,7 +1124,15 @@ export async function inviteOrgAdmin(actor: AppUser, input: { name: string; emai
   await admin().from("user_roles").insert({ user_id: created.data.user.id, role: "client" });
   await admin().from("organisation_members").insert({ user_id: created.data.user.id, organisation_id: actor.organisationId });
   const { sendSetPassword } = await import("./accounts");
-  await sendSetPassword(email, input.name.trim(), origin, "Set your CDE Academy password");
+  await sendSetPassword(email, input.name.trim(), origin, "client-admin-invite", {
+    username,
+    organisation: await organisationName(actor.organisationId),
+  });
+}
+
+async function organisationName(id: string): Promise<string | undefined> {
+  const { data } = await admin().from("organisations").select("name").eq("id", id).maybeSingle();
+  return (data?.name as string | undefined) ?? undefined;
 }
 
 export async function removeOrgAdmin(actor: AppUser, userId: string): Promise<void> {
@@ -1194,10 +1242,15 @@ export async function resendSeatInvite(user: AppUser, assignmentId: string, orig
   const token = randomToken();
   await admin().from("seat_assignments").update({ token_hash: hashToken(token) }).eq("id", seat.id);
   const email = decryptString(seat.email_ciphertext);
-  await sendMail({
-    to: email,
-    subject: "Your CDE Academy invite",
-    html: paragraph(`<a href="${origin}/accept?token=${token}">Open your seat invite</a>.`),
+  const { data: pool } = await admin().from("seat_pools").select("*").eq("id", seat.seat_pool_id).single();
+  if (!pool) throw new Error("Seat purchase not found");
+  await sendSeatInvite({
+    email,
+    learnerName: decryptString(seat.name_ciphertext),
+    pool: pool as SeatPoolRow,
+    token,
+    hasAccount: Boolean(await loadByEmail(email)),
+    origin,
   });
 }
 
@@ -1216,6 +1269,7 @@ async function seatAny(assignmentId: string) {
     seat_pool_id: string;
     status: string;
     email_ciphertext: string;
+    name_ciphertext: string;
     course_id: string;
   };
 }

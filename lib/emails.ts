@@ -1,0 +1,394 @@
+// Every email the site sends, built on one layout that matches the landing page:
+// navy header, white card on the pale blue page, pill-shaped navy buttons.
+// All text passed in is plain text and is escaped here, so names and other
+// user input can never inject HTML or links into an email.
+
+export type Email = { subject: string; html: string; text: string };
+
+type Block =
+  | { kind: "p"; text: string }
+  | { kind: "button"; label: string; url: string }
+  | { kind: "facts"; rows: [label: string, value: string][] }
+  | { kind: "note"; text: string };
+
+const COLOURS = {
+  navy: "#234b87",
+  ink: "#32373c",
+  muted: "#5f6b7a",
+  paper: "#f4f8fc",
+  line: "#dce6f0",
+};
+const FONT = "'Segoe UI', Helvetica, Arial, sans-serif";
+const CONTACT = "Academy@CDEDiabetes.co.za";
+
+const p = (text: string): Block => ({ kind: "p", text });
+const button = (label: string, url: string): Block => ({ kind: "button", label, url });
+const facts = (...rows: [string, string][]): Block => ({ kind: "facts", rows });
+const note = (text: string): Block => ({ kind: "note", text });
+
+export function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+/** Matches the site: R7 820,00 */
+export function formatRands(cents: number): string {
+  return `R${(cents / 100).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function formatDate(value: Date | string): string {
+  return new Date(value).toLocaleDateString("en-ZA", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "Africa/Johannesburg",
+  });
+}
+
+/** The site's address for links, from APP_URL unless the caller knows it from the request. */
+function siteUrl(origin?: string): string | null {
+  const base = origin || process.env.APP_URL;
+  return base ? base.replace(/\/$/, "") : null;
+}
+
+function renderBlock(block: Block): string {
+  switch (block.kind) {
+    case "p":
+      return `<p style="margin:0 0 16px;font:16px/1.6 ${FONT};color:${COLOURS.ink};">${escapeHtml(block.text)}</p>`;
+    case "note":
+      return `<p style="margin:16px 0 0;font:13px/1.5 ${FONT};color:${COLOURS.muted};">${escapeHtml(block.text)}</p>`;
+    case "facts":
+      return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 20px;border:1px solid ${COLOURS.line};border-radius:12px;border-collapse:separate;">${block.rows
+        .map(
+          ([label, value], index) =>
+            `<tr><td style="padding:10px 14px;font:14px/1.4 ${FONT};color:${COLOURS.muted};${index ? `border-top:1px solid ${COLOURS.line};` : ""}">${escapeHtml(label)}</td><td style="padding:10px 14px;font:600 14px/1.4 ${FONT};color:${COLOURS.ink};text-align:right;${index ? `border-top:1px solid ${COLOURS.line};` : ""}">${escapeHtml(value)}</td></tr>`,
+        )
+        .join("")}</table>`;
+    case "button": {
+      const href = escapeHtml(block.url);
+      return `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 12px;"><tr><td style="border-radius:999px;background:${COLOURS.navy};"><a href="${href}" style="display:inline-block;padding:13px 26px;font:600 15px ${FONT};color:#ffffff;text-decoration:none;border-radius:999px;">${escapeHtml(block.label)}</a></td></tr></table>
+<p style="margin:0 0 20px;font:12px/1.5 ${FONT};color:${COLOURS.muted};word-break:break-all;">If the button does not work, copy this link into your browser:<br><a href="${href}" style="color:${COLOURS.navy};">${href}</a></p>`;
+    }
+  }
+}
+
+function renderText(block: Block): string {
+  switch (block.kind) {
+    case "p":
+    case "note":
+      return block.text;
+    case "facts":
+      return block.rows.map(([label, value]) => `${label}: ${value}`).join("\n");
+    case "button":
+      return `${block.label}: ${block.url}`;
+  }
+}
+
+function layout(input: {
+  subject: string;
+  /** The grey preview line most inboxes show after the subject. */
+  preview: string;
+  heading: string;
+  blocks: Block[];
+  origin?: string;
+}): Email {
+  const base = siteUrl(input.origin);
+  const brand = `<span style="font:700 20px/1.2 ${FONT};color:#ffffff;letter-spacing:-0.01em;">CDE Academy</span>`;
+  const footerLinks = base
+    ? `<a href="${escapeHtml(`${base}/privacy`)}" style="color:${COLOURS.navy};">Privacy</a> &nbsp;·&nbsp; <a href="${escapeHtml(`${base}/terms`)}" style="color:${COLOURS.navy};">Terms</a> &nbsp;·&nbsp; `
+    : "";
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
+<title>${escapeHtml(input.subject)}</title>
+</head>
+<body style="margin:0;padding:0;background:${COLOURS.paper};">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">${escapeHtml(input.preview)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${COLOURS.paper};">
+<tr><td align="center" style="padding:28px 12px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;">
+<tr><td style="background:${COLOURS.navy};border-radius:16px 16px 0 0;padding:22px 28px;">
+${base ? `<a href="${escapeHtml(base)}" style="text-decoration:none;">${brand}</a>` : brand}
+<div style="margin-top:6px;font:600 11px/1.2 ${FONT};letter-spacing:0.12em;text-transform:uppercase;color:#c9d7ec;">For health professionals</div>
+</td></tr>
+<tr><td style="background:#ffffff;border:1px solid ${COLOURS.line};border-top:0;border-radius:0 0 16px 16px;padding:28px;">
+<h1 style="margin:0 0 18px;font:600 22px/1.3 ${FONT};color:${COLOURS.navy};">${escapeHtml(input.heading)}</h1>
+${input.blocks.map(renderBlock).join("\n")}
+</td></tr>
+<tr><td style="padding:20px 12px 0;text-align:center;font:12px/1.6 ${FONT};color:${COLOURS.muted};">
+${footerLinks}<a href="mailto:${CONTACT}" style="color:${COLOURS.navy};">${CONTACT}</a><br>
+© ${new Date().getFullYear()} CDE Academy
+</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
+  const text = [
+    input.heading,
+    "",
+    ...input.blocks.map(renderText).flatMap((line) => [line, ""]),
+    "—",
+    `CDE Academy · ${CONTACT}`,
+    ...(base ? [base] : []),
+  ].join("\n");
+  return { subject: input.subject, html, text };
+}
+
+function loginBlock(origin?: string, label = "Log in"): Block[] {
+  const base = siteUrl(origin);
+  return base ? [button(label, `${base}/login`)] : [];
+}
+
+const portalNames = { admin: "Admin", client: "Client", student: "Student" } as const;
+
+// ---- Accounts ----
+
+export type SetPasswordReason = "register" | "reset" | "admin-invite" | "client-admin-invite";
+
+export function setPasswordEmail(input: {
+  name: string;
+  url: string;
+  reason: SetPasswordReason;
+  organisation?: string;
+  /** People log in with their username, and invited people never chose one, so always show it. */
+  username?: string;
+  origin?: string;
+}): Email {
+  const copy: Record<SetPasswordReason, { subject: string; heading: string; intro: string }> = {
+    register: {
+      subject: "Set your CDE Academy password",
+      heading: "Welcome to CDE Academy",
+      intro: "Your account is ready. Set a password to confirm your email address, then log in.",
+    },
+    reset: {
+      subject: "Set a new CDE Academy password",
+      heading: "Set a new password",
+      intro: "Someone asked for a new password for your CDE Academy account. Use the button below to choose one.",
+    },
+    "admin-invite": {
+      subject: "You are invited to administer CDE Academy",
+      heading: "You have admin access",
+      intro: "An administrator added you to CDE Academy. Set a password to confirm your email address, then log in and choose Admin.",
+    },
+    "client-admin-invite": {
+      subject: "You are invited to manage training on CDE Academy",
+      heading: "You are a client admin",
+      intro: `You were added as a client admin${input.organisation ? ` for ${input.organisation}` : ""}. Client admins buy course seats and invite learners. Set a password to get started.`,
+    },
+  };
+  const chosen = copy[input.reason];
+  return layout({
+    subject: chosen.subject,
+    preview: chosen.intro,
+    heading: chosen.heading,
+    origin: input.origin,
+    blocks: [
+      p(`Hello ${input.name},`),
+      p(chosen.intro),
+      ...(input.username ? [facts(["Your username", input.username])] : []),
+      button("Set your password", input.url),
+      note(
+        input.reason === "reset"
+          ? "The link works once and expires after an hour. If you did not ask for this, you can ignore this email: your password stays the same."
+          : "The link works once and expires after an hour. If it has expired, use Request a new password on the login page.",
+      ),
+    ],
+  });
+}
+
+export function passwordSetEmail(origin?: string): Email {
+  return layout({
+    subject: "Your CDE Academy password was set",
+    preview: "Your password was set. You can now log in.",
+    heading: "Your password was set",
+    origin,
+    blocks: [
+      p("Your password was set and your email address is confirmed. You can now log in with your username."),
+      ...loginBlock(origin),
+      note("If you did not do this, use Request a new password on the login page straight away, and tell us at " + CONTACT + "."),
+    ],
+  });
+}
+
+export function roleAddedEmail(input: { role: "client" | "student"; username: string; origin?: string }): Email {
+  const portal = portalNames[input.role];
+  return layout({
+    subject: `The ${portal} portal was added to your CDE Academy account`,
+    preview: `Log in as ${input.username} and choose ${portal}.`,
+    heading: `${portal} portal added`,
+    origin: input.origin,
+    blocks: [
+      p(`Your account now includes the ${portal} portal. Log in with your existing username and choose ${portal}.`),
+      facts(["Username", input.username]),
+      ...loginBlock(input.origin),
+      note(`If you did not ask for this, contact ${CONTACT}.`),
+    ],
+  });
+}
+
+export function adminAccessEmail(origin?: string): Email {
+  return layout({
+    subject: "You can open the CDE Academy admin portal",
+    preview: "Your account now has the admin portal.",
+    heading: "You have admin access",
+    origin,
+    blocks: [p("Your account now includes the Admin portal. Log in and choose Admin."), ...loginBlock(origin)],
+  });
+}
+
+export function clientAdminAddedEmail(input: { organisation: string; origin?: string }): Email {
+  return layout({
+    subject: `You are a client admin for ${input.organisation}`,
+    preview: "You can now buy seats and invite learners.",
+    heading: "You are a client admin",
+    origin: input.origin,
+    blocks: [
+      p(`You were added as a client admin for ${input.organisation}. You can buy course seats, invite learners and follow their progress.`),
+      ...loginBlock(input.origin, "Open the client portal"),
+    ],
+  });
+}
+
+// ---- Payments and refunds ----
+
+const orderTypeLabels: Record<string, string> = {
+  individual_enrolment: "Course enrolment",
+  seat_purchase: "Course seats",
+  individual_extension: "Access extension",
+  org_extension: "Access extension for learners",
+};
+
+export function paymentReceivedEmail(input: {
+  courseTitle: string;
+  orderType: string;
+  quantity: number;
+  amountCents: number;
+  invoiceAttached: boolean;
+  forOrganisation: boolean;
+  origin?: string;
+}): Email {
+  const next =
+    input.orderType === "seat_purchase"
+      ? "Your seats are ready. Open the client portal to invite learners."
+      : input.orderType === "org_extension"
+        ? "The extra time has been added to your learners' access."
+        : input.orderType === "individual_extension"
+          ? "The extra time has been added to your access."
+          : "Your course is ready. Open the student portal to start.";
+  const base = siteUrl(input.origin);
+  return layout({
+    subject: `Payment received: ${input.courseTitle}`,
+    preview: `Thank you. ${formatRands(input.amountCents)} received.`,
+    heading: "Thank you for your payment",
+    origin: input.origin,
+    blocks: [
+      p(next),
+      facts(
+        ["Course", input.courseTitle],
+        ["Item", orderTypeLabels[input.orderType] ?? input.orderType.replaceAll("_", " ")],
+        ...(input.quantity > 1 ? [["Quantity", String(input.quantity)] as [string, string]] : []),
+        ["Amount paid", formatRands(input.amountCents)],
+      ),
+      ...(base
+        ? [button(input.forOrganisation ? "Open the client portal" : "Open the student portal", `${base}/${input.forOrganisation ? "client" : "student"}`)]
+        : []),
+      ...(input.invoiceAttached ? [note("Your invoice is attached to this email.")] : []),
+    ],
+  });
+}
+
+export function refundRequestedEmail(input: { amountCents: number; origin?: string }): Email {
+  return layout({
+    subject: "We received your refund request",
+    preview: `Refund request for ${formatRands(input.amountCents)} received.`,
+    heading: "Refund request received",
+    origin: input.origin,
+    blocks: [
+      p("We received your refund request. An administrator will review it, and we will email you when it is processed."),
+      facts(["Refund amount", formatRands(input.amountCents)]),
+      note("Course access stays open until the refund is processed."),
+    ],
+  });
+}
+
+export function refundDeclinedEmail(origin?: string): Email {
+  return layout({
+    subject: "Your refund request was declined",
+    preview: "Course access is unchanged.",
+    heading: "Refund request declined",
+    origin,
+    blocks: [
+      p("Your refund request was declined. Course access is unchanged."),
+      note(`If you have questions, contact ${CONTACT}.`),
+    ],
+  });
+}
+
+export function refundProcessedEmail(input: { amountCents: number; forSomeoneElse: boolean; origin?: string }): Email {
+  return layout({
+    subject: "Your refund was processed",
+    preview: `${formatRands(input.amountCents)} is on its way back to you.`,
+    heading: "Refund processed",
+    origin: input.origin,
+    blocks: [
+      p(
+        `A refund of ${formatRands(input.amountCents)} was sent to the card or account you paid with. It can take a few working days to show.`,
+      ),
+      p(input.forSomeoneElse ? "That learner's course access has ended." : "Your course access for this enrolment has ended."),
+      facts(["Refund amount", formatRands(input.amountCents)]),
+    ],
+  });
+}
+
+// ---- Seats ----
+
+export function seatInviteEmail(input: {
+  learnerName: string;
+  courseTitle: string;
+  organisation: string;
+  link: string;
+  hasAccount: boolean;
+  acceptBy: string;
+  accessMonths: number;
+  origin?: string;
+}): Email {
+  return layout({
+    subject: `${input.organisation} has reserved a CDE Academy seat for you`,
+    preview: `Accept your seat on ${input.courseTitle} by ${formatDate(input.acceptBy)}.`,
+    heading: "A course seat is waiting for you",
+    origin: input.origin,
+    blocks: [
+      p(`Hello ${input.learnerName},`),
+      p(
+        `${input.organisation} has reserved a seat for you on ${input.courseTitle}. Your ${input.accessMonths} months of access start the day you accept.`,
+      ),
+      facts(["Course", input.courseTitle], ["Accept by", formatDate(input.acceptBy)]),
+      button("Accept your seat", input.link),
+      note(
+        input.hasAccount
+          ? "You already have a CDE Academy account with this email. Log in with your existing password, then open this link."
+          : "You will choose a username and password when you accept.",
+      ),
+    ],
+  });
+}
+
+/** Sent to someone who tried to do something that is already done (already enrolled or invited). */
+export function noticeEmail(input: { subject: string; heading: string; message: string; origin?: string }): Email {
+  return layout({
+    subject: input.subject,
+    preview: input.message,
+    heading: input.heading,
+    origin: input.origin,
+    blocks: [p(input.message)],
+  });
+}

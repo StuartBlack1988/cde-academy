@@ -7,7 +7,8 @@ import {
   normaliseEmail,
   randomPassword,
 } from "./crypto";
-import { paragraph, sendMail } from "./mailer";
+import { adminAccessEmail, passwordSetEmail, roleAddedEmail, setPasswordEmail, type SetPasswordReason } from "./emails";
+import { sendMail } from "./mailer";
 
 export type Role = "admin" | "client" | "student";
 
@@ -114,10 +115,7 @@ export async function registerAccount(input: {
     }
     await sendMail({
       to: existingEmail.email,
-      subject: "A role was added to your CDE Academy account",
-      html: paragraph(
-        `The ${input.role} portal is now on your account. Log in and choose it. Your username is still ${existingEmail.username}.`,
-      ),
+      ...roleAddedEmail({ role: input.role, username: existingEmail.username, origin: input.origin }),
     });
     return { message: "That role has been added. Log in with your existing username." };
   }
@@ -143,7 +141,7 @@ export async function registerAccount(input: {
   if (input.role === "client") {
     await attachOrganisation(userId, input.organisationName?.trim() || `${input.name}'s organisation`);
   }
-  const devLink = await sendSetPassword(email, input.name.trim(), input.origin, "Set your CDE Academy password");
+  const devLink = await sendSetPassword(email, input.name.trim(), input.origin, "register", { username });
   return {
     message: "Check your email for a link to set your password. That link also confirms your email.",
     devLink,
@@ -154,7 +152,8 @@ export async function sendSetPassword(
   email: string,
   name: string,
   origin: string,
-  subject: string,
+  reason: SetPasswordReason,
+  extras: { organisation?: string; username?: string } = {},
 ): Promise<string | undefined> {
   const link = await admin().auth.admin.generateLink({
     type: "recovery",
@@ -165,11 +164,7 @@ export async function sendSetPassword(
     throw new Error(link.error?.message ?? "Could not create a password link");
   }
   const url = `${origin}/set-password?token_hash=${link.data.properties.hashed_token}&type=recovery`;
-  await sendMail({
-    to: email,
-    subject,
-    html: `${paragraph(`Hello ${name},`)}${paragraph(`<a href="${url}">Set your password</a>. The link confirms your email address. After that you can log in.`)}`,
-  });
+  await sendMail({ to: email, ...setPasswordEmail({ name, url, reason, origin, ...extras }) });
   if (!process.env.RESEND_API_KEY && process.env.NODE_ENV !== "production") return url;
   return undefined;
 }
@@ -179,12 +174,13 @@ export async function requestPasswordEmail(identifier: string, origin: string): 
     ? await findByEmail(identifier)
     : await findByUsername(identifier);
   if (!user) return;
-  await sendSetPassword(user.email, user.name, origin, "Set a new CDE Academy password");
+  await sendSetPassword(user.email, user.name, origin, "reset", { username: user.username });
 }
 
 export async function confirmPassword(input: {
   tokenHash: string;
   password: string;
+  origin?: string;
 }): Promise<AppUser> {
   const anon = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL as string,
@@ -204,11 +200,10 @@ export async function confirmPassword(input: {
   });
   if (updated.error) throw new Error(updated.error.message);
   await admin().from("profiles").update({ email_confirmed: true }).eq("id", verified.data.user.id);
-  await sendMail({
-    to: verified.data.user.email ?? "",
-    subject: "Your CDE Academy password was set",
-    html: paragraph("Your password was set. If you did not do this, use Request new password on the login page."),
-  });
+  // The password is already saved. A failed confirmation email must not show the person an error.
+  await sendMail({ to: verified.data.user.email ?? "", ...passwordSetEmail(input.origin) }).catch((error) =>
+    console.error("Password-set confirmation email failed", error),
+  );
   const user = await loadUser(verified.data.user.id);
   if (!user) throw new Error("Account not found after the password was set");
   return user;
@@ -236,11 +231,7 @@ export async function inviteAdmin(emailAddress: string, name: string, origin: st
     if (!existing.roles.includes("admin")) {
       await admin().from("user_roles").insert({ user_id: existing.id, role: "admin" });
     }
-    await sendMail({
-      to: existing.email,
-      subject: "You can open the CDE Academy admin portal",
-      html: paragraph("Your account now has the admin portal. Log in and choose Admin."),
-    });
+    await sendMail({ to: existing.email, ...adminAccessEmail(origin) });
     return;
   }
   const created = await admin().auth.admin.createUser({
@@ -259,7 +250,7 @@ export async function inviteAdmin(emailAddress: string, name: string, origin: st
     email_confirmed: false,
   });
   await admin().from("user_roles").insert({ user_id: created.data.user.id, role: "admin" });
-  await sendSetPassword(email, name.trim(), origin, "Set your CDE Academy admin password");
+  await sendSetPassword(email, name.trim(), origin, "admin-invite", { username });
 }
 
 export { attachOrganisation };

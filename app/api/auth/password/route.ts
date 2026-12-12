@@ -14,7 +14,7 @@ export async function POST(request: Request) {
   if (blocked) return blocked;
   try {
     const body = bodySchema.parse(await request.json());
-    const user = await confirmPassword(body);
+    const user = await confirmPassword({ ...body, origin: new URL(request.url).origin });
     const supabase = await authClient();
     await supabase.auth.signInWithPassword({ email: user.email, password: body.password });
     const response = NextResponse.json({ roles: user.roles });
