@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { PublicFooter, PublicHeader, rands } from "@/components/chrome";
+import { PublicFooter, PublicHeader, months, rands } from "@/components/chrome";
 import { ArrowRightIcon, BookIcon, CheckIcon, ClockIcon, QuoteIcon, ShieldIcon, UsersIcon } from "@/components/icons";
 import { PayButton } from "@/components/pay-form";
 import { Notice, SectionIntro, initials } from "@/components/ui";
@@ -49,7 +49,7 @@ export default async function CoursePage({
               <ul className="mt-8 flex flex-wrap gap-3 text-sm">
                 {modules.length ? <HeroFact icon={<BookIcon className="h-5 w-5" />}>{modules.length} modules</HeroFact> : null}
                 {course.cpdPoints ? <HeroFact icon={<ShieldIcon className="h-5 w-5" />}>{course.cpdPoints} CEUs</HeroFact> : null}
-                <HeroFact icon={<ClockIcon className="h-5 w-5" />}>{course.accessMonths} months access</HeroFact>
+                <HeroFact icon={<ClockIcon className="h-5 w-5" />}>{months(course.accessMonths)} access</HeroFact>
               </ul>
             </div>
 
@@ -58,7 +58,7 @@ export default async function CoursePage({
               <p className="mt-1 text-3xl font-semibold text-navy">{rands(course.individualPriceCents)}</p>
               <p className="mt-1 text-sm text-ink/75">{paysTax ? "Includes VAT. " : ""}One payment, no subscription.</p>
               <ul className="mt-5 grid gap-2 text-sm">
-                <Included>{course.accessMonths} months of access, starting today</Included>
+                <Included>{months(course.accessMonths)} of access, starting today</Included>
                 <Included>Self-paced and fully online</Included>
                 {course.cpdPoints ? <Included>{course.cpdPoints} CEUs on completion</Included> : null}
               </ul>
@@ -171,7 +171,7 @@ export default async function CoursePage({
                 <p className="mt-4 text-3xl font-semibold text-navy">{rands(course.individualPriceCents)}</p>
                 <ul className="mt-5 grid flex-1 gap-3">
                   <Included>Pay now and access starts immediately</Included>
-                  <Included>{course.accessMonths} months to work through every module</Included>
+                  <Included>{months(course.accessMonths)} to work through every module</Included>
                   <Included>Need more time? Extend for {rands(course.extensionPriceCents)} per month</Included>
                 </ul>
                 <div className="mt-6">

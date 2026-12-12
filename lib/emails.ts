@@ -373,7 +373,7 @@ export function seatInviteEmail(input: {
     blocks: [
       p(`Hello ${input.learnerName},`),
       p(
-        `${input.organisation} has reserved a seat for you on ${input.courseTitle}. Your ${input.accessMonths} months of access start the day you accept.`,
+        `${input.organisation} has reserved a seat for you on ${input.courseTitle}. Your ${input.accessMonths === 1 ? "1 month" : `${input.accessMonths} months`} of access start the day you accept.`,
       ),
       facts(["Course", input.courseTitle], ["Accept by", formatDate(input.acceptBy)]),
       button("Accept your seat", input.link),

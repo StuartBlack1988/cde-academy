@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { PublicFooter, PublicHeader, rands } from "@/components/chrome";
+import { PublicFooter, PublicHeader, months, rands } from "@/components/chrome";
 import { isSupabaseConfigured } from "@/lib/db";
 import { listPublishedCourses } from "@/lib/commerce";
 import { AwardIcon, CheckIcon, PlayIcon, QuoteIcon, ShieldIcon, UserIcon } from "@/components/icons";
@@ -110,7 +110,7 @@ export default async function HomePage() {
                 title="Individual health professionals"
                 points={[
                   "Pay once and start straight away",
-                  featured ? `${featured.accessMonths} months of access to every module` : "Access to every module",
+                  featured ? `${months(featured.accessMonths)} of access to every module` : "Access to every module",
                   "Extend your access if you need more time",
                 ]}
                 price={featured ? `${rands(featured.individualPriceCents)} per person` : undefined}
@@ -180,7 +180,7 @@ function Hero({ course, href, moduleCount }: { course?: Course; href: string; mo
     ? [
         moduleCount ? { value: String(moduleCount), label: "modules" } : null,
         course.cpdPoints ? { value: String(course.cpdPoints), label: "CEUs" } : null,
-        { value: String(course.accessMonths), label: "months access" },
+        { value: String(course.accessMonths), label: course.accessMonths === 1 ? "month access" : "months access" },
       ].filter((fact): fact is { value: string; label: string } => fact !== null)
     : [];
 
@@ -244,7 +244,7 @@ function CourseCard({ course }: { course: Course }) {
         <div className="flex flex-wrap gap-2 text-sm">
           {modules.length ? <Chip>{modules.length} modules</Chip> : null}
           {course.cpdPoints ? <Chip>{course.cpdPoints} CEUs</Chip> : null}
-          <Chip>{course.accessMonths} months access</Chip>
+          <Chip>{months(course.accessMonths)} access</Chip>
         </div>
         <h3 className="mt-4 text-2xl font-semibold text-navy">
           <Link href={`/courses/${course.slug}`} className="no-underline hover:underline">

@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { PortalHeader, rands } from "@/components/chrome";
+import { PortalHeader, months, rands } from "@/components/chrome";
 import { ActionForm, PayButton } from "@/components/pay-form";
 import { SeatBuy } from "@/components/seat-buy";
 import { clientPortal } from "@/lib/commerce";
@@ -33,7 +33,7 @@ export default async function ClientPage() {
           {data.pools.map((pool) => (
             <div key={pool.id} className="grid gap-2">
               <p>
-                {pool.courseTitle}: {pool.seatsLeft} left, accept by {new Date(pool.holdUntil).toLocaleDateString("en-ZA")}, {pool.accessMonths} months once accepted
+                {pool.courseTitle}: {pool.seatsLeft} left, accept by {new Date(pool.holdUntil).toLocaleDateString("en-ZA")}, {months(pool.accessMonths)} once accepted
               </p>
               {pool.seatsLeft > 0 ? (
                 <ActionForm endpoint="/api/client" body={{ action: "invite", poolId: pool.id }} label="Send invite" pendingLabel="Sending…" resetOnSuccess>

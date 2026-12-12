@@ -162,4 +162,9 @@ export function rands(cents: number): string {
   return `R${(cents / 100).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+/** "1 month", "3 months". */
+export function months(count: number): string {
+  return `${count} ${count === 1 ? "month" : "months"}`;
+}
+
 export { labels };
