@@ -114,6 +114,12 @@ async function passwordMatches(email: string, password: string): Promise<boolean
   return !error;
 }
 
+export class EmailRegisteredError extends Error {
+  constructor(public readonly hasRole: boolean) {
+    super("An account already uses this email. Log in to continue.");
+  }
+}
+
 export async function registerAccount(input: {
   role: "client" | "student";
   name: string;
@@ -127,6 +133,10 @@ export async function registerAccount(input: {
   const username = input.username.trim().toLowerCase();
   const existingName = await findByUsername(username);
   const existingEmail = await findByEmail(email);
+  // Without a password the person hasn't proven they own the account yet: the page asks them to log in.
+  if (existingEmail && !input.password) {
+    throw new EmailRegisteredError(existingEmail.roles.includes(input.role));
+  }
   if (existingName && existingName.id !== existingEmail?.id) {
     throw new Error("That username is already taken.");
   }
@@ -134,8 +144,8 @@ export async function registerAccount(input: {
     if (existingEmail.roles.includes(input.role)) {
       throw new Error("You already have this registration. Log in.");
     }
-    if (!input.password || !(await passwordMatches(existingEmail.email, input.password))) {
-      throw new Error("Enter the current password for this email to add the role.");
+    if (!(await passwordMatches(existingEmail.email, input.password!))) {
+      throw new Error("That password is wrong for this email.");
     }
     if (existingName && existingName.id !== existingEmail.id) {
       throw new Error("That username is already taken.");
@@ -174,7 +184,7 @@ export async function registerAccount(input: {
   }
   const devLink = await sendSetPassword(email, input.name.trim(), input.origin, "register", { username });
   return {
-    message: "Check your email for a link to set your password. That link also confirms your email.",
+    message: "Check your email for a link to create your password and verify your email address.",
     devLink,
   };
 }

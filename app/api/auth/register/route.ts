@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { registerAccount } from "@/lib/accounts";
+import { EmailRegisteredError, registerAccount } from "@/lib/accounts";
 import { jsonError, limit } from "@/lib/http";
 
 const bodySchema = z.object({
@@ -24,6 +24,12 @@ export async function POST(request: Request) {
     const result = await registerAccount({ ...body, origin });
     return NextResponse.json(result);
   } catch (error) {
+    if (error instanceof EmailRegisteredError) {
+      return NextResponse.json(
+        { error: error.message, code: "email_registered", hasRole: error.hasRole },
+        { status: 409 },
+      );
+    }
     return jsonError(error);
   }
 }
