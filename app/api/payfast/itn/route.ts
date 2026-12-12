@@ -5,9 +5,8 @@ export async function POST(request: Request) {
   const raw = await request.text();
   try {
     await handleItn(raw);
-    after(() => {
-      void processQueues();
-    });
+    // Return the promise so the platform keeps the function alive until the run ends.
+    after(() => processQueues().catch((error) => console.error("Queue run after Payfast ITN failed", error)));
     return new NextResponse("OK", { status: 200 });
   } catch (error) {
     console.error("Payfast ITN rejected", error instanceof Error ? error.message : error);

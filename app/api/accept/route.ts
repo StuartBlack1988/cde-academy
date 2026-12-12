@@ -1,6 +1,6 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
-import { acceptSeat } from "@/lib/commerce";
+import { acceptSeat, processQueues } from "@/lib/commerce";
 import { activityCookie, jsonError, viewer } from "@/lib/http";
 import { authClient } from "@/lib/supabase/server";
 
@@ -21,6 +21,10 @@ export async function POST(request: Request) {
       password: body.password,
       origin: new URL(request.url).origin,
     });
+    if (!accepted.lmsReady) {
+      // Retry TalentLMS straight away rather than waiting for the daily cron.
+      after(() => processQueues().catch((error) => console.error("Queue run after seat accept failed", error)));
+    }
     const response = NextResponse.json({ ok: true });
     if (!user && body.password) {
       const supabase = await authClient();

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { addMonths, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd } from "../lib/access.ts";
-import { partialAmount, refundSplits, refundTotal } from "../lib/refund-math.ts";
+import { partialAmount, readSentRefunds, refundSplits, refundTotal, remainingRefunds } from "../lib/refund-math.ts";
 import { payfastSignature } from "../lib/payfast.ts";
 
 describe("access windows", () => {
@@ -120,5 +120,36 @@ describe("payfast signature", () => {
     assert.equal(first, second);
     assert.notEqual(first, other);
     assert.equal(first.length, 32);
+  });
+});
+
+describe("refund retries", () => {
+  const planned = [
+    { pfPaymentId: "seat-order", amountCents: 50000 },
+    { pfPaymentId: "extension-order", amountCents: 10000 },
+  ];
+
+  it("sends only the refunds not yet saved after a failure part-way", () => {
+    const sent = [{ pfPaymentId: "seat-order", amountCents: 50000, refundId: "r1" }];
+    assert.deepEqual(remainingRefunds(planned, sent), [{ pfPaymentId: "extension-order", amountCents: 10000 }]);
+  });
+
+  it("never refunds a payment twice, even if the amount was recalculated", () => {
+    const sent = [
+      { pfPaymentId: "seat-order", amountCents: 49999, refundId: "r1" },
+      { pfPaymentId: "extension-order", amountCents: 10000, refundId: "r2" },
+    ];
+    assert.deepEqual(remainingRefunds(planned, sent), []);
+  });
+
+  it("sends everything on the first attempt", () => {
+    assert.deepEqual(remainingRefunds(planned, []), planned);
+  });
+
+  it("treats old rows of plain refund ids as fully refunded", () => {
+    assert.deepEqual(readSentRefunds(["r1", "r2"]), { sent: [], legacyComplete: true });
+    assert.deepEqual(readSentRefunds(null), { sent: [], legacyComplete: false });
+    const saved = [{ pfPaymentId: "seat-order", amountCents: 50000, refundId: "r1" }];
+    assert.deepEqual(readSentRefunds(saved), { sent: saved, legacyComplete: false });
   });
 });

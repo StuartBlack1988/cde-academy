@@ -59,7 +59,8 @@ async function token(): Promise<Token> {
   };
 }
 
-async function xeroFetch(path: string, init: RequestInit, auth: Token): Promise<Response> {
+/** idempotencyKey makes Xero return the first result if the same write is sent again. */
+async function xeroFetch(path: string, init: RequestInit, auth: Token, idempotencyKey?: string): Promise<Response> {
   return fetch(`https://api.xero.com/api.xro/2.0${path}`, {
     ...init,
     headers: {
@@ -67,6 +68,7 @@ async function xeroFetch(path: string, init: RequestInit, auth: Token): Promise<
       "Xero-Tenant-Id": auth.tenantId,
       Accept: "application/json",
       "Content-Type": "application/json",
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
       ...(init.headers ?? {}),
     },
   });
@@ -100,60 +102,37 @@ export async function createPaidInvoice(input: {
   const clearing = settings.data?.xero_clearing_account_code as string | undefined;
   if (!clearing) throw new Error("Set the Payfast clearing account before invoices can be recorded");
   const taxType = auth.paysTax ? auth.taxType || "OUTPUT" : "NONE";
-  const created = await xeroFetch(
-    "/Invoices",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        Invoices: [
-          {
-            Type: "ACCREC",
-            Contact: { ContactID: input.contactId },
-            LineAmountTypes: auth.paysTax ? "Inclusive" : "NoTax",
-            Reference: input.reference,
-            Status: "AUTHORISED",
-            LineItems: [
-              {
-                Description: input.description,
-                Quantity: input.quantity,
-                UnitAmount: input.unitAmount,
-                AccountCode: process.env.XERO_SALES_ACCOUNT_CODE ?? "200",
-                TaxType: taxType,
-              },
-            ],
-          },
-        ],
-      }),
-    },
+  // A retry after a crash must not create a second invoice for the same order.
+  const existing = await findByReference<{ InvoiceID: string; Total: number; AmountDue: number }>(
+    "Invoices",
+    input.reference,
     auth,
   );
-  const json = (await created.json()) as {
-    Invoices?: { InvoiceID: string; Total: number }[];
-    Elements?: { ValidationErrors?: { Message: string }[] }[];
-  };
-  const invoice = json.Invoices?.[0];
-  if (!invoice) {
-    throw new Error(json.Elements?.[0]?.ValidationErrors?.[0]?.Message ?? "Xero invoice failed");
+  const invoice = existing ?? (await createInvoice());
+  if (invoice.AmountDue === undefined || invoice.AmountDue > 0) {
+    const paid = await xeroFetch(
+      "/Payments",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          Payments: [
+            {
+              Invoice: { InvoiceID: invoice.InvoiceID },
+              Account: { Code: clearing },
+              Amount: invoice.AmountDue ?? invoice.Total,
+              Date: new Date().toISOString().slice(0, 10),
+            },
+          ],
+        }),
+      },
+      auth,
+      `payment-${input.reference}`,
+    );
+    if (!paid.ok) throw new Error("Xero payment was not recorded");
   }
-  const paid = await xeroFetch(
-    "/Payments",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        Payments: [
-          {
-            Invoice: { InvoiceID: invoice.InvoiceID },
-            Account: { Code: clearing },
-            Amount: invoice.Total,
-            Date: new Date().toISOString().slice(0, 10),
-          },
-        ],
-      }),
-    },
-    auth,
-  );
-  if (!paid.ok) throw new Error("Xero payment was not recorded");
-  await xeroFetch(`/Invoices/${invoice.InvoiceID}/Email`, { method: "POST" }, auth);
+  if (!existing) {
+    await xeroFetch(`/Invoices/${invoice.InvoiceID}/Email`, { method: "POST" }, auth, `email-${input.reference}`);
+  }
   let pdfBase64: string | null = null;
   const pdf = await fetch(`https://api.xero.com/api.xro/2.0/Invoices/${invoice.InvoiceID}`, {
     headers: {
@@ -166,6 +145,54 @@ export async function createPaidInvoice(input: {
     pdfBase64 = Buffer.from(await pdf.arrayBuffer()).toString("base64");
   }
   return { invoiceId: invoice.InvoiceID, pdfBase64 };
+
+  async function createInvoice(): Promise<{ InvoiceID: string; Total: number; AmountDue?: number }> {
+    const created = await xeroFetch(
+      "/Invoices",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          Invoices: [
+            {
+              Type: "ACCREC",
+              Contact: { ContactID: input.contactId },
+              LineAmountTypes: auth.paysTax ? "Inclusive" : "NoTax",
+              Reference: input.reference,
+              Status: "AUTHORISED",
+              LineItems: [
+                {
+                  Description: input.description,
+                  Quantity: input.quantity,
+                  UnitAmount: input.unitAmount,
+                  AccountCode: process.env.XERO_SALES_ACCOUNT_CODE ?? "200",
+                  TaxType: taxType,
+                },
+              ],
+            },
+          ],
+        }),
+      },
+      auth,
+      `invoice-${input.reference}`,
+    );
+    const json = (await created.json()) as {
+      Invoices?: { InvoiceID: string; Total: number; AmountDue?: number }[];
+      Elements?: { ValidationErrors?: { Message: string }[] }[];
+    };
+    const made = json.Invoices?.[0];
+    if (!made) {
+      throw new Error(json.Elements?.[0]?.ValidationErrors?.[0]?.Message ?? "Xero invoice failed");
+    }
+    return made;
+  }
+}
+
+async function findByReference<T>(kind: "Invoices" | "CreditNotes", reference: string, auth: Token): Promise<T | null> {
+  const where = encodeURIComponent(`Reference=="${reference.replaceAll('"', "")}"`);
+  const response = await xeroFetch(`/${kind}?where=${where}`, { method: "GET" }, auth);
+  if (!response.ok) throw new Error(`Xero ${kind} lookup failed (${response.status})`);
+  const json = (await response.json()) as Record<string, (T & { Status?: string })[] | undefined>;
+  return json[kind]?.find((item) => item.Status !== "VOIDED" && item.Status !== "DELETED") ?? null;
 }
 
 export async function createCreditNote(input: {
@@ -173,38 +200,17 @@ export async function createCreditNote(input: {
   invoiceId: string;
   description: string;
   amount: number;
+  /** Unique per refund. Stored on the credit note so a retry finds it instead of making another. */
+  reference: string;
 }): Promise<string> {
   const auth = await token();
-  const taxType = auth.paysTax ? auth.taxType || "OUTPUT" : "NONE";
-  const created = await xeroFetch(
-    "/CreditNotes",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        CreditNotes: [
-          {
-            Type: "ACCRECCREDIT",
-            Contact: { ContactID: input.contactId },
-            Status: "AUTHORISED",
-            LineAmountTypes: auth.paysTax ? "Inclusive" : "NoTax",
-            LineItems: [
-              {
-                Description: input.description,
-                Quantity: 1,
-                UnitAmount: input.amount,
-                AccountCode: process.env.XERO_SALES_ACCOUNT_CODE ?? "200",
-                TaxType: taxType,
-              },
-            ],
-          },
-        ],
-      }),
-    },
+  const existing = await findByReference<{ CreditNoteID: string; RemainingCredit?: number }>(
+    "CreditNotes",
+    input.reference,
     auth,
   );
-  const json = (await created.json()) as { CreditNotes?: { CreditNoteID: string }[] };
-  const id = json.CreditNotes?.[0]?.CreditNoteID;
-  if (!id) throw new Error("Xero credit note failed");
+  if (existing && existing.RemainingCredit === 0) return existing.CreditNoteID;
+  const id = existing?.CreditNoteID ?? (await createCredit());
   await xeroFetch(
     "/CreditNotes",
     {
@@ -219,8 +225,45 @@ export async function createCreditNote(input: {
       }),
     },
     auth,
+    `allocate-${input.reference}`,
   );
   return id;
+
+  async function createCredit(): Promise<string> {
+    const taxType = auth.paysTax ? auth.taxType || "OUTPUT" : "NONE";
+    const created = await xeroFetch(
+      "/CreditNotes",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          CreditNotes: [
+            {
+              Type: "ACCRECCREDIT",
+              Contact: { ContactID: input.contactId },
+              Reference: input.reference,
+              Status: "AUTHORISED",
+              LineAmountTypes: auth.paysTax ? "Inclusive" : "NoTax",
+              LineItems: [
+                {
+                  Description: input.description,
+                  Quantity: 1,
+                  UnitAmount: input.amount,
+                  AccountCode: process.env.XERO_SALES_ACCOUNT_CODE ?? "200",
+                  TaxType: taxType,
+                },
+              ],
+            },
+          ],
+        }),
+      },
+      auth,
+      `credit-${input.reference}`,
+    );
+    const json = (await created.json()) as { CreditNotes?: { CreditNoteID: string }[] };
+    const createdId = json.CreditNotes?.[0]?.CreditNoteID;
+    if (!createdId) throw new Error("Xero credit note failed");
+    return createdId;
+  }
 }
 
 export async function exchangeXeroCode(code: string, redirectUri: string): Promise<void> {

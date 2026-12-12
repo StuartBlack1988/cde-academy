@@ -4,7 +4,7 @@ import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, ran
 import { admin } from "./db";
 import { paragraph, sendMail } from "./mailer";
 import { payfastProcessUrl, payfastSignature, refundPayfastPayment, validateItnWithPayfast, zar, type PayfastFields } from "./payfast";
-import { refundSplits, refundTotal, type RefundPart } from "./refund-math";
+import { readSentRefunds, refundSplits, refundTotal, remainingRefunds, type RefundPart } from "./refund-math";
 import { enrolTalent, ensureTalentUser, removeFromTalentCourse, setTalentUserActive, talentLoginUrl, talentProgress } from "./talent";
 import { createCreditNote, createPaidInvoice, upsertXeroContact } from "./xero";
 
@@ -227,13 +227,53 @@ export async function handleItn(rawBody: string): Promise<void> {
   }
 }
 
+const QUEUE_LEASE_SECONDS = 10 * 60;
+const QUEUE_MAX_PASSES = 5;
+
+async function queueRpc<T>(name: string, params: Record<string, unknown>): Promise<T> {
+  const { data, error } = await admin().rpc(name, params);
+  if (error) throw new Error(`${name} failed: ${error.message}`);
+  return data as T;
+}
+
+const renewQueueLease = (newPass = false) =>
+  queueRpc<void>("queue_renew", { p_seconds: QUEUE_LEASE_SECONDS, p_new_pass: newPass });
+
+/**
+ * Runs the background work with at most one run at a time. A Payfast notification
+ * or the cron that arrives during a run asks that run for another pass, so new
+ * paid orders are not left waiting for the next cron.
+ */
 export async function processQueues(): Promise<void> {
+  const tryLock = () => queueRpc<boolean>("queue_try_lock", { p_seconds: QUEUE_LEASE_SECONDS });
+  if (!(await tryLock())) {
+    await queueRpc<void>("queue_request_rerun", {});
+    // The holder may have released between the two calls. If so, take over.
+    if (!(await tryLock())) return;
+  }
+  let released = false;
+  try {
+    for (let pass = 0; pass < QUEUE_MAX_PASSES; pass++) {
+      if (pass > 0) await renewQueueLease(true);
+      await runQueuePass();
+      if (await queueRpc<boolean>("queue_unlock", { p_force: false })) {
+        released = true;
+        return;
+      }
+    }
+  } finally {
+    if (!released) await queueRpc<boolean>("queue_unlock", { p_force: true });
+  }
+}
+
+async function runQueuePass(): Promise<void> {
   const { data: orders } = await admin()
     .from("orders")
     .select("*")
     .eq("status", "paid")
     .or("provision_status.neq.complete,invoice_status.neq.complete");
   for (const order of (orders ?? []) as Order[]) {
+    await renewQueueLease();
     if (order.provision_status !== "complete") {
       try {
         await provisionOrder(order);
@@ -256,10 +296,30 @@ export async function processQueues(): Promise<void> {
       }
     }
   }
+  await renewQueueLease();
+  await retryPendingLms();
+  await renewQueueLease();
   await lapseInvites();
+  await renewQueueLease();
   await revokeDue();
+  await renewQueueLease();
   await syncOpenProgress();
+  await renewQueueLease();
   await retryCredits();
+}
+
+/** Open enrolments that never got TalentLMS access, e.g. a seat accepted while TalentLMS was down. */
+async function retryPendingLms(): Promise<void> {
+  const { data } = await admin().from("enrolments").select("*").eq("lms_access", "open").is("talentlms_user_id", null);
+  for (const row of (data ?? []) as Enrolment[]) {
+    const person = await loadUser(row.user_id);
+    if (!person) continue;
+    try {
+      await ensureLms(row, person.email, person.name);
+    } catch {
+      // Still shows as "being prepared". The next run tries again.
+    }
+  }
 }
 
 async function provisionOrder(order: Order): Promise<void> {
@@ -331,29 +391,29 @@ async function applyExtension(
   if (!data) throw new Error("Enrolment not found");
   const enrolment = data as Enrolment;
   if (!canExtend(snapshot(enrolment, false))) throw new Error("This enrolment cannot be extended");
-  const now = new Date();
-  const end = nextAccessEnd(new Date(enrolment.access_ends_at), months, now);
-  await admin().from("enrolments").update({ access_ends_at: end.toISOString(), lms_access: "open", revoke_reason: null }).eq("id", enrolment.id);
-  await admin().from("enrolment_extensions").insert({
-    enrolment_id: enrolmentId,
-    months,
-    source,
-    order_id: orderId,
-    actor_id: actorId,
+  const end = nextAccessEnd(new Date(enrolment.access_ends_at), months, new Date());
+  // One transaction: moves the end date and records the extension. A retried order
+  // that already extended this enrolment returns false and changes nothing.
+  const { data: applied, error } = await admin().rpc("apply_extension", {
+    p_enrolment: enrolment.id,
+    p_months: months,
+    p_source: source,
+    p_order: orderId,
+    p_actor: actorId,
+    p_expected_end: enrolment.access_ends_at,
+    p_new_end: end.toISOString(),
   });
-  if (source === "admin") {
+  if (error) throw new Error(error.message);
+  if (applied && source === "admin") {
     await admin().from("audit_log").insert({
       actor_id: actorId,
       action: "free_months",
       detail: { enrolmentId, months },
     });
   }
+  // Runs on a retry too, in case TalentLMS failed after the extension was saved.
   const person = await loadUser(enrolment.user_id);
-  if (person && enrolment.talentlms_user_id) {
-    await ensureLms({ ...enrolment, talentlms_user_id: enrolment.talentlms_user_id }, person.email, person.name);
-  } else if (person) {
-    await ensureLms(enrolment, person.email, person.name);
-  }
+  if (person) await ensureLms(enrolment, person.email, person.name);
 }
 
 async function invoiceOrder(order: Order): Promise<void> {
@@ -597,6 +657,8 @@ export async function requestRefund(user: AppUser, enrolmentId: string): Promise
   });
 }
 
+const REFUND_STALE_MS = 10 * 60 * 1000;
+
 export async function decideRefund(adminUser: AppUser, requestId: string, action: "process" | "decline"): Promise<void> {
   if (!adminUser.roles.includes("admin")) throw new Error("Admin only");
   const { data } = await admin().from("refund_requests").select("*").eq("id", requestId).single();
@@ -604,8 +666,15 @@ export async function decideRefund(adminUser: AppUser, requestId: string, action
   if (data.status === "processed") return;
   const payer = await loadUser(data.payer_user_id as string);
   if (!payer) throw new Error("Payer not found");
+  if (data.status === "declined") throw new Error("This refund was already declined");
   if (action === "decline") {
-    await admin().from("refund_requests").update({ status: "declined", resolved_at: new Date().toISOString() }).eq("id", requestId).eq("status", "requested");
+    const declined = await admin()
+      .from("refund_requests")
+      .update({ status: "declined", resolved_at: new Date().toISOString() })
+      .eq("id", requestId)
+      .eq("status", "requested")
+      .select("id");
+    if (!declined.data?.length) throw new Error("This refund is being processed and can no longer be declined");
     await sendMail({
       to: payer.email,
       subject: "Refund request declined",
@@ -616,21 +685,44 @@ export async function decideRefund(adminUser: AppUser, requestId: string, action
   const { data: enrolmentRow } = await admin().from("enrolments").select("*").eq("id", data.enrolment_id).single();
   const enrolment = enrolmentRow as Enrolment;
   const parts = await refundPartsFor(payer.id, enrolment);
-  const alreadyProcessing = data.status === "processing";
-  if (!alreadyProcessing) {
-    const claimed = await admin().from("refund_requests").update({ status: "processing" }).eq("id", requestId).eq("status", "requested").select("id");
-    if (!claimed.data?.length) return;
-  }
-  const refundIds = (data.payfast_refund_ids as string[] | null) ?? [];
-  if (refundIds.length === 0) {
+
+  // Only one request may process a refund at a time. A request left in "processing"
+  // by a crash can be picked up again after REFUND_STALE_MS.
+  const staleBefore = new Date(Date.now() - REFUND_STALE_MS).toISOString();
+  const claimed = await admin()
+    .from("refund_requests")
+    .update({ status: "processing", processing_started_at: new Date().toISOString() })
+    .eq("id", requestId)
+    .or(
+      `status.eq.requested,and(status.eq.processing,or(processing_started_at.is.null,processing_started_at.lt."${staleBefore}"))`,
+    )
+    .select("*");
+  if (claimed.error) throw new Error(claimed.error.message);
+  const row = claimed.data?.[0];
+  if (!row) throw new Error("This refund is already being processed. Refresh in a few minutes.");
+
+  // Each Payfast refund is saved the moment it succeeds, so a retry after a
+  // failure part-way through only sends the refunds that are still missing.
+  const { sent, legacyComplete } = readSentRefunds(row.payfast_refund_ids);
+  const toSend = legacyComplete ? [] : remainingRefunds(refundSplits(parts), sent);
+  for (const part of toSend) {
+    let refundId: string;
     try {
-      for (const part of refundSplits(parts)) {
-        refundIds.push(await refundPayfastPayment(part.pfPaymentId, part.amountCents));
-      }
-      await admin().from("refund_requests").update({ payfast_refund_ids: refundIds }).eq("id", requestId);
+      refundId = await refundPayfastPayment(part.pfPaymentId, part.amountCents);
     } catch (error) {
-      await admin().from("refund_requests").update({ status: "requested" }).eq("id", requestId);
+      await admin()
+        .from("refund_requests")
+        .update({ status: "requested", processing_started_at: null })
+        .eq("id", requestId);
       throw error;
+    }
+    sent.push({ ...part, refundId });
+    const saved = await admin().from("refund_requests").update({ payfast_refund_ids: sent }).eq("id", requestId);
+    if (saved.error) {
+      // Leave it in "processing" so nobody retries straight away and refunds this payment again.
+      throw new Error(
+        `Payfast refund ${refundId} (R${zar(part.amountCents)} on payment ${part.pfPaymentId}) went through but was not saved: ${saved.error.message}. Record it on refund request ${requestId} before retrying.`,
+      );
     }
   }
   await revokeEnrolment(enrolment, "refunded");
@@ -667,6 +759,7 @@ async function attachCredit(requestId: string, payer: AppUser, enrolment: Enrolm
       invoiceId: order.xero_invoice_id,
       description: `Partial refund — ${course.title}`,
       amount: amountCents / 100,
+      reference: `refund-${requestId}`,
     });
     await admin().from("refund_requests").update({ xero_credit_note_id: creditId, credit_status: "complete" }).eq("id", requestId);
   } catch {
@@ -807,6 +900,8 @@ export async function inviteLearner(user: AppUser, input: { poolId: string; name
     });
     throw new Error("This person already has an invite for the course.");
   }
+  // Take the seat in one statement, so two invites sent at once cannot both get the last seat.
+  if (!(await reserveSeat(pool.id as string))) throw new Error("No seats left in this purchase");
   const token = randomToken();
   const { error } = await admin().from("seat_assignments").insert({
     seat_pool_id: pool.id,
@@ -817,8 +912,11 @@ export async function inviteLearner(user: AppUser, input: { poolId: string; name
     token_hash: hashToken(token),
     status: "invited",
   });
-  if (error) throw new Error(error.message);
-  await admin().from("seat_pools").update({ seats_left: (pool.seats_left as number) - 1 }).eq("id", pool.id);
+  if (error) {
+    await releaseSeats(pool.id as string, 1);
+    if (error.code === "23505") throw new Error("This person already has an invite for the course.");
+    throw new Error(error.message);
+  }
   const link = `${origin}/accept?token=${token}`;
   if (existingUser) {
     await sendMail({
@@ -835,6 +933,18 @@ export async function inviteLearner(user: AppUser, input: { poolId: string; name
   }
 }
 
+async function reserveSeat(poolId: string): Promise<boolean> {
+  const { data, error } = await admin().rpc("reserve_seat", { p_pool: poolId });
+  if (error) throw new Error(error.message);
+  return data === true;
+}
+
+async function releaseSeats(poolId: string, count: number): Promise<void> {
+  if (count < 1) return;
+  const { error } = await admin().rpc("release_seats", { p_pool: poolId, p_count: count });
+  if (error) throw new Error(error.message);
+}
+
 async function loadByEmail(email: string): Promise<AppUser | null> {
   const { data } = await admin().from("profiles").select("id").eq("email_hash", emailHash(email)).maybeSingle();
   return data ? loadUser(data.id as string) : null;
@@ -843,10 +953,17 @@ async function loadByEmail(email: string): Promise<AppUser | null> {
 export async function cancelInvite(user: AppUser, assignmentId: string): Promise<void> {
   if (!user.organisationId) throw new Error("Client portal only");
   const seat = await seatInOrg(assignmentId, user.organisationId);
-  if (seat.status !== "invited") throw new Error("Only an invite that has not been accepted can be cancelled");
-  await admin().from("seat_assignments").update({ status: "cancelled", token_hash: null }).eq("id", assignmentId);
-  const { data: pool } = await admin().from("seat_pools").select("seats_left").eq("id", seat.seat_pool_id).single();
-  await admin().from("seat_pools").update({ seats_left: (pool?.seats_left as number) + 1 }).eq("id", seat.seat_pool_id);
+  const notOpen = "Only an invite that has not been accepted can be cancelled";
+  if (seat.status !== "invited") throw new Error(notOpen);
+  // Only the request that actually cancels the invite gives the seat back.
+  const { data: cancelled } = await admin()
+    .from("seat_assignments")
+    .update({ status: "cancelled", token_hash: null })
+    .eq("id", assignmentId)
+    .eq("status", "invited")
+    .select("id");
+  if (!cancelled?.length) throw new Error(notOpen);
+  await releaseSeats(seat.seat_pool_id, 1);
 }
 
 export async function acceptSeat(input: {
@@ -855,12 +972,19 @@ export async function acceptSeat(input: {
   username?: string;
   password?: string;
   origin: string;
-}): Promise<{ email: string }> {
+}): Promise<{ email: string; lmsReady: boolean }> {
   const { data: seat } = await admin().from("seat_assignments").select("*").eq("token_hash", hashToken(input.token)).eq("status", "invited").maybeSingle();
   if (!seat) throw new Error("This invite is no longer valid");
   const { data: pool } = await admin().from("seat_pools").select("*").eq("id", seat.seat_pool_id).single();
   if (!pool || new Date(pool.hold_until as string).getTime() <= Date.now()) {
-    await admin().from("seat_assignments").update({ status: "lapsed", token_hash: null }).eq("id", seat.id);
+    const { data: lapsed } = await admin()
+      .from("seat_assignments")
+      .update({ status: "lapsed", token_hash: null })
+      .eq("id", seat.id)
+      .eq("status", "invited")
+      .select("id");
+    // Back in the pool, so the seat is usable if an admin extends the hold.
+    if (pool && lapsed?.length) await releaseSeats(pool.id as string, lapsed.length);
     throw new Error("This seat expired before it was accepted");
   }
   const email = decryptString(seat.email_ciphertext as string);
@@ -913,13 +1037,16 @@ export async function acceptSeat(input: {
     .from("seat_assignments")
     .update({ status: "accepted", user_id: person.id, accepted_at: now.toISOString(), token_hash: null })
     .eq("id", seat.id);
+  // The seat order's own status is about creating the pool, not this learner. If
+  // TalentLMS fails here, the enrolment stays open without a TalentLMS user and
+  // processQueues retries it (retryPendingLms).
+  let lmsReady = true;
   try {
     await ensureLms(enrolment as Enrolment, email, name);
-    await admin().from("orders").update({ provision_status: "complete" }).eq("id", pool.order_id);
   } catch {
-    await admin().from("orders").update({ provision_status: "failed" }).eq("id", pool.order_id);
+    lmsReady = false;
   }
-  return { email };
+  return { email, lmsReady };
 }
 
 export async function inviteOrgAdmin(actor: AppUser, input: { name: string; email: string }, origin: string) {
@@ -1094,12 +1221,16 @@ async function seatAny(assignmentId: string) {
 }
 
 async function lapseInvites(): Promise<void> {
-  const { data: pools } = await admin().from("seat_pools").select("id, seats_left, hold_until").lt("hold_until", new Date().toISOString());
+  const { data: pools } = await admin().from("seat_pools").select("id").lt("hold_until", new Date().toISOString());
   for (const pool of pools ?? []) {
-    const { data: open } = await admin().from("seat_assignments").select("id").eq("seat_pool_id", pool.id).eq("status", "invited");
-    if (!open?.length) continue;
-    await admin().from("seat_assignments").update({ status: "lapsed", token_hash: null }).eq("seat_pool_id", pool.id).eq("status", "invited");
-    await admin().from("seat_pools").update({ seats_left: (pool.seats_left as number) + open.length }).eq("id", pool.id);
+    // Count the invites this update actually lapsed, not ones read beforehand.
+    const { data: lapsed } = await admin()
+      .from("seat_assignments")
+      .update({ status: "lapsed", token_hash: null })
+      .eq("seat_pool_id", pool.id)
+      .eq("status", "invited")
+      .select("id");
+    await releaseSeats(pool.id as string, lapsed?.length ?? 0);
   }
 }
 

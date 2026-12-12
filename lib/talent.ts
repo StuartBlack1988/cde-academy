@@ -44,25 +44,47 @@ export async function ensureTalentUser(input: {
   if (input.existingId) return input.existingId;
   const [first, ...rest] = input.name.trim().split(/\s+/);
   const { randomPassword } = await import("./crypto");
-  const created = await call(
-    "usersignup",
-    {
-      first_name: first || "Learner",
-      last_name: rest.join(" ") || "Learner",
-      email: input.email,
-      login: input.email,
-      password: randomPassword(),
-      restrict_email: "on",
-      user_type: "Learner",
-    },
-    "POST",
-  );
-  return String(created.id ?? (created as { user_id?: string }).user_id);
+  try {
+    const created = await call(
+      "usersignup",
+      {
+        first_name: first || "Learner",
+        last_name: rest.join(" ") || "Learner",
+        email: input.email,
+        login: input.email,
+        password: randomPassword(),
+        restrict_email: "on",
+        user_type: "Learner",
+      },
+      "POST",
+    );
+    return String(created.id ?? (created as { user_id?: string }).user_id);
+  } catch (error) {
+    // A retry after a part-finished attempt: the TalentLMS user already exists.
+    const found = await findTalentUserByEmail(input.email);
+    if (found) return found;
+    throw error;
+  }
+}
+
+async function findTalentUserByEmail(email: string): Promise<string | null> {
+  try {
+    const user = await call(`users/email:${encodeURIComponent(email)}`, {}, "GET");
+    return user.id ? String(user.id) : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function enrolTalent(userId: string, courseId: string): Promise<void> {
   if (!courseId) throw new Error("Course has no TalentLMS id");
-  await call("addusertocourse", { user_id: userId, course_id: courseId, role: "learner" }, "POST");
+  try {
+    await call("addusertocourse", { user_id: userId, course_id: courseId, role: "learner" }, "POST");
+  } catch (error) {
+    // Already enrolled from an earlier attempt counts as done.
+    if (error instanceof Error && /already/i.test(error.message)) return;
+    throw error;
+  }
 }
 
 export async function talentLoginUrl(userId: string, returnTo: string): Promise<string> {
