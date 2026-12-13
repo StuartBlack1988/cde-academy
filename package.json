@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
-    "create-admin": "node --experimental-strip-types scripts/create-admin.ts"
+    "create-admin": "node --experimental-strip-types scripts/create-admin.ts",
+    "demo-orders": "node --env-file=.env.local --experimental-strip-types scripts/demo-orders.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.7.0",
