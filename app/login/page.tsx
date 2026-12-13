@@ -5,6 +5,17 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
 
+/** The page to return to after logging in, only if it is on this site (never another origin). */
+function safeNext(value: string | null): string | null {
+  if (!value || !value.startsWith("/")) return null;
+  try {
+    const url = new URL(value, window.location.origin);
+    return url.origin === window.location.origin ? url.pathname + url.search + url.hash : null;
+  } catch {
+    return null;
+  }
+}
+
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
@@ -33,7 +44,8 @@ function LoginForm() {
               return;
             }
             const roles = json.roles ?? [];
-            router.push(roles.length === 1 ? `/${roles[0] === "client" ? "client" : roles[0]}` : "/choose-portal");
+            const next = safeNext(params.get("next"));
+            router.push(next ?? (roles.length === 1 ? `/${roles[0] === "client" ? "client" : roles[0]}` : "/choose-portal"));
             router.refresh();
           }}
         >

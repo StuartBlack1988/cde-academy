@@ -41,8 +41,10 @@ export async function middleware(request: NextRequest) {
   const now = Date.now();
   const last = Number(request.cookies.get("cde_active")?.value ?? "0");
   const idle = last > 0 && now - last > IDLE_MS;
-  if (idle && !pathname.startsWith("/api/payfast") && pathname !== "/api/cron") {
-    const redirect = NextResponse.redirect(new URL("/login?reason=idle", request.url));
+  if (idle && !pathname.startsWith("/api/payfast") && !pathname.startsWith("/api/cron")) {
+    const idleLogin = new URL("/login?reason=idle", request.url);
+    if (!isPublic(pathname)) idleLogin.searchParams.set("next", pathname + request.nextUrl.search);
+    const redirect = NextResponse.redirect(idleLogin);
     if (pathname.startsWith("/api/")) {
       const denied = NextResponse.json({ error: "Your session ended after 15 minutes of inactivity." }, { status: 401 });
       clearSession(request, denied);
@@ -85,7 +87,8 @@ export async function middleware(request: NextRequest) {
       return NextResponse.json({ error: "Sign in required" }, { status: 401 });
     }
     const login = new URL("/login", request.url);
-    login.searchParams.set("next", pathname);
+    // Keep the query too, so links such as /admin?tab=crud&run=… land on the right tab after logging in.
+    login.searchParams.set("next", pathname + request.nextUrl.search);
     return NextResponse.redirect(login);
   }
   if (user && (!last || now - last > TOUCH_MS)) {
