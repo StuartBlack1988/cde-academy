@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { inviteAdmin } from "@/lib/accounts";
 import {
@@ -11,7 +11,12 @@ import {
   saveCourse,
   saveSettings,
 } from "@/lib/commerce";
+import { completeTalentSync, startRun } from "@/lib/crud";
 import { jsonError, viewer } from "@/lib/http";
+import { TALENT_SYNC_JOB } from "@/lib/lms-sync";
+
+// "Run now" finishes the TalentLMS sync after the response, within this limit.
+export const maxDuration = 300;
 
 const courseSchema = z.object({
   slug: z
@@ -45,7 +50,7 @@ function parseCourse(value: unknown) {
 }
 
 const bodySchema = z.object({
-  action: z.enum(["course", "course-create", "settings", "refund", "months", "hold", "invite-admin", "resend"]),
+  action: z.enum(["course", "course-create", "settings", "refund", "months", "hold", "invite-admin", "resend", "crud-run"]),
   id: z.string().uuid().optional(),
   course: z.unknown().optional(),
   seatHoldMonths: z.number().int().positive().optional(),
@@ -103,6 +108,12 @@ export async function POST(request: Request) {
     if (body.action === "resend" && body.assignmentId) {
       await resendSeatInvite(user, body.assignmentId, origin);
       return NextResponse.json({ ok: true });
+    }
+    if (body.action === "crud-run") {
+      // Open today's row first so a clash ("already running") is reported here, then sync in the background.
+      const run = await startRun(TALENT_SYNC_JOB, "manual");
+      after(() => completeTalentSync(run, process.env.APP_URL || origin));
+      return NextResponse.json({ ok: true, message: "TalentLMS Sync started. This page updates when you refresh it." });
     }
     throw new Error("That action is not available");
   } catch (error) {

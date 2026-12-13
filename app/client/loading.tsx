@@ -1,5 +1,5 @@
 import { PortalSkeleton } from "@/components/ui";
 
 export default function Loading() {
-  return <PortalSkeleton label="the client portal" />;
+  return <PortalSkeleton label="the organisation portal" />;
 }

@@ -4,21 +4,39 @@ import { ActionForm } from "@/components/pay-form";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, ProgressCell, seatDate } from "@/components/seats";
 import { SeatBuy } from "@/components/seat-buy";
-import { clientPortal } from "@/lib/commerce";
+import { clientPortal, clientReport } from "@/lib/commerce";
+import { ProgressReportView } from "@/components/progress-report";
 import { viewer } from "@/lib/http";
 import { StatusBadge, TableWrap, humanise } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
-export default async function ClientPage() {
+const TABS = ["seats", "buy", "reports", "payments"] as const;
+type Tab = (typeof TABS)[number];
+
+export default async function ClientPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
   if (!user.roles.includes("client")) redirect("/choose-portal");
+  const query = await searchParams;
+  const tab: Tab = (TABS as readonly string[]).includes(query.tab ?? "") ? (query.tab as Tab) : "seats";
+  if (tab === "reports") {
+    const report = await clientReport(user);
+    return (
+      <>
+        <PortalHeader title="Organisation portal" name={user.name} roles={user.roles} portal="client" active={tab} />
+        <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8">
+          <ProgressReportView report={report} />
+        </main>
+      </>
+    );
+  }
   const data = await clientPortal(user);
   return (
     <>
-      <PortalHeader title="Client portal" name={data.name} roles={data.roles} portal="client" />
+      <PortalHeader title="Organisation portal" name={data.name} roles={data.roles} portal="client" active={tab} />
       <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8">
+        {tab === "buy" ? (
         <section id="buy" className="card grid gap-4">
           <h2 className="text-xl font-semibold text-navy">Buy seats</h2>
           {data.courses.length === 0 ? <p>No published courses yet.</p> : null}
@@ -52,6 +70,8 @@ export default async function ClientPage() {
             </div>
           ))}
         </section>
+        ) : null}
+        {tab === "seats" ? (
         <section id="seats" className="card grid gap-4">
           <div>
             <h2 className="text-xl font-semibold text-navy">Seats</h2>
@@ -137,6 +157,8 @@ export default async function ClientPage() {
             </TableWrap>
           )}
         </section>
+        ) : null}
+        {tab === "payments" ? (
         <section id="payments" className="card grid gap-3">
           <h2 className="text-xl font-semibold text-navy">Payments and admins</h2>
           <ActionForm endpoint="/api/client" body={{ action: "billing" }} label="Save billing email">
@@ -153,7 +175,7 @@ export default async function ClientPage() {
               </li>
             ))}
           </ul>
-          <h3 className="font-semibold">Client admins</h3>
+          <h3 className="font-semibold">Organisation admins</h3>
           <ul>
             {data.admins.map((admin) => (
               <li key={admin.id} className="flex items-center justify-between gap-3 py-1">
@@ -161,12 +183,12 @@ export default async function ClientPage() {
                   {admin.name} ({admin.username})
                 </span>
                 {admin.id !== user.id ? (
-                  <ActionForm endpoint="/api/client" body={{ action: "admin-remove", userId: admin.id }} label="Remove" pendingLabel="Removing…" confirmText={`Remove ${admin.name} as a client admin?`} danger compact />
+                  <ActionForm endpoint="/api/client" body={{ action: "admin-remove", userId: admin.id }} label="Remove" pendingLabel="Removing…" confirmText={`Remove ${admin.name} as an organisation admin?`} danger compact />
                 ) : null}
               </li>
             ))}
           </ul>
-          <ActionForm endpoint="/api/client" body={{ action: "admin-invite" }} label="Invite a client admin" pendingLabel="Sending…" resetOnSuccess>
+          <ActionForm endpoint="/api/client" body={{ action: "admin-invite" }} label="Invite an organisation admin" pendingLabel="Sending…" resetOnSuccess>
             <div>
               <label htmlFor="admin-name">Name</label>
               <input id="admin-name" name="name" required />
@@ -177,6 +199,7 @@ export default async function ClientPage() {
             </div>
           </ActionForm>
         </section>
+        ) : null}
       </main>
     </>
   );

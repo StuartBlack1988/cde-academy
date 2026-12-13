@@ -131,6 +131,16 @@ export async function talentUserState(userId: string): Promise<TalentSeatState> 
   return { userActive: String(result.status ?? "").toLowerCase() === "active", courses };
 }
 
+/**
+ * Everyone on a TalentLMS course, as TalentLMS returns them (instructors included).
+ * One call per course; `parseRoster` in lib/lms-sync.ts turns this into learners.
+ */
+export async function talentCourseUsers(courseId: string): Promise<Record<string, unknown>[]> {
+  const result = await call(`courses/id:${encodeURIComponent(courseId)}`, {}, "GET");
+  if (!Array.isArray(result.users)) throw new Error(`TalentLMS did not return the learners on course ${courseId}`);
+  return result.users as Record<string, unknown>[];
+}
+
 export async function removeFromTalentCourse(userId: string, courseId: string): Promise<void> {
   await call("removeuserfromcourse", { user_id: userId, course_id: courseId }, "POST");
 }

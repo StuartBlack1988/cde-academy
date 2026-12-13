@@ -1,8 +1,10 @@
 import { redirect } from "next/navigation";
-import { PortalHeader, rands } from "@/components/chrome";
+import { PortalHeader, labels, rands } from "@/components/chrome";
 import { CoursesPanel, type AdminCourse } from "@/components/admin-courses";
 import { ActionForm } from "@/components/pay-form";
 import { SeatExtension } from "@/components/admin-seats";
+import { CrudPanel } from "@/components/admin-crud";
+import { crudOverview } from "@/lib/crud";
 import { adminHome, adminSeats, type AdminSeat } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
 import { LmsBadge, ProgressCell, seatDate } from "@/components/seats";
@@ -10,13 +12,17 @@ import { Notice, StatusBadge, TableWrap, humanise } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; xero?: string }> }) {
+export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; xero?: string; run?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
   if (!user.roles.includes("admin")) redirect("/choose-portal");
   const query = await searchParams;
   const tab = query.tab ?? "courses";
-  const [data, seats] = await Promise.all([adminHome(), tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[])]);
+  const [data, seats, crud] = await Promise.all([
+    adminHome(),
+    tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[]),
+    tab === "crud" ? crudOverview(query.run) : Promise.resolve(null),
+  ]);
   const courses = data.courses as AdminCourse[];
   return (
     <>
@@ -69,6 +75,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
           </section>
         ) : null}
         {tab === "seats" ? <SeatsPanel seats={seats} /> : null}
+        {crud ? <CrudPanel {...crud} /> : null}
         {tab === "refunds" ? (
           <section className="card grid gap-4">
             <h2 className="text-xl font-semibold text-navy">Refund requests</h2>
@@ -107,7 +114,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                   <tr key={person.id}>
                     <td>{person.name}</td>
                     <td>{person.username}</td>
-                    <td>{person.roles.map(humanise).join(", ")}</td>
+                    <td>{person.roles.map((role) => labels[role] ?? humanise(role)).join(", ")}</td>
                   </tr>
                 ))}
               </tbody>

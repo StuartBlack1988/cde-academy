@@ -81,6 +81,11 @@ const statuses: Record<string, { label: string; tone: Tone }> = {
   processing: { label: "Processing", tone: "info" },
   processed: { label: "Processed", tone: "success" },
   declined: { label: "Declined", tone: "neutral" },
+  // CRUD runs (crud_runs.status)
+  running: { label: "Running", tone: "info" },
+  success: { label: "Success", tone: "success" },
+  partial: { label: "Partial", tone: "warning" },
+  missed: { label: "Missed", tone: "danger" },
 };
 
 export function humanise(value: string): string {

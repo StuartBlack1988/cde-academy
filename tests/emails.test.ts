@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { formatRands, seatExtensionRequestEmail, seatInviteEmail, setPasswordEmail } from "../lib/emails.ts";
+import { crudFailureEmail, crudRecoveredEmail, formatRands, seatExtensionRequestEmail, seatInviteEmail, setPasswordEmail } from "../lib/emails.ts";
 
 describe("emails", () => {
   it("escapes names so they cannot add HTML or links", () => {
@@ -39,7 +39,7 @@ describe("emails", () => {
     assert.ok(email.html.includes("Foundation Course"));
   });
 
-  it("tells the organisation who wants more time and links to the client portal", () => {
+  it("tells the organisation who wants more time and links to the organisation portal", () => {
     const email = seatExtensionRequestEmail({
       learnerName: "<b>Ann</b>",
       learnerEmail: "ann@example.com",
@@ -53,7 +53,44 @@ describe("emails", () => {
     assert.match(email.subject, /Foundation Course/);
     assert.ok(email.html.includes("ann@example.com"));
     assert.ok(email.html.includes("40%"));
-    assert.ok(email.html.includes('href="https://site.example/client#seats"'));
+    assert.ok(email.html.includes('href="https://site.example/client?tab=seats"'));
     assert.ok(!email.html.includes("<b>Ann</b>"));
+  });
+});
+
+describe("CRUD emails", () => {
+  it("names the job, date and reason, and links to the run", () => {
+    const email = crudFailureEmail({
+      jobLabel: "TalentLMS Sync",
+      runDate: "2026-12-14",
+      status: "failed",
+      reason: "TalentLMS rejected the API key.",
+      url: "https://site.example/admin?tab=crud&run=abc#run-details",
+    });
+    assert.match(email.subject, /^TalentLMS Sync failed: 14 December 2026$/);
+    assert.ok(email.html.includes("TalentLMS rejected the API key."));
+    assert.ok(email.html.includes('href="https://site.example/admin?tab=crud&amp;run=abc#run-details"'));
+    assert.ok(email.text.includes("View in CRUD tab: https://site.example/admin?tab=crud&run=abc#run-details"));
+  });
+
+  it("counts the errors of a partial run and escapes failure text", () => {
+    const email = crudFailureEmail({
+      jobLabel: "TalentLMS Sync",
+      runDate: "2026-12-14",
+      status: "partial",
+      reason: "3 of 120 enrolments failed.",
+      counts: { checked: 120, created: 0, updated: 4, deleted: 0, flagged: 1, failed: 3 },
+      items: ["<b>Foundation Course</b>: re-enrol failed"],
+      moreItems: 2,
+      url: null,
+    });
+    assert.match(email.subject, /finished with 3 errors/);
+    assert.ok(!email.html.includes("<b>Foundation Course</b>"));
+    assert.ok(email.text.includes("first 1 of 3"));
+  });
+
+  it("says when a job did not run, and when it recovered", () => {
+    assert.match(crudFailureEmail({ jobLabel: "TalentLMS Sync", runDate: "2026-12-14", status: "missed", reason: "No run was recorded.", url: null }).subject, /did not run/);
+    assert.match(crudRecoveredEmail({ jobLabel: "TalentLMS Sync", runDate: "2026-12-14", url: null }).subject, /^TalentLMS Sync recovered/);
   });
 });

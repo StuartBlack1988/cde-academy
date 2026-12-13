@@ -16,6 +16,7 @@ import {
 import { sendMail } from "./mailer";
 import { payfastProcessUrl, payfastSignature, refundPayfastPayment, validateItnWithPayfast, zar, type PayfastFields } from "./payfast";
 import { readSentRefunds, refundSplits, refundTotal, remainingRefunds, type RefundPart } from "./refund-math";
+import { daysLeft, oldestSync, pace, sortRows, summarise, type ProgressReport, type ReportRow } from "./report";
 import {
   enrolTalent,
   ensureTalentUser,
@@ -71,7 +72,7 @@ type Order = {
   metadata: { enrolmentIds?: string[]; months?: number };
 };
 
-type Enrolment = {
+export type Enrolment = {
   id: string;
   user_id: string;
   course_id: string;
@@ -83,6 +84,10 @@ type Enrolment = {
   completed_at: string | null;
   talentlms_user_id: string | null;
   progress_percent: number;
+  progress_synced_at: string | null;
+  lms_status: "enrolled" | "missing" | "removed" | null;
+  lms_enrolled_at: string | null;
+  lms_time_spent_seconds: number | null;
   lms_access: "open" | "revoked";
   revoke_reason: "time_ended" | "completed" | "refunded" | null;
 };
@@ -164,7 +169,7 @@ export async function createCheckout(
   if (input.kind === "individual") {
     await assertCanEnrol(user.id, null, course.id);
   } else if (input.kind === "seats") {
-    if (!user.roles.includes("client") || !user.organisationId) throw new Error("Only a client admin can buy seats");
+    if (!user.roles.includes("client") || !user.organisationId) throw new Error("Only an organisation admin can buy seats");
     quantity = input.quantity;
     if (quantity < 1) throw new Error("Choose at least one seat");
     unit = course.seat_price_cents;
@@ -180,7 +185,7 @@ export async function createCheckout(
     metadata.enrolmentIds = [enrolment.id];
     metadata.months = months;
   } else {
-    if (!user.organisationId) throw new Error("Only a client admin can extend learners");
+    if (!user.organisationId) throw new Error("Only an organisation admin can extend learners");
     const ids = input.enrolmentIds ?? [];
     if (ids.length === 0) throw new Error("Choose at least one learner");
     const { data: rows } = await admin().from("enrolments").select("*").in("id", ids).eq("organisation_id", user.organisationId);
@@ -304,6 +309,30 @@ export async function processQueues(): Promise<void> {
   }
 }
 
+/**
+ * Runs `work` while holding the background-worker lock, so it never races order
+ * provisioning or revocations. Waits up to `waitMs` for a running pass to finish.
+ * A payment that arrived meanwhile asked for a rerun; that pass runs afterwards.
+ */
+export async function withQueueLock<T>(work: (renew: () => Promise<void>) => Promise<T>, waitMs = 90_000): Promise<T> {
+  const deadline = Date.now() + waitMs;
+  while (!(await queueRpc<boolean>("queue_try_lock", { p_seconds: QUEUE_LEASE_SECONDS }))) {
+    if (Date.now() > deadline) {
+      throw new Error("The background worker was busy with orders for over a minute, so the sync could not start.");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  }
+  try {
+    return await work(() => renewQueueLease());
+  } finally {
+    const released = await queueRpc<boolean>("queue_unlock", { p_force: false }).catch(() => false);
+    if (!released) {
+      await queueRpc<boolean>("queue_unlock", { p_force: true }).catch(() => false);
+      after(() => processQueues().catch((error) => console.error("Queue rerun after sync failed", error)));
+    }
+  }
+}
+
 async function runQueuePass(): Promise<void> {
   const { data: orders } = await admin()
     .from("orders")
@@ -340,8 +369,6 @@ async function runQueuePass(): Promise<void> {
   await lapseInvites();
   await renewQueueLease();
   await revokeDue();
-  await renewQueueLease();
-  await syncOpenProgress();
   await renewQueueLease();
   await retryCredits();
 }
@@ -415,7 +442,7 @@ async function ensureLms(enrolment: Enrolment, email: string, name: string): Pro
   const talentId = await ensureTalentUser({ email, name, existingId: enrolment.talentlms_user_id });
   await enrolTalent(talentId, course.talentlms_course_id);
   await setTalentUserActive(talentId, true);
-  await admin().from("enrolments").update({ talentlms_user_id: talentId, lms_access: "open", revoke_reason: null }).eq("id", enrolment.id);
+  await admin().from("enrolments").update({ talentlms_user_id: talentId, lms_access: "open", revoke_reason: null, lms_status: "enrolled" }).eq("id", enrolment.id);
 }
 
 async function applyExtension(
@@ -525,7 +552,7 @@ async function assertCanEnrol(userId: string | null, email: string | null, cours
   }
 }
 
-function snapshot(enrolment: Enrolment, extensionWindowOpen: boolean): AccessSnapshot {
+export function snapshot(enrolment: Enrolment, extensionWindowOpen: boolean): AccessSnapshot {
   return {
     lmsAccess: enrolment.lms_access,
     revokeReason: enrolment.revoke_reason,
@@ -535,7 +562,7 @@ function snapshot(enrolment: Enrolment, extensionWindowOpen: boolean): AccessSna
   };
 }
 
-async function extensionOpen(enrolment: Enrolment): Promise<boolean> {
+export async function extensionOpen(enrolment: Enrolment): Promise<boolean> {
   if (!enrolment.completed_at) return false;
   if (new Date(enrolment.access_ends_at).getTime() <= Date.now()) return false;
   const { data } = await admin()
@@ -561,7 +588,7 @@ export async function openCourse(user: AppUser, enrolmentId: string, origin: str
   return talentLoginUrl(enrolment.talentlms_user_id, `${origin}/student`);
 }
 
-async function revokeEnrolment(enrolment: Enrolment, reason: "time_ended" | "completed" | "refunded"): Promise<void> {
+export async function revokeEnrolment(enrolment: Enrolment, reason: "time_ended" | "completed" | "refunded"): Promise<void> {
   await admin()
     .from("enrolments")
     .update({
@@ -574,6 +601,7 @@ async function revokeEnrolment(enrolment: Enrolment, reason: "time_ended" | "com
   if (!enrolment.talentlms_user_id || !course.talentlms_course_id) return;
   try {
     await removeFromTalentCourse(enrolment.talentlms_user_id, course.talentlms_course_id);
+    await admin().from("enrolments").update({ lms_status: "removed" }).eq("id", enrolment.id);
     const { data: others } = await admin()
       .from("enrolments")
       .select("id")
@@ -653,8 +681,8 @@ const SYNC_WAIT_MS = 1500;
 const PORTAL_TALENT_WAIT_MS = 4000;
 
 /**
- * A learner on an organisation seat asks for more time: emails the organisation's client
- * admins, who can then pay for the extension in the client portal.
+ * A learner on an organisation seat asks for more time: emails the organisation's
+ * admins, who can then pay for the extension in the organisation portal.
  */
 export async function requestSeatExtension(user: AppUser, enrolmentId: string, origin: string): Promise<void> {
   const enrolment = await enrolmentVisibleToStudent(user.id, enrolmentId);
@@ -699,7 +727,10 @@ async function syncLearner(userId: string): Promise<void> {
       try {
         const progress = await talentProgress(row.talentlms_user_id as string, course.talentlms_course_id);
         const completedAt = progress.completed && !row.completed_at ? new Date().toISOString() : row.completed_at;
-        await admin().from("enrolments").update({ progress_percent: progress.percent, completed_at: completedAt }).eq("id", row.id);
+        await admin()
+          .from("enrolments")
+          .update({ progress_percent: progress.percent, completed_at: completedAt, progress_synced_at: new Date().toISOString() })
+          .eq("id", row.id);
         const updated = { ...row, completed_at: completedAt, progress_percent: progress.percent };
         const decision = decideAccess(snapshot(updated, await extensionOpen(updated)), new Date());
         if (decision === "revoke_completed" || decision === "revoke_time") {
@@ -884,7 +915,7 @@ async function attachCredit(requestId: string, payer: AppUser, enrolment: Enrolm
 }
 
 export async function clientPortal(user: AppUser) {
-  if (!user.organisationId || !user.roles.includes("client")) throw new Error("Client portal only");
+  if (!user.organisationId || !user.roles.includes("client")) throw new Error("Organisation portal only");
   const orgId = user.organisationId;
   const [{ data: org }, { data: members }, { data: courses }, { data: pools }, { data: orders }] = await Promise.all([
     admin().from("organisations").select("*").eq("id", orgId).single(),
@@ -992,8 +1023,74 @@ export async function clientPortal(user: AppUser) {
   };
 }
 
+/**
+ * The organisation's learners who hold an active seat (access still open), with progress,
+ * time left including extensions, and when the progress was last read from TalentLMS.
+ */
+export async function clientReport(user: AppUser): Promise<ProgressReport> {
+  if (!user.organisationId || !user.roles.includes("client")) throw new Error("Organisation portal only");
+  const orgId = user.organisationId;
+  const [{ data: org }, { data: pools }] = await Promise.all([
+    admin().from("organisations").select("name").eq("id", orgId).single(),
+    admin().from("seat_pools").select("id").eq("organisation_id", orgId),
+  ]);
+  const poolIds = (pools ?? []).map((pool) => pool.id as string);
+  const { data: seats } = poolIds.length
+    ? await admin().from("seat_assignments").select("*").in("seat_pool_id", poolIds).eq("status", "accepted")
+    : { data: [] as Record<string, unknown>[] };
+  const learnerIds = [...new Set((seats ?? []).map((seat) => seat.user_id as string | null).filter((id): id is string => Boolean(id)))];
+  const { data: enrolments } = learnerIds.length
+    ? await admin().from("enrolments").select("*").in("user_id", learnerIds).eq("organisation_id", orgId).eq("lms_access", "open")
+    : { data: [] };
+  const open = (enrolments ?? []) as Enrolment[];
+  const seatOf = new Map((seats ?? []).map((seat) => [`${seat.user_id}:${seat.course_id}`, seat]));
+  const active = open.filter((row) => seatOf.has(`${row.user_id}:${row.course_id}`));
+
+  const [courses, { data: extensions }] = await Promise.all([
+    coursesById(active.map((row) => row.course_id)),
+    active.length
+      ? admin().from("enrolment_extensions").select("enrolment_id, months").in("enrolment_id", active.map((row) => row.id))
+      : Promise.resolve({ data: [] as { enrolment_id: string; months: number }[] }),
+  ]);
+  const live = await liveLmsStatus(active, courses, PORTAL_TALENT_WAIT_MS);
+  const now = new Date();
+  const rows: ReportRow[] = active.map((row) => {
+    const seat = seatOf.get(`${row.user_id}:${row.course_id}`) as Record<string, unknown>;
+    const status = live.get(row.id);
+    const progress = status?.progress ?? row.progress_percent;
+    const ext = (extensions ?? []).filter((item) => item.enrolment_id === row.id);
+    const startedAt = new Date(row.access_starts_at);
+    const endsAt = new Date(row.access_ends_at);
+    const completed = Boolean(row.completed_at);
+    return {
+      enrolmentId: row.id,
+      name: decryptString(seat.name_ciphertext as string),
+      email: decryptString(seat.email_ciphertext as string),
+      courseTitle: (courses.get(row.course_id) as Course).title,
+      startedAt: row.access_starts_at,
+      accessEndsAt: row.access_ends_at,
+      progress,
+      completed,
+      daysLeft: daysLeft(endsAt, now),
+      extensions: ext.length,
+      extensionMonths: ext.reduce((sum, item) => sum + (item.months as number), 0),
+      pace: pace({ startedAt, accessEndsAt: endsAt, progress, completed, now }),
+      syncedAt: status?.live ? now.toISOString() : row.progress_synced_at,
+    };
+  });
+  const sorted = sortRows(rows);
+  return {
+    organisation: (org?.name as string) ?? "",
+    generatedAt: now.toISOString(),
+    dataAsOf: oldestSync(sorted),
+    missingSync: sorted.some((row) => !row.syncedAt),
+    rows: sorted,
+    summary: summarise(sorted),
+  };
+}
+
 export async function inviteLearner(user: AppUser, input: { poolId: string; name: string; email: string }, origin: string) {
-  if (!user.organisationId) throw new Error("Client portal only");
+  if (!user.organisationId) throw new Error("Organisation portal only");
   const { data: pool } = await admin().from("seat_pools").select("*").eq("id", input.poolId).eq("organisation_id", user.organisationId).maybeSingle();
   if (!pool) throw new Error("Seat pool not found");
   if ((pool.seats_left as number) < 1) throw new Error("No seats left in this purchase");
@@ -1106,7 +1203,7 @@ async function loadByEmail(email: string): Promise<AppUser | null> {
 }
 
 export async function cancelInvite(user: AppUser, assignmentId: string): Promise<void> {
-  if (!user.organisationId) throw new Error("Client portal only");
+  if (!user.organisationId) throw new Error("Organisation portal only");
   const seat = await seatInOrg(assignmentId, user.organisationId);
   const notOpen = "Only an invite that has not been accepted can be cancelled";
   if (seat.status !== "invited") throw new Error(notOpen);
@@ -1205,7 +1302,7 @@ export async function acceptSeat(input: {
 }
 
 export async function inviteOrgAdmin(actor: AppUser, input: { name: string; email: string }, origin: string) {
-  if (!actor.organisationId) throw new Error("Client portal only");
+  if (!actor.organisationId) throw new Error("Organisation portal only");
   const email = normaliseEmail(input.email);
   const existing = await loadByEmail(email);
   if (existing?.organisationId && existing.organisationId !== actor.organisationId) {
@@ -1250,10 +1347,10 @@ async function organisationName(id: string): Promise<string | undefined> {
 }
 
 export async function removeOrgAdmin(actor: AppUser, userId: string): Promise<void> {
-  if (!actor.organisationId) throw new Error("Client portal only");
+  if (!actor.organisationId) throw new Error("Organisation portal only");
   if (userId === actor.id) throw new Error("You cannot remove yourself");
   const { data: members } = await admin().from("organisation_members").select("user_id").eq("organisation_id", actor.organisationId);
-  if ((members ?? []).length < 2) throw new Error("An organisation needs at least one client admin");
+  if ((members ?? []).length < 2) throw new Error("An organisation needs at least one admin");
   const { data: member } = await admin().from("organisation_members").select("user_id").eq("user_id", userId).eq("organisation_id", actor.organisationId).maybeSingle();
   if (!member) throw new Error("That person is not an admin here");
   await admin().from("organisation_members").delete().eq("user_id", userId);
@@ -1261,7 +1358,7 @@ export async function removeOrgAdmin(actor: AppUser, userId: string): Promise<vo
 }
 
 export async function saveBillingEmail(user: AppUser, email: string): Promise<void> {
-  if (!user.organisationId) throw new Error("Client portal only");
+  if (!user.organisationId) throw new Error("Organisation portal only");
   const normal = normaliseEmail(email);
   await admin()
     .from("organisations")
@@ -1389,7 +1486,7 @@ async function liveLmsStatus(
   enrolments: Enrolment[],
   courses: Map<string, Course>,
   waitMs: number,
-): Promise<Map<string, { lms: LmsStatus; progress: number }>> {
+): Promise<Map<string, { lms: LmsStatus; progress: number; live: boolean }>> {
   const talentIds = [...new Set(enrolments.map((row) => row.talentlms_user_id).filter((id): id is string => Boolean(id)))];
   const states = new Map<string, TalentSeatState | null>();
   if (talentConfigured() && talentIds.length) {
@@ -1400,21 +1497,25 @@ async function liveLmsStatus(
       waitMs,
     );
   }
-  const result = new Map<string, { lms: LmsStatus; progress: number }>();
+  const result = new Map<string, { lms: LmsStatus; progress: number; live: boolean }>();
   for (const row of enrolments) {
     const course = courses.get(row.course_id);
     let lms: LmsStatus = "inactive";
     let progress = row.progress_percent;
+    let live = false;
     if (row.talentlms_user_id && course?.talentlms_course_id) {
       const state = states.get(row.talentlms_user_id);
       if (!state) lms = "unknown";
       else {
         const percent = state.courses.get(course.talentlms_course_id);
         lms = state.userActive && percent !== undefined ? "active" : "inactive";
-        if (percent !== undefined) progress = percent;
+        if (percent !== undefined) {
+          progress = percent;
+          live = true;
+        }
       }
     }
-    result.set(row.id, { lms, progress });
+    result.set(row.id, { lms, progress, live });
   }
   return result;
 }
@@ -1571,17 +1672,6 @@ async function revokeDue(): Promise<void> {
         // Leave the row open so the next cron, or the open-course click, tries again.
       }
     }
-  }
-}
-
-async function syncOpenProgress(): Promise<void> {
-  const { data } = await admin().from("enrolments").select("user_id").eq("lms_access", "open");
-  const seen = new Set<string>();
-  for (const row of data ?? []) {
-    const userId = row.user_id as string;
-    if (seen.has(userId)) continue;
-    seen.add(userId);
-    await syncLearner(userId);
   }
 }
 

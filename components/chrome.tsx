@@ -47,18 +47,19 @@ export function PublicFooter() {
   );
 }
 
-const labels: Record<Role, string> = { admin: "Admin", client: "Client", student: "Student" };
+const labels: Record<Role, string> = { admin: "Admin", client: "Organisation", student: "Student" };
 
 type Portal = "student" | "client" | "admin";
 
 // Portals whose sections are separate tabs (?tab=…), and the tab shown when none is chosen.
-const defaultTab: Partial<Record<Portal, string>> = { admin: "courses", student: "my-courses" };
+const defaultTab: Partial<Record<Portal, string>> = { admin: "courses", student: "my-courses", client: "seats" };
 
 const portalLinks: Record<Portal, [string, string][]> = {
   client: [
-    ["#buy", "Buy seats"],
-    ["#seats", "Seats"],
-    ["#payments", "Payments"],
+    ["?tab=seats", "Seats"],
+    ["?tab=buy", "Buy seats"],
+    ["?tab=reports", "Reports"],
+    ["?tab=payments", "Payments"],
   ],
   admin: [
     ["?tab=courses", "Courses"],
@@ -66,6 +67,7 @@ const portalLinks: Record<Portal, [string, string][]> = {
     ["?tab=seats", "Seats"],
     ["?tab=refunds", "Refunds"],
     ["?tab=users", "Users"],
+    ["?tab=crud", "CRUD"],
     ["?tab=settings", "Settings"],
   ],
   student: [

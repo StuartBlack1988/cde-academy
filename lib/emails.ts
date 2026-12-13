@@ -152,7 +152,7 @@ function loginBlock(origin?: string, label = "Log in"): Block[] {
   return base ? [button(label, `${base}/login`)] : [];
 }
 
-const portalNames = { admin: "Admin", client: "Client", student: "Student" } as const;
+const portalNames = { admin: "Admin", client: "Organisation", student: "Student" } as const;
 
 // ---- Accounts ----
 
@@ -185,8 +185,8 @@ export function setPasswordEmail(input: {
     },
     "client-admin-invite": {
       subject: "You are invited to manage training on CDE Academy",
-      heading: "You are a client admin",
-      intro: `You were added as a client admin${input.organisation ? ` for ${input.organisation}` : ""}. Client admins buy course seats and invite learners. Set a password to get started.`,
+      heading: "You are an organisation admin",
+      intro: `You were added as an organisation admin${input.organisation ? ` for ${input.organisation}` : ""}. Organisation admins buy course seats and invite learners. Set a password to get started.`,
     },
   };
   const chosen = copy[input.reason];
@@ -251,13 +251,13 @@ export function adminAccessEmail(origin?: string): Email {
 
 export function clientAdminAddedEmail(input: { organisation: string; origin?: string }): Email {
   return layout({
-    subject: `You are a client admin for ${input.organisation}`,
+    subject: `You are an organisation admin for ${input.organisation}`,
     preview: "You can now buy seats and invite learners.",
-    heading: "You are a client admin",
+    heading: "You are an organisation admin",
     origin: input.origin,
     blocks: [
-      p(`You were added as a client admin for ${input.organisation}. You can buy course seats, invite learners and follow their progress.`),
-      ...loginBlock(input.origin, "Open the client portal"),
+      p(`You were added as an organisation admin for ${input.organisation}. You can buy course seats, invite learners and follow their progress.`),
+      ...loginBlock(input.origin, "Open the organisation portal"),
     ],
   });
 }
@@ -282,7 +282,7 @@ export function paymentReceivedEmail(input: {
 }): Email {
   const next =
     input.orderType === "seat_purchase"
-      ? "Your seats are ready. Open the client portal to invite learners."
+      ? "Your seats are ready. Open the organisation portal to invite learners."
       : input.orderType === "org_extension"
         ? "The extra time has been added to your learners' access."
         : input.orderType === "individual_extension"
@@ -303,7 +303,7 @@ export function paymentReceivedEmail(input: {
         ["Amount paid", formatRands(input.amountCents)],
       ),
       ...(base
-        ? [button(input.forOrganisation ? "Open the client portal" : "Open the student portal", `${base}/${input.forOrganisation ? "client" : "student"}`)]
+        ? [button(input.forOrganisation ? "Open the organisation portal" : "Open the student portal", `${base}/${input.forOrganisation ? "client" : "student"}`)]
         : []),
       ...(input.invoiceAttached ? [note("Your invoice is attached to this email.")] : []),
     ],
@@ -386,7 +386,7 @@ export function seatInviteEmail(input: {
   });
 }
 
-/** Sent to an organisation's client admins when a learner on one of its seats asks for more time. */
+/** Sent to an organisation's admins when a learner on one of its seats asks for more time. */
 export function seatExtensionRequestEmail(input: {
   learnerName: string;
   learnerEmail: string;
@@ -412,8 +412,8 @@ export function seatExtensionRequestEmail(input: {
         [new Date(input.accessEndsAt).getTime() > Date.now() ? "Access ends" : "Access ended", formatDate(input.accessEndsAt)],
         ["Extension price", `${formatRands(input.monthPriceCents)} per month`],
       ),
-      ...(site ? [button("Extend in the client portal", `${site}/client#seats`)] : []),
-      note("Nothing is charged until you pay for the extension in the client portal. If you do not want to extend, you can ignore this email."),
+      ...(site ? [button("Extend in the organisation portal", `${site}/client?tab=seats`)] : []),
+      note("Nothing is charged until you pay for the extension in the organisation portal. If you do not want to extend, you can ignore this email."),
     ],
   });
 }
@@ -426,5 +426,86 @@ export function noticeEmail(input: { subject: string; heading: string; message: 
     heading: input.heading,
     origin: input.origin,
     blocks: [p(input.message)],
+  });
+}
+
+// ---- Background jobs (admin portal, CRUD tab) ----
+
+export type CrudCounts = { checked: number; created: number; updated: number; deleted: number; flagged: number; failed: number };
+
+function crudFacts(input: { jobLabel: string; runDate: string; status: string; attempt?: number; counts?: CrudCounts }): Block {
+  const rows: [string, string][] = [
+    ["Job", input.jobLabel],
+    ["Date", formatDate(`${input.runDate}T12:00:00Z`)],
+    ["Status", input.status],
+  ];
+  if (input.attempt && input.attempt > 1) rows.push(["Attempt", String(input.attempt)]);
+  if (input.counts) {
+    const c = input.counts;
+    rows.push(
+      ["Checked", String(c.checked)],
+      ["Updated", String(c.updated)],
+      ["Re-enrolled", String(c.created)],
+      ["Removed", String(c.deleted)],
+      ["Flagged", String(c.flagged)],
+      ["Failed", String(c.failed)],
+    );
+  }
+  return facts(...rows);
+}
+
+/** Sent to every admin when a background job fails, partly fails or does not run. */
+export function crudFailureEmail(input: {
+  jobLabel: string;
+  /** The run's date in South Africa, YYYY-MM-DD. */
+  runDate: string;
+  status: "failed" | "partial" | "missed";
+  reason: string;
+  attempt?: number;
+  counts?: CrudCounts;
+  /** The first few failures, already in plain words. */
+  items?: string[];
+  moreItems?: number;
+  /** Link to the run in the admin portal's CRUD tab. */
+  url: string | null;
+}): Email {
+  const day = formatDate(`${input.runDate}T12:00:00Z`);
+  const failed = input.counts?.failed ?? 0;
+  const subject =
+    input.status === "missed"
+      ? `${input.jobLabel} did not run: ${day}`
+      : input.status === "partial"
+        ? `${input.jobLabel} finished with ${failed} ${failed === 1 ? "error" : "errors"}: ${day}`
+        : `${input.jobLabel} failed: ${day}`;
+  const statusLabel = { failed: "Failed", partial: "Finished with errors", missed: "Did not run" }[input.status];
+  const items = input.items ?? [];
+  return layout({
+    subject,
+    preview: input.reason,
+    heading: input.status === "missed" ? `${input.jobLabel} did not run` : `${input.jobLabel} needs attention`,
+    blocks: [
+      p(input.reason),
+      crudFacts({ jobLabel: input.jobLabel, runDate: input.runDate, status: statusLabel, attempt: input.attempt, counts: input.counts }),
+      ...(items.length
+        ? [p(`What failed${input.moreItems ? ` (first ${items.length} of ${items.length + input.moreItems})` : ""}:`), ...items.map((item) => p(`• ${item}`))]
+        : []),
+      ...(input.url ? [button("View in CRUD tab", input.url)] : []),
+      note("The job runs again tonight at midnight. To try now, use Run now on the CRUD tab of the admin portal."),
+    ],
+  });
+}
+
+/** Sent to every admin when a job succeeds after failing earlier the same day. */
+export function crudRecoveredEmail(input: { jobLabel: string; runDate: string; attempt?: number; counts?: CrudCounts; url: string | null }): Email {
+  const day = formatDate(`${input.runDate}T12:00:00Z`);
+  return layout({
+    subject: `${input.jobLabel} recovered: ${day}`,
+    preview: `${input.jobLabel} ran successfully after the earlier failure.`,
+    heading: `${input.jobLabel} recovered`,
+    blocks: [
+      p(`${input.jobLabel} ran successfully after the earlier failure. Nothing more needs doing.`),
+      crudFacts({ jobLabel: input.jobLabel, runDate: input.runDate, status: "Success", attempt: input.attempt, counts: input.counts }),
+      ...(input.url ? [button("View in CRUD tab", input.url)] : []),
+    ],
   });
 }

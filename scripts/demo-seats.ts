@@ -1,4 +1,4 @@
-// Fills the Seats views (admin Seats tab, client Seats table, student My courses)
+// Fills the Seats views (admin Seats tab, organisation Seats table, student My courses)
 // with dummy seats, for looking at the UI.
 //   node --env-file=.env.local --experimental-strip-types scripts/demo-seats.ts           # (re)seed
 //   node --env-file=.env.local --experimental-strip-types scripts/demo-seats.ts --remove  # delete them
@@ -93,7 +93,7 @@ async function main() {
   const clinic = (letter: string) => {
     const org = orgs.find((row) => row.name === `Test Clinic ${letter}`);
     const payer = members.find((member) => member.organisation_id === org?.id);
-    if (!org || !payer) throw new Error(`Test Clinic ${letter} or its client admin is missing. Run scripts/test-accounts.ts first.`);
+    if (!org || !payer) throw new Error(`Test Clinic ${letter} or its organisation admin is missing. Run scripts/test-accounts.ts first.`);
     return { org, payer: payer.user_id };
   };
 

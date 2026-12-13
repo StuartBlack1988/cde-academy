@@ -1,4 +1,4 @@
-// Cells shared by the Seats tables in the admin, client and student portals.
+// Cells shared by the Seats tables in the admin, organisation and student portals.
 
 import { Badge } from "./ui";
 
