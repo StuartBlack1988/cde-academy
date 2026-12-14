@@ -9,6 +9,7 @@ import { loadUsers } from "./accounts";
 import { extensionOpen, revokeEnrolment, snapshot, withQueueLock, type Enrolment } from "./commerce";
 import { decryptString, encryptString } from "./crypto";
 import { admin } from "./db";
+import { systemNotificationRecipients } from "./profile";
 import { crudFailureEmail, crudRecoveredEmail, type CrudCounts } from "./emails";
 import {
   STALE_RUN_MS,
@@ -428,25 +429,24 @@ async function notifyAdmins(runId: string, origin: string | undefined, previousS
     });
   }
 
-  const { data: roles } = await admin().from("user_roles").select("user_id").eq("role", "admin");
-  const admins = await loadUsers((roles ?? []).map((row) => row.user_id as string));
+  const recipients = await systemNotificationRecipients();
   const { sendMail } = await import("./mailer");
   const errors: string[] = [];
   let sent = 0;
-  for (const person of admins) {
+  for (const to of recipients) {
     try {
-      await sendMail({ to: person.email, ...email });
+      await sendMail({ to, ...email });
       sent++;
     } catch (error) {
       errors.push(messageOf(error));
     }
   }
-  if (admins.length === 0) errors.push("There are no admins to email.");
+  if (recipients.length === 0) errors.push("There are no admins to email.");
   await admin()
     .from("crud_runs")
     .update({
       alerted_at: sent > 0 ? new Date().toISOString() : null,
-      alert_error: errors.length ? `${errors.length} of ${Math.max(admins.length, 1)} alert emails failed: ${errors[0]}` : null,
+      alert_error: errors.length ? `${errors.length} of ${Math.max(recipients.length, 1)} alert emails failed: ${errors[0]}` : null,
     })
     .eq("id", run.id);
 }

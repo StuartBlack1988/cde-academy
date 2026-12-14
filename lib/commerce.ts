@@ -481,6 +481,11 @@ async function applyExtension(
   if (person) await ensureLms(enrolment, person.email, person.name);
 }
 
+/** The organisation's VAT number for Xero, only while it is marked VAT registered. */
+function orgVatNumber(org: Record<string, unknown> | null): string | undefined {
+  return org?.vat_registered && org.vat_number ? (org.vat_number as string) : undefined;
+}
+
 async function invoiceOrder(order: Order): Promise<void> {
   const fresh = await reloadOrder(order.id);
   if (fresh.invoice_status === "complete") return;
@@ -489,14 +494,16 @@ async function invoiceOrder(order: Order): Promise<void> {
   const course = await courseById(fresh.course_id);
   let to = payer.email;
   let contactName = payer.name;
+  let taxNumber: string | undefined;
   if (fresh.organisation_id) {
     const { data: org } = await admin().from("organisations").select("*").eq("id", fresh.organisation_id).single();
     if (org?.billing_email_ciphertext) {
       to = decryptString(org.billing_email_ciphertext as string);
       contactName = org.name as string;
     }
+    taxNumber = orgVatNumber(org);
   }
-  const contactId = await upsertXeroContact(contactName, to);
+  const contactId = await upsertXeroContact(contactName, to, taxNumber);
   if (fresh.organisation_id) {
     await admin().from("organisations").update({ xero_contact_id: contactId }).eq("id", fresh.organisation_id);
   }
@@ -893,14 +900,16 @@ async function attachCredit(requestId: string, payer: AppUser, enrolment: Enrolm
     const course = await courseById(enrolment.course_id);
     let contactName = payer.name;
     let contactEmail = payer.email;
+    let taxNumber: string | undefined;
     if (order.organisation_id) {
       const { data: org } = await admin().from("organisations").select("*").eq("id", order.organisation_id).single();
       if (org?.billing_email_ciphertext) {
         contactEmail = decryptString(org.billing_email_ciphertext as string);
         contactName = org.name as string;
       }
+      taxNumber = orgVatNumber(org);
     }
-    const contactId = await upsertXeroContact(contactName, contactEmail);
+    const contactId = await upsertXeroContact(contactName, contactEmail, taxNumber);
     const creditId = await createCreditNote({
       contactId,
       invoiceId: order.xero_invoice_id,
@@ -1418,7 +1427,7 @@ export type UserCourse = {
   canExtend: boolean;
 };
 
-async function userCourses(userId: string): Promise<UserCourse[]> {
+export async function userCourses(userId: string): Promise<UserCourse[]> {
   const { data } = await admin().from("enrolments").select("*").eq("user_id", userId).order("access_starts_at", { ascending: false });
   const rows = (data ?? []) as Enrolment[];
   if (rows.length === 0) return [];
@@ -1462,35 +1471,6 @@ export async function adminUserDetail(userId: string) {
       organisationName: orgName ?? "",
     },
     courses,
-  };
-}
-
-/** The signed-in person's own profile, with a section per role they hold. */
-export async function profileOverview(user: AppUser) {
-  const isClient = user.roles.includes("client") && Boolean(user.organisationId);
-  const [courses, organisation] = await Promise.all([
-    user.roles.includes("student") ? userCourses(user.id) : Promise.resolve([] as UserCourse[]),
-    isClient ? organisationProfile(user.organisationId as string) : Promise.resolve(null),
-  ]);
-  return { courses, organisation };
-}
-
-async function organisationProfile(orgId: string) {
-  const [{ data: org }, { data: members }, { data: pools }] = await Promise.all([
-    admin().from("organisations").select("*").eq("id", orgId).maybeSingle(),
-    admin().from("organisation_members").select("user_id").eq("organisation_id", orgId),
-    admin().from("seat_pools").select("seats_purchased, seats_left, hold_until").eq("organisation_id", orgId),
-  ]);
-  if (!org) return null;
-  const admins = await loadUsers((members ?? []).map((row) => row.user_id as string));
-  const now = Date.now();
-  const live = (pools ?? []).filter((pool) => new Date(pool.hold_until as string).getTime() > now);
-  return {
-    name: org.name as string,
-    billingEmail: org.billing_email_ciphertext ? decryptString(org.billing_email_ciphertext as string) : "",
-    admins: admins.map((person) => ({ id: person.id, name: person.name, username: person.username })),
-    seatsPurchased: (pools ?? []).reduce((sum, pool) => sum + (pool.seats_purchased as number), 0),
-    seatsLeft: live.reduce((sum, pool) => sum + (pool.seats_left as number), 0),
   };
 }
 

@@ -74,14 +74,25 @@ async function xeroFetch(path: string, init: RequestInit, auth: Token, idempoten
   });
 }
 
-export async function upsertXeroContact(name: string, email: string): Promise<string> {
+/** Finds the Xero contact by email or creates it. A VAT number, when given, is kept on the contact for invoices. */
+export async function upsertXeroContact(name: string, email: string, taxNumber?: string): Promise<string> {
   const auth = await token();
   const found = await xeroFetch(`/Contacts?where=EmailAddress=="${email}"`, { method: "GET" }, auth);
-  const foundJson = (await found.json()) as { Contacts?: { ContactID: string }[] };
-  if (foundJson.Contacts?.[0]) return foundJson.Contacts[0].ContactID;
+  const foundJson = (await found.json()) as { Contacts?: { ContactID: string; TaxNumber?: string }[] };
+  const existing = foundJson.Contacts?.[0];
+  if (existing) {
+    if (taxNumber && existing.TaxNumber !== taxNumber) {
+      await xeroFetch(
+        "/Contacts",
+        { method: "POST", body: JSON.stringify({ Contacts: [{ ContactID: existing.ContactID, TaxNumber: taxNumber }] }) },
+        auth,
+      );
+    }
+    return existing.ContactID;
+  }
   const created = await xeroFetch(
     "/Contacts",
-    { method: "POST", body: JSON.stringify({ Contacts: [{ Name: name, EmailAddress: email }] }) },
+    { method: "POST", body: JSON.stringify({ Contacts: [{ Name: name, EmailAddress: email, ...(taxNumber ? { TaxNumber: taxNumber } : {}) }] }) },
     auth,
   );
   const json = (await created.json()) as { Contacts?: { ContactID: string }[] };

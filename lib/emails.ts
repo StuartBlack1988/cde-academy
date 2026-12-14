@@ -289,6 +289,33 @@ export function clientAdminAddedEmail(input: { organisation: string; origin?: st
   });
 }
 
+export function emailChangeEmail(input: { name: string; url: string; hours: number; origin?: string }): Email {
+  return layout({
+    subject: "Confirm your new email address",
+    preview: "Open the link to finish changing your email.",
+    heading: "Confirm your new email address",
+    origin: input.origin,
+    blocks: [
+      p(`Hi ${input.name}, you asked to use this address for your CDE Academy account.`),
+      button("Confirm this email address", input.url),
+      note(`The link works for ${input.hours} hours. If you did not ask for this, ignore this email and nothing will change.`),
+    ],
+  });
+}
+
+export function emailChangedEmail(input: { newEmail: string; origin?: string }): Email {
+  return layout({
+    subject: "Your CDE Academy email address was changed",
+    preview: "Your account now uses a different email address.",
+    heading: "Your email address was changed",
+    origin: input.origin,
+    blocks: [
+      p(`Your CDE Academy account now uses ${input.newEmail}. Emails will go there from now on.`),
+      note(`If you did not make this change, contact us straight away at ${CONTACT}.`),
+    ],
+  });
+}
+
 // ---- Payments and refunds ----
 
 const orderTypeLabels: Record<string, string> = {

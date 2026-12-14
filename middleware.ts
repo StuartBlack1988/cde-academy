@@ -14,6 +14,7 @@ const PUBLIC_PREFIXES = [
   "/terms",
   "/disclaimer",
   "/accept",
+  "/confirm-email",
   "/api/auth/login",
   "/api/auth/register",
   "/api/auth/forgot",
@@ -21,6 +22,7 @@ const PUBLIC_PREFIXES = [
   "/api/payfast/itn",
   "/api/cron",
   "/api/accept",
+  "/api/profile/confirm-email",
 ];
 
 function isPublic(pathname: string): boolean {
