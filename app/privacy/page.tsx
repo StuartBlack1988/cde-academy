@@ -2,6 +2,8 @@ import { PublicFooter } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
 import { PageHero } from "@/components/ui";
 
+export const metadata = { title: "Privacy" };
+
 export default function PrivacyPage() {
   return (
     <>

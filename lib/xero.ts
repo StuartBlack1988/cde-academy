@@ -1,6 +1,9 @@
 import { decryptString, encryptString } from "./crypto";
 import { admin } from "./db";
 
+/** An outside service that hasn't answered by then is treated as down, so a hung call can't hold the worker. */
+const OUTBOUND_TIMEOUT_MS = 20_000;
+
 type Connection = {
   refresh_token_ciphertext: string;
   tenant_id: string;
@@ -32,6 +35,7 @@ async function token(): Promise<Token> {
   if (cachedToken && cachedToken.expiresAt > Date.now()) return cachedToken.token;
   const row = await connection();
   const response = await fetch("https://identity.xero.com/connect/token", {
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -81,6 +85,7 @@ export async function xeroStatus(): Promise<{ organisation: string; paysTax: boo
 /** idempotencyKey makes Xero return the first result if the same write is sent again. */
 async function xeroFetch(path: string, init: RequestInit, auth: Token, idempotencyKey?: string): Promise<Response> {
   return fetch(`https://api.xero.com/api.xro/2.0${path}`, {
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     ...init,
     headers: {
       Authorization: `Bearer ${auth.accessToken}`,
@@ -166,6 +171,7 @@ export async function createPaidInvoice(input: {
   }
   let pdfBase64: string | null = null;
   const pdf = await fetch(`https://api.xero.com/api.xro/2.0/Invoices/${invoice.InvoiceID}`, {
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     headers: {
       Authorization: `Bearer ${auth.accessToken}`,
       "Xero-Tenant-Id": auth.tenantId,
@@ -330,6 +336,7 @@ export async function createCreditNote(input: {
 export async function exchangeXeroCode(code: string, redirectUri: string): Promise<void> {
   cachedToken = null;
   const response = await fetch("https://identity.xero.com/connect/token", {
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -343,12 +350,14 @@ export async function exchangeXeroCode(code: string, redirectUri: string): Promi
   const json = (await response.json()) as { access_token?: string; refresh_token?: string };
   if (!json.access_token || !json.refresh_token) throw new Error("Xero authorisation failed");
   const connections = await fetch("https://api.xero.com/connections", {
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     headers: { Authorization: `Bearer ${json.access_token}` },
   });
   const list = (await connections.json()) as { tenantId: string }[];
   const tenantId = list[0]?.tenantId;
   if (!tenantId) throw new Error("No Xero organisation on this connection");
   const org = await fetch("https://api.xero.com/api.xro/2.0/Organisation", {
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     headers: {
       Authorization: `Bearer ${json.access_token}`,
       "Xero-Tenant-Id": tenantId,
@@ -357,6 +366,7 @@ export async function exchangeXeroCode(code: string, redirectUri: string): Promi
   });
   const orgJson = (await org.json()) as { Organisations?: { PaysTax?: boolean }[] };
   const rates = await fetch("https://api.xero.com/api.xro/2.0/TaxRates", {
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     headers: {
       Authorization: `Bearer ${json.access_token}`,
       "Xero-Tenant-Id": tenantId,

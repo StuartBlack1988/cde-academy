@@ -22,7 +22,7 @@ export function LmsBadge({ status }: { status: LmsStatus }) {
 export function ProgressCell({ percent }: { percent: number | null }) {
   if (percent === null) {
     return (
-      <span className="text-ink/60" aria-label="No progress yet">
+      <span className="text-ink/75" aria-label="No progress yet">
         —
       </span>
     );

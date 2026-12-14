@@ -10,6 +10,8 @@
   --color-deep: #16325c;
   --color-mist: #e8f1fa;
   --color-sky: #a9dcf8;
+  /* Form field edges: 3.3:1 on white, the minimum for a control's boundary (WCAG 1.4.11). */
+  --color-field: #7b8ea6;
 }
 
 html {
@@ -43,7 +45,7 @@ html {
 
   input, select, textarea {
     width: 100%;
-    border: 1px solid var(--color-line);
+    border: 1px solid var(--color-field);
     border-radius: 0.5rem;
     padding: 0.65rem 0.75rem;
     background: white;
@@ -105,13 +107,31 @@ html {
     font-size: 1.05rem;
   }
 
+  /* Blue rather than the bright accent, which is under 3:1 against white and the page background. */
   :focus-visible {
-    outline: 3px solid var(--color-bright);
+    outline: 3px solid var(--color-blue);
     outline-offset: 3px;
   }
 
   .on-dark :focus-visible {
     outline-color: white;
+  }
+
+  /* First thing a keyboard user tabs to; hidden until focused. */
+  .skip-link {
+    position: absolute;
+    left: 1rem;
+    top: -10rem;
+    z-index: 50;
+    border-radius: 0.5rem;
+    background: var(--color-navy);
+    color: white;
+    padding: 0.75rem 1rem;
+    font-weight: 650;
+  }
+
+  .skip-link:focus {
+    top: 1rem;
   }
 
   /* Hero backdrop: a deep gradient with soft light and a faint dot grid, all decorative. */

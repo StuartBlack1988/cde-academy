@@ -1,37 +1,43 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { EmailRegisteredError, registerAccount } from "@/lib/accounts";
-import { jsonError, limit } from "@/lib/http";
+import { registerAccount } from "@/lib/accounts";
+import { normaliseEmail } from "@/lib/crypto";
+import { appOrigin, jsonError, limit, limitBy } from "@/lib/http";
 
 const bodySchema = z.object({
   role: z.enum(["client", "student"]),
   name: z.string().min(1),
   email: z.string().email(),
   username: z.string().min(3).max(40),
-  password: z.string().optional(),
   organisationName: z.string().optional(),
   referralSourceId: z.string().uuid().optional(),
   referralDetail: z.string().max(200).optional(),
 });
 
+/**
+ * A new account and an email that already has one take a different amount of work. Every
+ * successful reply waits until at least this long after the request arrived (plus a little
+ * jitter), so the time taken doesn't reveal which emails are registered.
+ */
+const MIN_REPLY_MS = 2500;
+
 export async function POST(request: Request) {
-  const blocked = limit(request, "register", 8);
+  const started = Date.now();
+  const blocked = await limit(request, "register", 8);
   if (blocked) return blocked;
   try {
     const body = bodySchema.parse(await request.json());
     if (body.role === "client" && !body.organisationName?.trim()) {
       throw new Error("Enter the organisation name.");
     }
-    const origin = new URL(request.url).origin;
-    const result = await registerAccount({ ...body, origin });
+    // Every attempt emails the address, so cap them per address as well as per IP.
+    const perEmail = await limitBy(`register-email:${normaliseEmail(body.email)}`, 3, 60 * 60 * 1000);
+    if (perEmail) return perEmail;
+    const result = await registerAccount({ ...body, origin: appOrigin(request) });
+    const wait = started + MIN_REPLY_MS + Math.random() * 400 - Date.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
     return NextResponse.json(result);
   } catch (error) {
-    if (error instanceof EmailRegisteredError) {
-      return NextResponse.json(
-        { error: error.message, code: "email_registered", hasRole: error.hasRole },
-        { status: 409 },
-      );
-    }
     return jsonError(error);
   }
 }

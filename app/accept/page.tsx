@@ -3,6 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
+import { readJson } from "@/lib/read-json";
 
 function AcceptForm() {
   const params = useSearchParams();
@@ -26,7 +27,7 @@ function AcceptForm() {
               password: form.get("password") || undefined,
             }),
           });
-          const json = (await response.json()) as { error?: string };
+          const json = (await readJson(response)) as { error?: string };
           if (!response.ok) {
             setError(json.error ?? "Could not accept the seat");
             return;
@@ -45,8 +46,8 @@ function AcceptForm() {
           <label htmlFor="password">Password</label>
           <input id="password" name="password" type="password" minLength={8} />
         </div>
-        {error ? <p className="field-error">{error}</p> : null}
-        {!token ? <p className="field-error">This invite link is missing its token.</p> : null}
+        {error ? <p className="field-error" role="alert">{error}</p> : null}
+        {!token ? <p className="field-error" role="alert">This invite link is missing its token.</p> : null}
         <button type="submit">Accept seat</button>
       </form>
     </main>

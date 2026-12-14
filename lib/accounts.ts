@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { admin } from "./db";
+import { internal } from "./errors";
 import {
   decryptString,
   emailHash,
@@ -7,7 +8,7 @@ import {
   normaliseEmail,
   randomPassword,
 } from "./crypto";
-import { passwordSetEmail, roleAddedEmail, rolesAddedEmail, setPasswordEmail, type SetPasswordReason } from "./emails";
+import { alreadyRegisteredEmail, passwordSetEmail, rolesAddedEmail, setPasswordEmail, type SetPasswordReason } from "./emails";
 import { sendMail } from "./mailer";
 import { cleanPermissions, ORG_PERMISSIONS, orgPermissionInfo, type OrgPermission } from "./org-permissions";
 
@@ -62,17 +63,14 @@ export async function loadUsers(ids: string[]): Promise<AppUser[]> {
     admin().from("organisation_members").select("user_id, organisation_id, permissions").in("user_id", unique),
   ]);
   const byId = new Map(((profiles ?? []) as ProfileRow[]).map((row) => [row.id, row]));
+  const rolesOf = new Map<string, { role: unknown }[]>();
+  for (const row of roles ?? []) rolesOf.set(row.user_id as string, [...(rolesOf.get(row.user_id as string) ?? []), row]);
+  const memberOf = new Map((members ?? []).map((row) => [row.user_id as string, row as MemberRow]));
   const users: AppUser[] = [];
   for (const id of unique) {
     const profile = byId.get(id);
     if (!profile) continue;
-    users.push(
-      toAppUser(
-        profile,
-        (roles ?? []).filter((row) => row.user_id === id),
-        ((members ?? []).find((row) => row.user_id === id) as MemberRow | undefined) ?? null,
-      ),
-    );
+    users.push(toAppUser(profile, rolesOf.get(id) ?? [], memberOf.get(id) ?? null));
   }
   return users;
 }
@@ -119,28 +117,19 @@ export async function findByEmail(email: string): Promise<AppUser | null> {
   return data ? hydrate(data as ProfileRow) : null;
 }
 
-async function passwordMatches(email: string, password: string): Promise<boolean> {
-  const anon = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL as string,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY as string,
-    { auth: { persistSession: false, autoRefreshToken: false } },
-  );
-  const { error } = await anon.auth.signInWithPassword({ email, password });
-  return !error;
-}
+/** What the register page shows, whether or not the email already had an account. */
+export const REGISTERED_MESSAGE = "Check your email for a link to create your password and verify your email address.";
 
-export class EmailRegisteredError extends Error {
-  constructor(public readonly hasRole: boolean) {
-    super("An account already uses this email. Log in to continue.");
-  }
-}
-
+/**
+ * Registers a new account and emails a link to set its password. An email that already has an
+ * account gets the same answer, so the page never reveals which emails are registered; the
+ * owner is emailed what to do instead (log in, or set the password they never set).
+ */
 export async function registerAccount(input: {
   role: "client" | "student";
   name: string;
   email: string;
   username: string;
-  password?: string;
   organisationName?: string;
   referralSourceId?: string;
   referralDetail?: string;
@@ -148,34 +137,28 @@ export async function registerAccount(input: {
 }): Promise<{ message: string; devLink?: string }> {
   const email = normaliseEmail(input.email);
   const username = input.username.trim().toLowerCase();
-  const existingName = await findByUsername(username);
-  const existingEmail = await findByEmail(email);
-  // Without a password the person hasn't proven they own the account yet: the page asks them to log in.
-  if (existingEmail && !input.password) {
-    throw new EmailRegisteredError(existingEmail.roles.includes(input.role));
+  // Checked before the email, and for every email alike, so a taken username can't be used to
+  // test whether an email is registered.
+  if (await findByUsername(username)) {
+    throw new Error("That username is already taken. If it's yours, log in instead.");
   }
-  if (existingName && existingName.id !== existingEmail?.id) {
-    throw new Error("That username is already taken.");
-  }
-  if (existingEmail) {
-    if (existingEmail.roles.includes(input.role)) {
-      throw new Error("You already have this registration. Log in.");
-    }
-    if (!(await passwordMatches(existingEmail.email, input.password!))) {
-      throw new Error("That password is wrong for this email.");
-    }
-    if (existingName && existingName.id !== existingEmail.id) {
-      throw new Error("That username is already taken.");
-    }
-    await admin().from("user_roles").insert({ user_id: existingEmail.id, role: input.role });
-    if (input.role === "client") {
-      await attachOrganisation(existingEmail.id, input.organisationName?.trim() || `${input.name}'s organisation`);
+  const existing = await findByEmail(email);
+  if (existing) {
+    if (!existing.emailConfirmed) {
+      // Registered before but never set a password: send that link again.
+      const devLink = await sendSetPassword(existing.email, existing.name, input.origin, "register", { username: existing.username });
+      return { message: REGISTERED_MESSAGE, devLink };
     }
     await sendMail({
-      to: existingEmail.email,
-      ...roleAddedEmail({ role: input.role, username: existingEmail.username, origin: input.origin }),
+      to: existing.email,
+      ...alreadyRegisteredEmail({
+        role: input.role,
+        username: existing.username,
+        hasRole: existing.roles.includes(input.role),
+        origin: input.origin,
+      }),
     });
-    return { message: "That role has been added. Log in with your existing username." };
+    return { message: REGISTERED_MESSAGE, devLink: devOnlyLink(`${input.origin}/login`) };
   }
 
   const created = await admin().auth.admin.createUser({
@@ -205,10 +188,7 @@ export async function registerAccount(input: {
     await recordReferral(userId, { sourceId: input.referralSourceId, detail: input.referralDetail }).catch(() => undefined);
   }
   const devLink = await sendSetPassword(email, input.name.trim(), input.origin, "register", { username });
-  return {
-    message: "Check your email for a link to create your password and verify your email address.",
-    devLink,
-  };
+  return { message: REGISTERED_MESSAGE, devLink };
 }
 
 export async function sendSetPassword(
@@ -224,12 +204,16 @@ export async function sendSetPassword(
     options: { redirectTo: `${origin}/set-password` },
   });
   if (link.error || !link.data.properties?.hashed_token) {
-    throw new Error(link.error?.message ?? "Could not create a password link");
+    throw internal(link.error, "Could not create a password link");
   }
   const url = `${origin}/set-password?token_hash=${link.data.properties.hashed_token}&type=recovery`;
   await sendMail({ to: email, ...setPasswordEmail({ name, url, reason, origin, ...extras }) });
-  if (!process.env.RESEND_API_KEY && process.env.NODE_ENV !== "production") return url;
-  return undefined;
+  return devOnlyLink(url);
+}
+
+/** In development with no email service, the register page shows the link the email would carry. */
+function devOnlyLink(url: string): string | undefined {
+  return !process.env.RESEND_API_KEY && process.env.NODE_ENV !== "production" ? url : undefined;
 }
 
 export async function requestPasswordEmail(identifier: string, origin: string): Promise<void> {
@@ -280,7 +264,7 @@ async function attachOrganisation(userId: string, name: string): Promise<void> {
     .maybeSingle();
   if (existing) throw new Error("This account already administers an organisation.");
   const { data: org, error } = await admin().from("organisations").insert({ name }).select("id").single();
-  if (error || !org) throw new Error(error?.message ?? "Could not create the organisation");
+  if (error || !org) throw internal(error, "Could not create the organisation");
   // Whoever sets the organisation up can do everything, including managing other admins.
   await admin().from("organisation_members").insert({
     user_id: userId,
@@ -311,7 +295,7 @@ export async function inviteUser(
     if (added.length === 0) throw new Error(`${existing.name} already has ${roles.length > 1 ? "these roles" : "this role"}.`);
     if (added.includes("client") && !existing.organisationId) await attachOrganisation(existing.id, organisation);
     const { error } = await admin().from("user_roles").insert(added.map((role) => ({ user_id: existing.id, role })));
-    if (error) throw new Error(error.message);
+    if (error) throw internal(error);
     await sendMail({
       to: existing.email,
       ...rolesAddedEmail({ roles: added, username: existing.username, organisation: added.includes("client") && !existing.organisationId ? organisation : undefined, origin }),
@@ -335,7 +319,7 @@ export async function inviteUser(
     email_hash: emailHash(email),
     email_confirmed: false,
   });
-  if (profileError) throw new Error(profileError.message);
+  if (profileError) throw internal(profileError);
   await admin().from("user_roles").insert(roles.map((role) => ({ user_id: userId, role })));
   if (roles.includes("client")) await attachOrganisation(userId, organisation);
   await sendSetPassword(email, name, origin, "invite", { username, roles, organisation: roles.includes("client") ? organisation : undefined });

@@ -3,6 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
+import { readJson } from "@/lib/read-json";
 
 function SetPasswordForm() {
   const params = useSearchParams();
@@ -23,7 +24,7 @@ function SetPasswordForm() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ tokenHash, password }),
           });
-          const json = (await response.json()) as { error?: string; roles?: string[] };
+          const json = (await readJson(response)) as { error?: string; roles?: string[] };
           if (!response.ok) {
             setError(json.error ?? "Could not set the password");
             return;
@@ -39,8 +40,8 @@ function SetPasswordForm() {
           <label htmlFor="password">New password</label>
           <input id="password" name="password" type="password" minLength={8} required />
         </div>
-        {error ? <p className="field-error">{error}</p> : null}
-        {!tokenHash ? <p className="field-error">Open the link from your email to set a password.</p> : null}
+        {error ? <p className="field-error" role="alert">{error}</p> : null}
+        {!tokenHash ? <p className="field-error" role="alert">Open the link from your email to set a password.</p> : null}
         <button type="submit" disabled={!tokenHash}>
           Save password
         </button>

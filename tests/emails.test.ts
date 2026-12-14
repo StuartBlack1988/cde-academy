@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { crudFailureEmail, crudRecoveredEmail, formatRands, seatExtensionRequestEmail, seatInviteEmail, setPasswordEmail } from "../lib/emails.ts";
+import { alreadyRegisteredEmail, crudFailureEmail, crudRecoveredEmail, formatRands, seatExtensionRequestEmail, seatInviteEmail, setPasswordEmail } from "../lib/emails.ts";
 
 describe("emails", () => {
   it("escapes names so they cannot add HTML or links", () => {
@@ -92,5 +92,15 @@ describe("CRUD emails", () => {
   it("says when a job did not run, and when it recovered", () => {
     assert.match(crudFailureEmail({ jobLabel: "TalentLMS Sync", runDate: "2026-12-14", status: "missed", reason: "No run was recorded.", url: null }).subject, /did not run/);
     assert.match(crudRecoveredEmail({ jobLabel: "TalentLMS Sync", runDate: "2026-12-14", url: null }).subject, /^TalentLMS Sync recovered/);
+  });
+
+  it("tells an existing account's owner how to add a portal, without changing anything", () => {
+    const adding = alreadyRegisteredEmail({ role: "client", username: "ann", hasRole: false, origin: "https://site.example" });
+    assert.ok(adding.text.includes("https://site.example/login?next=%2Fprofile%3Fsection%3Dportals"));
+    assert.match(adding.text, /Organisation portal/);
+    const already = alreadyRegisteredEmail({ role: "student", username: "ann", hasRole: true, origin: "https://site.example" });
+    assert.ok(already.text.includes("https://site.example/login"));
+    assert.ok(!already.text.includes("next="));
+    assert.match(already.text, /nothing to register/);
   });
 });

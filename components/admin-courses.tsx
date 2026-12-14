@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { Badge, TableWrap } from "./ui";
+import { readJson } from "@/lib/read-json";
 
 export type AdminCourse = {
   id: string;
@@ -151,7 +152,7 @@ export function CoursesPanel({ courses }: { courses: AdminCourse[] }) {
         </button>
       </div>
       <div aria-live="polite" className="empty:hidden">
-        {status ? <p className="font-medium text-emerald-800">{status}</p> : null}
+        {status ? <p className="font-medium text-emerald-800" role="status">{status}</p> : null}
       </div>
       {courses.length === 0 ? (
         <p>No courses yet. Add your first one.</p>
@@ -266,7 +267,7 @@ function CourseDialog({ course, onClose }: { course: AdminCourse | null; onClose
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(isNew ? { action: "course-create", course: result.course } : { action: "course", id: course.id, course: result.course }),
       });
-      const json = (await response.json().catch(() => ({}))) as { error?: string };
+      const json = (await readJson(response).catch(() => ({}))) as { error?: string };
       if (!response.ok) {
         setError(json.error ?? "That did not work. Please try again.");
         return;
@@ -434,7 +435,7 @@ function CourseDialog({ course, onClose }: { course: AdminCourse | null; onClose
 
         <footer className="grid gap-2 border-t border-line px-6 py-4">
           <div aria-live="assertive" className="empty:hidden">
-            {error ? <p className="field-error">{error}</p> : null}
+            {error ? <p className="field-error" role="alert">{error}</p> : null}
           </div>
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" className="secondary" onClick={requestClose} disabled={busy}>

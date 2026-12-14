@@ -1,10 +1,12 @@
 import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd, nextHoldUntil, type AccessSnapshot } from "./access";
 import { after } from "next/server";
+import { cache } from "react";
 import { assertOrgPermission, loadUser, loadUsers, type AppUser, type Role } from "./accounts";
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, cleanPermissions, permissionsOnlyHeldBy, coverageProblem, type OrgPermission } from "./org-permissions";
 export { permissionsOnlyHeldBy };
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomPassword, randomToken } from "./crypto";
 import { admin } from "./db";
+import { internal } from "./errors";
 import {
   clientAdminAddedEmail,
   noticeEmail,
@@ -129,14 +131,15 @@ function publicCourse(course: Course) {
 
 export async function listPublishedCourses() {
   const { data, error } = await admin().from("courses").select("*").eq("published", true).order("title");
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   return (data as Course[]).map(publicCourse);
 }
 
-export async function getPublishedCourse(slug: string) {
+// Cached per request: the course page and its metadata both ask.
+export const getPublishedCourse = cache(async (slug: string) => {
   const { data } = await admin().from("courses").select("*").eq("slug", slug).eq("published", true).maybeSingle();
   return data ? publicCourse(data as Course) : null;
-}
+});
 
 async function settings() {
   const { data, error } = await admin().from("platform_settings").select("*").eq("id", 1).single();
@@ -160,7 +163,7 @@ export async function saveRefundAdminFee(user: AppUser, cents: number): Promise<
   assertRole(user, "admin");
   if (!Number.isInteger(cents) || cents < 0 || cents > 10_000_000) throw new Error("Enter a fee from R0 to R100 000.");
   const { error } = await admin().from("platform_settings").update({ refund_admin_fee_cents: cents }).eq("id", 1);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   await admin().from("audit_log").insert({ actor_id: user.id, action: "refund_admin_fee", detail: { cents } });
 }
 
@@ -176,12 +179,15 @@ async function coursesById(ids: string[], known: Course[] = []): Promise<Map<str
   const missing = [...new Set(ids)].filter((id) => !map.has(id));
   if (missing.length) {
     const { data, error } = await admin().from("courses").select("*").in("id", missing);
-    if (error) throw new Error(error.message);
+    if (error) throw internal(error);
     for (const course of (data ?? []) as Course[]) map.set(course.id, course);
   }
   for (const id of ids) if (!map.has(id)) throw new Error("Course not found");
   return map;
 }
+
+/** Keeps one checkout to a size a person would really buy; larger orders are arranged by EFT. */
+export const MAX_SEATS_PER_ORDER = 1000;
 
 export async function createCheckout(
   user: AppUser,
@@ -214,6 +220,7 @@ export async function createCheckout(
     if (!user.organisationId) throw new Error("Only an organisation admin can buy seats");
     quantity = input.quantity;
     if (quantity < 1) throw new Error("Choose at least one seat");
+    if (quantity > MAX_SEATS_PER_ORDER) throw new Error(`Buy at most ${MAX_SEATS_PER_ORDER} seats at a time, or contact us for more.`);
     unit = course.seat_price_cents;
     type = "seat_purchase";
     organisationId = user.organisationId;
@@ -262,7 +269,7 @@ export async function createCheckout(
     })
     .select("*")
     .single();
-  if (error || !order) throw new Error(error?.message ?? "Could not start checkout");
+  if (error || !order) throw internal(error, "Could not start checkout");
   const fields = checkoutFields(order as Order, course, user, origin);
   return { url: payfastProcessUrl(), fields, orderId: order.id, holdMonths: hold.seat_hold_months };
 }
@@ -292,6 +299,9 @@ export async function handleItn(rawBody: string): Promise<void> {
   for (const [key, value] of new URLSearchParams(rawBody).entries()) fields[key] = value;
   const expected = payfastSignature(fields, process.env.PAYFAST_PASSPHRASE ?? "");
   if (!fields.signature || fields.signature !== expected) throw new Error("Invalid Payfast signature");
+  // Defence in depth: the notification must be for this merchant account.
+  const merchantId = process.env.PAYFAST_MERCHANT_ID;
+  if (!merchantId || fields.merchant_id !== merchantId) throw new Error("Payfast merchant ID does not match");
   const valid = await validateItnWithPayfast(rawBody);
   if (!valid) throw new Error("Payfast did not validate the notification");
   if (fields.payment_status !== "COMPLETE") return;
@@ -309,7 +319,7 @@ export async function handleItn(rawBody: string): Promise<void> {
     .eq("status", "pending");
   if (error) {
     if (error.code === "23505") return;
-    throw new Error(error.message);
+    throw internal(error);
   }
 }
 
@@ -318,7 +328,7 @@ const QUEUE_MAX_PASSES = 5;
 
 async function queueRpc<T>(name: string, params: Record<string, unknown>): Promise<T> {
   const { data, error } = await admin().rpc(name, params);
-  if (error) throw new Error(`${name} failed: ${error.message}`);
+  if (error) throw internal({ message: `${name} failed: ${error.message}` });
   return data as T;
 }
 
@@ -469,7 +479,7 @@ async function provisionOrder(order: Order): Promise<void> {
         })
         .select("*")
         .single();
-      if (error || !data) throw new Error(error?.message ?? "Could not enrol");
+      if (error || !data) throw internal(error, "Could not enrol");
       enrolment = data as Enrolment;
     }
     await ensureLms(enrolment, payer.email, payer.name);
@@ -519,7 +529,7 @@ async function applyExtension(
     p_expected_end: enrolment.access_ends_at,
     p_new_end: end.toISOString(),
   });
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   if (applied && source === "admin") {
     await admin().from("audit_log").insert({
       actor_id: actorId,
@@ -954,7 +964,7 @@ export async function decideRefund(adminUser: AppUser, requestId: string, action
       `status.eq.requested,and(status.eq.processing,or(processing_started_at.is.null,processing_started_at.lt."${staleBefore}"))`,
     )
     .select("*");
-  if (claimed.error) throw new Error(claimed.error.message);
+  if (claimed.error) throw internal(claimed.error);
   const row = claimed.data?.[0];
   if (!row) throw new Error("This refund is already being processed. Refresh in a few minutes.");
 
@@ -1307,7 +1317,7 @@ export async function inviteLearner(user: AppUser, input: { poolId: string; name
   if (error) {
     await releaseSeats(pool.id as string, 1);
     if (error.code === "23505") throw new Error("This person already has an invite for the course.");
-    throw new Error(error.message);
+    throw internal(error);
   }
   await sendSeatInvite({
     email,
@@ -1348,14 +1358,14 @@ async function sendSeatInvite(input: {
 
 async function reserveSeat(poolId: string): Promise<boolean> {
   const { data, error } = await admin().rpc("reserve_seat", { p_pool: poolId });
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   return data === true;
 }
 
 async function releaseSeats(poolId: string, count: number): Promise<void> {
   if (count < 1) return;
   const { error } = await admin().rpc("release_seats", { p_pool: poolId, p_count: count });
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
 }
 
 async function loadByEmail(email: string): Promise<AppUser | null> {
@@ -1446,7 +1456,7 @@ export async function acceptSeat(input: {
     })
     .select("*")
     .single();
-  if (error || !enrolment) throw new Error(error?.message ?? "Could not accept the seat");
+  if (error || !enrolment) throw internal(error, "Could not accept the seat");
   await admin()
     .from("seat_assignments")
     .update({ status: "accepted", user_id: person.id, accepted_at: now.toISOString(), token_hash: null })
@@ -1544,7 +1554,7 @@ export async function setOrgAdminPermissions(actor: AppUser, userId: string, per
   const problem = coverageProblem(members, { userId, permissions: next });
   if (problem) throw new Error(problem);
   const { error } = await admin().from("organisation_members").update({ permissions: next }).eq("user_id", userId).eq("organisation_id", orgId);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   await admin().from("audit_log").insert({ actor_id: actor.id, action: "org_permissions", detail: { userId, permissions: next } });
 }
 
@@ -1559,7 +1569,7 @@ export async function handOverPermissions(actor: AppUser, userId: string): Promi
   const given = permissionsOnlyHeldBy(members, actor.id);
   const next = cleanPermissions([...target.permissions, ...given]);
   const { error } = await admin().from("organisation_members").update({ permissions: next }).eq("user_id", userId).eq("organisation_id", orgId);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   await admin().from("audit_log").insert({ actor_id: actor.id, action: "org_permissions_handover", detail: { userId, given } });
   return given;
 }
@@ -1574,42 +1584,28 @@ export async function saveBillingEmail(user: AppUser, email: string): Promise<vo
     .eq("id", user.organisationId);
 }
 
-export async function adminHome() {
-  const [
-    { data: courses },
-    { data: orders },
-    { data: refunds },
-    { data: users },
-    config,
-    { data: xero },
-    { data: pools },
-  ] = await Promise.all([
+/** The admin portal's courses, plus the latest orders and people when the open tab shows them. */
+export async function adminHome(parts: { orders?: boolean; people?: boolean } = {}) {
+  const none = Promise.resolve({ data: [] as Record<string, unknown>[] });
+  const [{ data: courses }, { data: orders }, { data: users }] = await Promise.all([
     admin().from("courses").select("*").order("title"),
-    admin().from("orders").select("*").order("created_at", { ascending: false }).limit(100),
-    admin().from("refund_requests").select("*").order("created_at", { ascending: false }).limit(100),
-    admin().from("profiles").select("id").limit(100),
-    settings(),
-    admin().from("xero_connections").select("pays_tax, sales_tax_type, tax_rates").eq("id", 1).maybeSingle(),
-    admin().from("seat_pools").select("id, hold_until, seats_left, course_id").order("hold_until").limit(50),
+    parts.orders ? admin().from("orders").select("*").order("created_at", { ascending: false }).limit(100) : none,
+    parts.people ? admin().from("profiles").select("id").order("created_at", { ascending: false }).limit(100) : none,
   ]);
   // Seat hold extensions are listed on the Seats tab instead.
-  const orderViews = await describeOrders(((orders ?? []) as Order[]).filter((order) => order.type !== "hold_extension"), (courses ?? []) as Course[]);
-  const people = (await loadUsers((users ?? []).map((row) => row.id as string))).map((person) => ({
-    id: person.id,
-    username: person.username,
-    name: person.name,
-    email: person.email,
-    roles: person.roles,
-  }));
-  return {
-    courses: courses ?? [],
-    orders: orderViews,
-    refunds: refunds ?? [],
-    people,
-    settings: config,
-    xero: xero ?? null,
-    pools: pools ?? [],
-  };
+  const orderViews = parts.orders
+    ? await describeOrders(((orders ?? []) as Order[]).filter((order) => order.type !== "hold_extension"), (courses ?? []) as Course[])
+    : [];
+  const people = parts.people
+    ? (await loadUsers((users ?? []).map((row) => row.id as string))).map((person) => ({
+        id: person.id,
+        username: person.username,
+        name: person.name,
+        email: person.email,
+        roles: person.roles,
+      }))
+    : [];
+  return { courses: courses ?? [], orders: orderViews, people };
 }
 
 export type AdminOrderView = {
@@ -1676,8 +1672,9 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
   const orgNames = new Map((orgs ?? []).map((org) => [org.id as string, org.name as string]));
   const learnerOf = new Map((enrolments ?? []).map((row) => [row.id as string, row.user_id as string]));
   const users = await loadUsers([...new Set([...orders.map((order) => order.payer_user_id), ...learnerOf.values()])]);
+  const usersById = new Map(users.map((user) => [user.id, user]));
   const person = (id: string | undefined) => {
-    const found = users.find((user) => user.id === id);
+    const found = id ? usersById.get(id) : undefined;
     return found ? { name: found.name, email: found.email } : { name: "Unknown person", email: "" };
   };
   return orders.map((order) => {
@@ -2007,7 +2004,7 @@ function courseColumns(input: CourseInput, landing: Landing) {
 
 function courseWriteError(error: { code?: string; message: string }): Error {
   if (error.code === "23505") return new Error("Another course already uses that web address (slug). Choose a different one.");
-  return new Error(error.message);
+  return internal(error, "Could not save the course.");
 }
 
 /** Creates a course and returns its id. Modules and testimonials start empty. */
@@ -2076,13 +2073,13 @@ async function extendPools(poolIds: string[], months: number, actorId: string, o
     const now = new Date();
     holds = Object.fromEntries((pools ?? []).map((pool) => [pool.id as string, nextHoldUntil(new Date(pool.hold_until as string), months, now).toISOString()]));
     const { error } = await admin().from("audit_log").insert({ actor_id: actorId, action: "seat_hold_extended", detail: { orderId, months, holds } });
-    if (error) throw new Error(error.message);
+    if (error) throw internal(error);
   }
   for (const pool of pools ?? []) {
     const target = holds[pool.id as string];
     if (target && new Date(pool.hold_until as string).getTime() < new Date(target).getTime()) {
       const { error } = await admin().from("seat_pools").update({ hold_until: target }).eq("id", pool.id);
-      if (error) throw new Error(error.message);
+      if (error) throw internal(error);
     }
   }
   return holds;
@@ -2131,7 +2128,7 @@ export async function holdExtensionCheckout(
     })
     .select("*")
     .single();
-  if (error || !order) throw new Error(error?.message ?? "Could not start the extension");
+  if (error || !order) throw internal(error, "Could not start the extension");
   if (free) {
     await applyHoldExtension(order as Order);
     await admin().from("orders").update({ provision_status: "complete" }).eq("id", order.id);
@@ -2586,7 +2583,7 @@ export async function recordManualPayment(actor: AppUser, input: ManualPaymentIn
     })
     .select("id")
     .single();
-  if (error || !order) throw new Error(error?.message ?? "Could not record the payment");
+  if (error || !order) throw internal(error, "Could not record the payment");
   await admin().from("audit_log").insert({ actor_id: actor.id, action: "manual_payment_recorded", detail: { orderId: order.id, kind: input.kind, amountCents: input.amountCents, method: input.method } });
   return order.id as string;
 }
@@ -2648,7 +2645,7 @@ export async function recordManualRefund(actor: AppUser, input: ManualRefundInpu
     })
     .select("id")
     .single();
-  if (error || !row) throw new Error(error?.message ?? "Could not record the refund");
+  if (error || !row) throw internal(error, "Could not record the refund");
   if (input.endAccess) {
     const enrolmentId = order.metadata.enrolmentIds?.[0];
     const { data: enrolment } = enrolmentId

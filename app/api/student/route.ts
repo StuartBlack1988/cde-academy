@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { assertRole, createCheckout, refundQuoteFor, requestRefund, requestSeatExtension } from "@/lib/commerce";
-import { jsonError, limit, viewer } from "@/lib/http";
+import { appOrigin, jsonError, limit, viewer } from "@/lib/http";
 
 const bodySchema = z.object({
   action: z.enum(["extend", "refund", "refund-quote", "request-extension"]),
@@ -21,16 +21,16 @@ export async function POST(request: Request) {
     }
     if (body.action === "refund") {
       // Each request emails the admins, so keep it from becoming a spam button.
-      const blocked = limit(request, `refund-request:${user.id}`, 5);
+      const blocked = await limit(request, `refund-request:${user.id}`, 5);
       if (blocked) return blocked;
-      const quote = await requestRefund(user, body.enrolmentId, new URL(request.url).origin);
+      const quote = await requestRefund(user, body.enrolmentId, appOrigin(request));
       return NextResponse.json({ ok: true, quote });
     }
     if (body.action === "request-extension") {
       // Each request emails the organisation's admins, so keep it from becoming a spam button.
-      const blocked = limit(request, `extension-request:${user.id}`, 3);
+      const blocked = await limit(request, `extension-request:${user.id}`, 3);
       if (blocked) return blocked;
-      await requestSeatExtension(user, body.enrolmentId, new URL(request.url).origin);
+      await requestSeatExtension(user, body.enrolmentId, appOrigin(request));
       return NextResponse.json({ ok: true, message: "Request sent to your organisation" });
     }
     if (!body.courseSlug) throw new Error("Course is missing");
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
         months: body.months ?? 1,
         enrolmentIds: [body.enrolmentId],
       },
-      new URL(request.url).origin,
+      appOrigin(request),
     );
     return NextResponse.json(checkout);
   } catch (error) {

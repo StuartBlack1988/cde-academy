@@ -4,6 +4,7 @@ import { orgMembers, permissionsOnlyHeldBy, revokeEnrolment, userCourses, type E
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, coverageProblem, orgPermissionInfo, type OrgPermission } from "./org-permissions";
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomToken } from "./crypto";
 import { admin } from "./db";
+import { internal } from "./errors";
 import { accountDeletedEmail, emailChangedEmail, emailChangeEmail, rolesAddedEmail } from "./emails";
 import { sendMail } from "./mailer";
 
@@ -75,7 +76,7 @@ export async function saveName(user: AppUser, name: string): Promise<void> {
   if (clean.length < 2) throw new Error("Enter your full name.");
   if (clean.length > 120) throw new Error("That name is too long.");
   const { error } = await admin().from("profiles").update({ name_ciphertext: encryptString(clean) }).eq("id", user.id);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
 }
 
 /** Emails a confirmation link to the new address. The email only changes once that link is used. */
@@ -94,7 +95,7 @@ export async function requestEmailChange(user: AppUser, email: string, origin: s
       pending_email_expires_at: expires.toISOString(),
     })
     .eq("id", user.id);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   const url = `${(process.env.APP_URL || origin).replace(/\/$/, "")}/confirm-email?token=${token}`;
   await sendMail({ to: next, ...emailChangeEmail({ name: user.name, url, hours: EMAIL_CHANGE_HOURS, origin }) });
   return `We sent a link to ${next}. Your email changes once you open it (within ${EMAIL_CHANGE_HOURS} hours).`;
@@ -122,7 +123,7 @@ export async function confirmEmailChange(token: string, origin: string): Promise
   const next = decryptString(profile.pending_email_ciphertext as string);
   await assertEmailFree(next, userId);
   const updated = await admin().auth.admin.updateUserById(userId, { email: next, email_confirm: true });
-  if (updated.error) throw new Error(updated.error.message);
+  if (updated.error) throw internal(updated.error);
   const { error } = await admin()
     .from("profiles")
     .update({
@@ -135,7 +136,7 @@ export async function confirmEmailChange(token: string, origin: string): Promise
       pending_email_expires_at: null,
     })
     .eq("id", userId);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   await admin().from("audit_log").insert({ actor_id: userId, action: "email_changed", detail: {} });
   // Tell the old address, so a change the person did not make does not go unnoticed.
   await sendMail({ to: previous, ...emailChangedEmail({ newEmail: next, origin }) }).catch((mailError) =>
@@ -165,7 +166,7 @@ export async function addRole(
     if (!user.organisationId) await attachOrganisation(user.id, name);
   }
   const { error } = await admin().from("user_roles").insert({ user_id: user.id, role });
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   if (role === "client" && input.billingEmail?.trim()) {
     const fresh = await loadUser(user.id);
     if (fresh?.organisationId) await updateOrganisation(fresh.organisationId, { billingEmail: input.billingEmail });
@@ -191,7 +192,7 @@ export async function removeRole(user: AppUser, role: Role): Promise<string> {
     await admin().from("organisation_members").delete().eq("user_id", user.id);
   }
   const { error } = await admin().from("user_roles").delete().eq("user_id", user.id).eq("role", role);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   await admin().from("audit_log").insert({ actor_id: user.id, action: "role_removed", detail: { role } });
   return role === "client" ? "You left the organisation." : "Student portal removed. Your course records are kept.";
 }
@@ -214,7 +215,7 @@ export async function saveRegistration(user: AppUser, input: { hpcsaNumber: stri
       nursing_number_ciphertext: nursing ? encryptString(nursing) : null,
     })
     .eq("id", user.id);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
 }
 
 // ---- Organisation ----
@@ -252,7 +253,7 @@ async function updateOrganisation(
     changes.vat_number = vat || null;
   }
   const { error } = await admin().from("organisations").update(changes).eq("id", orgId);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
 }
 
 // ---- Admin ----
@@ -322,7 +323,7 @@ export async function savePlatformSettings(
       xero_clearing_account_code: code,
       ...(input.bankCode !== undefined ? { xero_bank_account_code: bank } : {}),
     }).eq("id", 1);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   if (input.salesTaxType) await admin().from("xero_connections").update({ sales_tax_type: input.salesTaxType }).eq("id", 1);
   await admin().from("audit_log").insert({ actor_id: user.id, action: "platform_settings", detail: { seatHoldMonths: input.seatHoldMonths, holdExtensionFeeCents: input.holdExtensionFeeCents, holdExtensionMonths: input.holdExtensionMonths, clearingCode: code, bankCode: bank, salesTaxType: input.salesTaxType ?? null } });
 }
@@ -348,7 +349,7 @@ export async function grantAdmin(actor: AppUser, userId: string, origin: string)
   if (!person || person.deleted) throw new Error("That user was not found.");
   if (person.roles.includes("admin")) throw new Error(`${person.name} is already an admin.`);
   const { error } = await admin().from("user_roles").insert({ user_id: person.id, role: "admin" });
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   await admin().from("audit_log").insert({ actor_id: actor.id, action: "admin_granted", detail: { userId: person.id } });
   await sendMail({ to: person.email, ...rolesAddedEmail({ roles: ["admin"], username: person.username, origin }) });
   return `${person.name} is now an admin and has been emailed.`;
@@ -367,7 +368,7 @@ export async function saveNotificationEmail(user: AppUser, email: string): Promi
     .from("platform_settings")
     .update({ notification_email_ciphertext: clean ? encryptString(normaliseEmail(clean)) : null })
     .eq("id", 1);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
 }
 
 /** Where system notifications go: the notification email when one is set, otherwise every admin. */
@@ -497,10 +498,10 @@ export async function deleteAccount(user: AppUser, confirmation: string, origin:
       deleted_at: new Date().toISOString(),
     })
     .eq("id", user.id);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   // Close the login: a new email nobody owns, and a ban so existing sessions can't refresh.
   const auth = await admin().auth.admin.updateUserById(user.id, { email: placeholder, ban_duration: "876000h" });
-  if (auth.error) throw new Error(auth.error.message);
+  if (auth.error) throw internal(auth.error);
   await admin().from("audit_log").insert({ actor_id: user.id, action: "account_deleted", detail: { roles: user.roles } });
   await sendMail({ to: user.email, ...accountDeletedEmail({ name: user.name, origin }) }).catch(() => undefined);
 }

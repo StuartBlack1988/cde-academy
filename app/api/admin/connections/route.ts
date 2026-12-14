@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 /** Live status of each outside service, for the admin Connections tab. */
 export async function GET(request: Request) {
   try {
-    const blocked = limit(request, "admin-connections", 30);
+    const blocked = await limit(request, "admin-connections", 30);
     if (blocked) return blocked;
     const user = await viewer();
     if (!user?.roles.includes("admin")) throw new Error("Admins only");

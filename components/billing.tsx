@@ -59,7 +59,7 @@ export function BillingTable({ rows, emptyText }: { rows: BillingRow[]; emptyTex
                   ) : row.kind === "refund" && row.status === "processed" ? (
                     <span className="text-sm text-ink/70">{row.fulfilment === "done" ? "Credit note issued" : "Credit note being prepared"}</span>
                   ) : (
-                    <span className="text-ink/60">—</span>
+                    <span className="text-ink/75">—</span>
                   )}
                 </td>
               </tr>
@@ -73,12 +73,12 @@ export function BillingTable({ rows, emptyText }: { rows: BillingRow[]; emptyTex
 
 function Fulfilment({ row }: { row: BillingRow }) {
   if (row.kind === "refund") {
-    return row.status === "processed" ? <Badge tone="success">Paid back</Badge> : <span className="text-ink/60">—</span>;
+    return row.status === "processed" ? <Badge tone="success">Paid back</Badge> : <span className="text-ink/75">—</span>;
   }
   if (row.fulfilment === "done") return <Badge tone="success">Done</Badge>;
   if (row.fulfilment === "in_progress") return <Badge tone="info">Being set up</Badge>;
   if (row.fulfilment === "failed") return <Badge tone="warning">Delayed, we&apos;re on it</Badge>;
-  return <span className="text-ink/60">—</span>;
+  return <span className="text-ink/75">—</span>;
 }
 
 function Stat({ label, value }: { label: string; value: string }) {

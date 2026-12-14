@@ -9,6 +9,7 @@ import { loadUsers } from "./accounts";
 import { extensionOpen, revokeEnrolment, snapshot, withQueueLock, type Enrolment } from "./commerce";
 import { decryptString, encryptString } from "./crypto";
 import { admin } from "./db";
+import { internal } from "./errors";
 import { systemNotificationRecipients } from "./profile";
 import { crudFailureEmail, crudRecoveredEmail, type CrudCounts } from "./emails";
 import {
@@ -194,7 +195,7 @@ async function applyAction(action: SyncAction, course: CourseRow, byId: Map<stri
   switch (action.kind) {
     case "update": {
       const { error } = await admin().from("enrolments").update(action.changes).eq("id", action.enrolmentId);
-      if (error) throw new Error(error.message);
+      if (error) throw internal(error);
       counts.updated++;
       const row = byId.get(action.enrolmentId);
       if (action.completedNow && row) {
@@ -245,7 +246,7 @@ async function applyAction(action: SyncAction, course: CourseRow, byId: Map<stri
           },
           { onConflict: "course_id,talentlms_user_id" },
         );
-      if (error) throw new Error(error.message);
+      if (error) throw internal(error);
       flagged.push(action.talentlmsUserId);
       return;
     }

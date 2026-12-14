@@ -1,5 +1,8 @@
 import { createHash } from "crypto";
 
+/** An outside service that hasn't answered by then is treated as down, so a hung call can't hold the worker. */
+const OUTBOUND_TIMEOUT_MS = 20_000;
+
 export type PayfastFields = Record<string, string>;
 
 /** PHP urlencode: spaces as +, then Payfast's signature string. */
@@ -22,8 +25,15 @@ export function payfastProcessUrl(): string {
   return process.env.PAYFAST_PROCESS_URL ?? "https://sandbox.payfast.co.za/eng/process";
 }
 
+/**
+ * Where ITNs are checked. Without PAYFAST_VALIDATE_URL it follows the process URL, so a live
+ * site never asks the sandbox to confirm a live payment (or the reverse).
+ */
 export function payfastValidateUrl(): string {
-  return process.env.PAYFAST_VALIDATE_URL ?? "https://sandbox.payfast.co.za/eng/query/validate";
+  if (process.env.PAYFAST_VALIDATE_URL) return process.env.PAYFAST_VALIDATE_URL;
+  return payfastSandbox()
+    ? "https://sandbox.payfast.co.za/eng/query/validate"
+    : "https://www.payfast.co.za/eng/query/validate";
 }
 
 export function payfastApiUrl(): string {
@@ -36,6 +46,7 @@ export function zar(cents: number): string {
 
 export async function validateItnWithPayfast(body: string): Promise<boolean> {
   const response = await fetch(payfastValidateUrl(), {
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body,
@@ -55,6 +66,7 @@ export async function payfastPing(): Promise<string> {
   const headers: PayfastFields = { "merchant-id": merchantId, version: "v1", timestamp };
   const signature = payfastSignature(headers, process.env.PAYFAST_PASSPHRASE ?? "");
   const response = await fetch(`${payfastApiUrl()}/ping${payfastSandbox() ? "?testing=true" : ""}`, {
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     headers: { ...headers, signature },
     cache: "no-store",
   });
@@ -77,6 +89,7 @@ export async function refundPayfastPayment(pfPaymentId: string, amountCents: num
     passphrase,
   );
   const response = await fetch(`${payfastApiUrl()}/refunds/${encodeURIComponent(pfPaymentId)}`, {
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     method: "POST",
     headers: {
       "merchant-id": merchantId,

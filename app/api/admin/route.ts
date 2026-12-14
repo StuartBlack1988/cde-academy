@@ -15,7 +15,7 @@ import {
   saveSettings,
 } from "@/lib/commerce";
 import { completeTalentSync, startRun } from "@/lib/crud";
-import { jsonError, viewer } from "@/lib/http";
+import { appOrigin, jsonError, viewer } from "@/lib/http";
 import { TALENT_SYNC_JOB } from "@/lib/lms-sync";
 
 // "Run now" finishes the TalentLMS sync after the response, within this limit.
@@ -133,7 +133,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, message: "Refund recorded. The credit note is being created in Xero now." });
     }
     const body = bodySchema.parse(raw);
-    const origin = new URL(request.url).origin;
+    const origin = appOrigin(request);
     if (body.action === "course-create") {
       const id = await createCourse(parseCourse(body.course));
       return NextResponse.json({ ok: true, id, message: "Course added" });

@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
+import { readJson } from "@/lib/read-json";
 
 /**
  * Row action in the admin portal (Seats tab and a user's Edit view): adds the course's
@@ -29,7 +30,7 @@ export function FreeExtension({ enrolmentId, learner, course, months }: { enrolm
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "months", enrolmentId, months }),
       });
-      const json = (await response.json().catch(() => ({}))) as { error?: string };
+      const json = (await readJson(response).catch(() => ({}))) as { error?: string };
       if (!response.ok) {
         setError(json.error ?? "That did not work. Please try again.");
         return;
@@ -57,7 +58,7 @@ export function FreeExtension({ enrolmentId, learner, course, months }: { enrolm
         <span className="sr-only"> free for {what}</span>
       </button>
       <span aria-live="polite" className="text-xs empty:hidden">
-        {error ? <span className="field-error">{error}</span> : done ? <span className="font-medium text-emerald-800">Added</span> : null}
+        {error ? <span className="field-error" role="alert">{error}</span> : done ? <span className="font-medium text-emerald-800" role="status">Added</span> : null}
       </span>
     </span>
   );

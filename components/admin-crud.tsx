@@ -67,7 +67,7 @@ export function DriftPanel({ drift }: { drift: DriftView[] }) {
             <tbody>
               {drift.map((row) => (
                 <tr key={row.id}>
-                  <td>{row.name || <span className="text-ink/60">Unknown</span>}</td>
+                  <td>{row.name || <span className="text-ink/75">Unknown</span>}</td>
                   <td className="font-mono">{row.talentlmsUserId}</td>
                   <td>{row.courseTitle}</td>
                   <td className="whitespace-nowrap">{stamp(row.firstSeenAt)}</td>

@@ -1,7 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { acceptSeat, processQueues } from "@/lib/commerce";
-import { activityCookie, jsonError, viewer } from "@/lib/http";
+import { activityCookie, appOrigin, jsonError, limit, viewer } from "@/lib/http";
 import { authClient } from "@/lib/supabase/server";
 
 const bodySchema = z.object({
@@ -11,6 +11,8 @@ const bodySchema = z.object({
 });
 
 export async function POST(request: Request) {
+  const blocked = await limit(request, "accept", 20);
+  if (blocked) return blocked;
   try {
     const body = bodySchema.parse(await request.json());
     const user = await viewer();
@@ -19,7 +21,7 @@ export async function POST(request: Request) {
       user,
       username: body.username,
       password: body.password,
-      origin: new URL(request.url).origin,
+      origin: appOrigin(request),
     });
     if (!accepted.lmsReady) {
       // Retry TalentLMS straight away rather than waiting for the daily cron.

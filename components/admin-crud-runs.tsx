@@ -85,9 +85,9 @@ export function CrudRuns({ runs, openRunId }: { runs: CrudRunView[]; openRunId?:
                     </button>
                   </td>
                   <td className="whitespace-nowrap">{day(run.runDate)}</td>
-                  <td className="whitespace-nowrap">{run.startedAt ? time(run.startedAt) : <span className="text-ink/60">—</span>}</td>
+                  <td className="whitespace-nowrap">{run.startedAt ? time(run.startedAt) : <span className="text-ink/75">—</span>}</td>
                   <td className="whitespace-nowrap">
-                    {run.trigger ? (triggerLabels[run.trigger] ?? humanise(run.trigger)) : <span className="text-ink/60">—</span>}
+                    {run.trigger ? (triggerLabels[run.trigger] ?? humanise(run.trigger)) : <span className="text-ink/75">—</span>}
                     {run.attempts > 1 ? <span className="text-ink/70"> · run {run.attempts} that day</span> : null}
                   </td>
                   <td>
@@ -192,7 +192,7 @@ function FailureList({ items }: { items: CrudItemView[] }) {
         <li key={index} className="grid gap-x-3 sm:grid-cols-[minmax(10rem,16rem)_1fr_auto]">
           <span className="font-medium">{item.label}</span>
           <span>{item.message}</span>
-          <span className="whitespace-nowrap text-ink/60">{time(item.at)}</span>
+          <span className="whitespace-nowrap text-ink/75">{time(item.at)}</span>
         </li>
       ))}
     </ul>

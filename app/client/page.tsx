@@ -12,6 +12,8 @@ import { ProgressReportView } from "@/components/progress-report";
 import { viewer } from "@/lib/http";
 import { Notice, StatusBadge, TableWrap } from "@/components/ui";
 
+export const metadata = { title: "Organisation portal" };
+
 export const dynamic = "force-dynamic";
 
 const TABS = ["seats", "reports", "billing"] as const;
@@ -213,7 +215,7 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
                       </td>
                       <td>{person.status === "accepted" ? <LmsBadge status={person.lms} /> : <LmsBadge status="inactive" />}</td>
                       <td className="whitespace-nowrap">
-                        {person.accessEndsAt ? seatDate(person.accessEndsAt) : <span className="text-ink/60">—</span>}
+                        {person.accessEndsAt ? seatDate(person.accessEndsAt) : <span className="text-ink/75">—</span>}
                         {person.lmsAccess === "refunded" || person.lmsAccess === "time_ended" || person.lmsAccess === "completed" ? (
                           <div className="mt-1">
                             <StatusBadge status={person.lmsAccess} prefix="Ended because" />

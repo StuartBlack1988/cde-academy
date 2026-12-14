@@ -240,18 +240,30 @@ export function passwordSetEmail(origin?: string): Email {
   });
 }
 
-export function roleAddedEmail(input: { role: "client" | "student"; username: string; origin?: string }): Email {
+/**
+ * Someone registered with an email that already has an account. The register page answers
+ * exactly as for a new account, so it never says which emails are registered; this email tells
+ * the owner what to do instead.
+ */
+export function alreadyRegisteredEmail(input: { role: "client" | "student"; username: string; hasRole: boolean; origin?: string }): Email {
   const portal = portalNames[input.role];
+  const base = siteUrl(input.origin);
+  const next = input.hasRole ? "" : `?next=${encodeURIComponent("/profile?section=portals")}`;
   return layout({
-    subject: `The ${portal} portal was added to your CDE Academy account`,
-    preview: `Log in as ${input.username} and choose ${portal}.`,
-    heading: `${portal} portal added`,
+    subject: "You already have a CDE Academy account",
+    preview: `Log in as ${input.username}${input.hasRole ? "" : ` to add the ${portal} portal`}.`,
+    heading: "You already have an account",
     origin: input.origin,
     blocks: [
-      p(`Your account now includes the ${portal} portal. Log in with your existing username and choose ${portal}.`),
+      p("Someone just tried to register with this email address, which already has a CDE Academy account."),
+      p(
+        input.hasRole
+          ? `Your account already includes the ${portal} portal, so there is nothing to register. Log in with your username.`
+          : `To add the ${portal} portal, log in and choose Portals on your profile.`,
+      ),
       facts(["Username", input.username]),
-      ...loginBlock(input.origin),
-      note(`If you did not ask for this, contact ${CONTACT}.`),
+      ...(base ? [button(input.hasRole ? "Log in" : "Log in and add the portal", `${base}/login${next}`)] : []),
+      note(`Forgotten your password? Use “Request a new password” on the log-in page. If this wasn't you, you can ignore this email; nothing was changed.`),
     ],
   });
 }

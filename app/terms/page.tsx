@@ -6,6 +6,8 @@ import { refundAdminFeeCents, seatHoldTerms } from "@/lib/commerce";
 import { isSupabaseConfigured } from "@/lib/db";
 import { refundQuote } from "@/lib/refund-math";
 
+export const metadata = { title: "Terms" };
+
 // Rendered on each visit, so the fees and hold lengths below are always the ones set in the admin profile.
 export const dynamic = "force-dynamic";
 

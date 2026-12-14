@@ -12,7 +12,7 @@ import {
   saveBillingEmail,
 } from "@/lib/commerce";
 import { assertOrgPermission } from "@/lib/accounts";
-import { jsonError, viewer } from "@/lib/http";
+import { appOrigin, jsonError, viewer } from "@/lib/http";
 
 const bodySchema = z.object({
   action: z.enum(["invite", "cancel", "extend", "extend-hold", "billing", "admin-invite", "admin-remove", "resend", "buy-seats"]),
@@ -25,7 +25,7 @@ const bodySchema = z.object({
   email: z.string().optional(),
   userId: z.string().uuid().optional(),
   courseSlug: z.string().optional(),
-  quantity: z.number().int().positive().optional(),
+  quantity: z.number().int().positive().max(1000).optional(),
   months: z.number().int().positive().max(24).optional(),
 });
 
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
   try {
     assertRole(user, "client");
     const body = bodySchema.parse(await request.json());
-    const origin = new URL(request.url).origin;
+    const origin = appOrigin(request);
     if (body.action === "buy-seats") {
       if (!body.courseSlug || !body.quantity) throw new Error("Choose a course and a number of seats");
       return NextResponse.json(await createCheckout(user, { courseSlug: body.courseSlug, kind: "seats", quantity: body.quantity }, origin));

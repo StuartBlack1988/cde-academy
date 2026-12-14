@@ -5,7 +5,7 @@ import { orgPermissionInfo } from "@/lib/org-permissions";
 import { findByEmail, inviteUser } from "@/lib/accounts";
 import { emailHash, normaliseEmail } from "@/lib/crypto";
 import { admin } from "@/lib/db";
-import { jsonError, limit, viewer } from "@/lib/http";
+import { appOrigin, jsonError, limit, viewer } from "@/lib/http";
 import { ORG_PERMISSIONS } from "@/lib/org-permissions";
 import { addReferralSource, recordReferral, removeReferralSource } from "@/lib/referrals";
 import { authClient } from "@/lib/supabase/server";
@@ -85,14 +85,14 @@ export async function POST(request: Request) {
     const parsed = bodySchema.safeParse(await request.json());
     if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? "That request was not valid.");
     const body = parsed.data;
-    const origin = new URL(request.url).origin;
+    const origin = appOrigin(request);
     switch (body.action) {
       case "name":
         await saveName(user, body.name);
         return NextResponse.json({ message: "Name saved." });
       case "email": {
         // Each request sends an email, so keep it from becoming a spam button.
-        const blocked = limit(request, `email-change:${user.id}`, 5);
+        const blocked = await limit(request, `email-change:${user.id}`, 5);
         if (blocked) return blocked;
         return NextResponse.json({ message: await requestEmailChange(user, body.email, origin) });
       }
@@ -111,7 +111,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ message: "Organisation details saved." });
       case "org-admin-invite": {
         if (!user.roles.includes("client")) throw new Error("Organisation portal only");
-        const blocked = limit(request, `org-admin-invite:${user.id}`, 10);
+        const blocked = await limit(request, `org-admin-invite:${user.id}`, 10);
         if (blocked) return blocked;
         await inviteOrgAdmin(user, { name: body.name, email: body.email, permissions: body.permissions }, origin);
         return NextResponse.json({ message: `${body.name} was added as an organisation admin and emailed.` });
@@ -130,7 +130,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ message: await grantAdmin(user, body.userId, origin) });
       case "admin-invite": {
         if (!user.roles.includes("admin")) throw new Error("Admins only");
-        const blocked = limit(request, `admin-invite:${user.id}`, 10);
+        const blocked = await limit(request, `admin-invite:${user.id}`, 10);
         if (blocked) return blocked;
         // This form is for new people; an address that's already registered is added from the other tab.
         const existing = await findByEmail(normaliseEmail(body.email));
@@ -164,7 +164,7 @@ export async function POST(request: Request) {
         });
       }
       case "delete-account": {
-        const blocked = limit(request, `delete-account:${user.id}`, 5);
+        const blocked = await limit(request, `delete-account:${user.id}`, 5);
         if (blocked) return blocked;
         await deleteAccount(user, body.confirmation, origin);
         const supabase = await authClient();

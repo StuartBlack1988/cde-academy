@@ -2,6 +2,8 @@ import { PublicFooter } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
 import { PageHero } from "@/components/ui";
 
+export const metadata = { title: "Disclaimer" };
+
 export default function DisclaimerPage() {
   return (
     <>

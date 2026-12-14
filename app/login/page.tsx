@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
+import { readJson } from "@/lib/read-json";
 
 /** The page to return to after logging in, only if it is on this site (never another origin). */
 function safeNext(value: string | null): string | null {
@@ -20,6 +21,7 @@ function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const idle = params.get("reason") === "idle";
 
   return (
@@ -31,16 +33,26 @@ function LoginForm() {
           className="grid gap-3"
           onSubmit={async (event) => {
             event.preventDefault();
+            if (busy) return;
             setError("");
+            setBusy(true);
             const form = new FormData(event.currentTarget);
-            const response = await fetch("/api/auth/login", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ username: form.get("username"), password: form.get("password") }),
-            });
-            const json = (await response.json()) as { error?: string; roles?: string[] };
-            if (!response.ok) {
+            let json: { error?: string; roles?: string[] };
+            let ok = false;
+            try {
+              const response = await fetch("/api/auth/login", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ username: form.get("username"), password: form.get("password") }),
+              });
+              ok = response.ok;
+              json = (await readJson(response)) as typeof json;
+            } catch {
+              json = { error: "We couldn't reach the server. Check your connection and try again." };
+            }
+            if (!ok) {
               setError(json.error ?? "Could not log in");
+              setBusy(false);
               return;
             }
             const roles = json.roles ?? [];
@@ -51,14 +63,35 @@ function LoginForm() {
         >
           <div>
             <label htmlFor="username">Username</label>
-            <input id="username" name="username" autoComplete="username" required />
+            <input
+              id="username"
+              name="username"
+              autoComplete="username"
+              required
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? "login-error" : undefined}
+            />
           </div>
           <div>
             <label htmlFor="password">Password</label>
-            <input id="password" name="password" type="password" autoComplete="current-password" required />
+            <input
+              id="password"
+              name="password"
+              type="password"
+              autoComplete="current-password"
+              required
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? "login-error" : undefined}
+            />
           </div>
-          {error ? <p className="field-error">{error}</p> : null}
-          <button type="submit">Log in</button>
+          {error ? (
+            <p id="login-error" className="field-error" role="alert">
+              {error}
+            </p>
+          ) : null}
+          <button type="submit" disabled={busy} aria-busy={busy}>
+            {busy ? "Logging in…" : "Log in"}
+          </button>
         </form>
         <p className="text-sm">
           <Link href="/forgot-password">Request a new password</Link>

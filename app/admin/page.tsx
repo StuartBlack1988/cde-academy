@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { ReferralGate } from "@/components/referral-gate";
 import { PortalHeader, labels, rands } from "@/components/chrome";
@@ -18,6 +19,8 @@ import { adminHolds, adminHome, adminRefunds, manualPaymentOptions, adminSeats, 
 import { viewer } from "@/lib/http";
 import { Completion, LmsBadge, seatDate } from "@/components/seats";
 import { StatusBadge, TableWrap, humanise } from "@/components/ui";
+
+export const metadata = { title: "Admin portal" };
 
 export const dynamic = "force-dynamic";
 
@@ -44,9 +47,9 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   const defaultRange = sourceRanges()[2];
   const from = query.from && day.test(query.from) ? query.from : defaultRange.from;
   const to = query.to && day.test(query.to) ? query.to : defaultRange.to;
-  const [reconcile, platform] = tab === "billing" ? await Promise.all([manualPaymentOptions(), loadPlatformSettings()]) : [null, null];
-  const [data, seats, holds, drift, crud, person, refunds, sources] = await Promise.all([
-    adminHome(),
+  const [data, seats, holds, drift, crud, person, refunds, sources, reconcile, platform] = await Promise.all([
+    // Only what the open tab shows: orders for Billing, people for the Users list.
+    adminHome({ orders: tab === "billing", people: tab === "users" && !editing }),
     tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[]),
     tab === "seats" ? adminHolds() : Promise.resolve(null),
     tab === "seats" ? lmsDrift() : Promise.resolve(null),
@@ -54,6 +57,8 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
     editing ? adminUserDetail(editing) : Promise.resolve(null),
     tab === "billing" ? adminRefunds() : Promise.resolve([] as AdminRefund[]),
     tab === "sources" ? sourcesReport(from <= to ? from : to, from <= to ? to : from) : Promise.resolve(null),
+    tab === "billing" ? manualPaymentOptions() : Promise.resolve(null),
+    tab === "billing" ? loadPlatformSettings() : Promise.resolve(null),
   ]);
   const courses = data.courses as AdminCourse[];
   return (
@@ -62,7 +67,12 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
         {tab === "courses" ? <CoursesPanel courses={courses} /> : null}
-        {tab === "system" ? <ConnectionsPanel initial={await checkConnections()} xeroJustConnected={Boolean(query.xero)} /> : null}
+        {tab === "system" ? (
+          // Streams in when the outside services answer, so the rest of the tab doesn't wait for them.
+          <Suspense fallback={<ConnectionsLoading />}>
+            <LiveConnections xeroJustConnected={Boolean(query.xero)} />
+          </Suspense>
+        ) : null}
         {tab === "billing" ? (
           <section className="card">
             <h2 className="mb-1 text-xl font-semibold text-navy">Orders</h2>
@@ -239,7 +249,7 @@ function HoldsPanel({ requests, pools }: { requests: AdminHoldRequest[]; pools: 
                       {request.feeCents ? <StatusBadge status={request.status} prefix="Payment" /> : <span className="text-ink/70">Not needed</span>}
                     </td>
                     <td className="whitespace-nowrap">
-                      {request.newHoldUntil ? shortDate(request.newHoldUntil) : request.status === "paid" ? <StatusBadge status={request.provisionStatus} prefix="Extension" /> : <span className="text-ink/60">—</span>}
+                      {request.newHoldUntil ? shortDate(request.newHoldUntil) : request.status === "paid" ? <StatusBadge status={request.provisionStatus} prefix="Extension" /> : <span className="text-ink/75">—</span>}
                     </td>
                   </tr>
                 ))}
@@ -340,7 +350,7 @@ function SeatsPanel({ seats }: { seats: AdminSeat[] }) {
                     <span className="sr-only">, {seat.email}</span>
                   </td>
                   <td className="max-w-40 truncate" title={seat.organisationName}>
-                    {seat.organisationName || <span className="text-ink/60">—</span>}
+                    {seat.organisationName || <span className="text-ink/75">—</span>}
                   </td>
                   <td className="max-w-48 truncate" title={seat.courseTitle}>
                     {seat.courseTitle}
@@ -348,19 +358,19 @@ function SeatsPanel({ seats }: { seats: AdminSeat[] }) {
                   <td title={`Invited ${seatDate(seat.invitedAt)}`}>
                     <StatusBadge status={seat.seatStatus} prefix="Seat" />
                   </td>
-                  <td className="num">{seat.progress === null ? <span className="text-ink/60">—</span> : `${seat.progress}%`}</td>
+                  <td className="num">{seat.progress === null ? <span className="text-ink/75">—</span> : `${seat.progress}%`}</td>
                   <td>
                     <LmsBadge status={seat.lms} />
                   </td>
                   <td className="whitespace-nowrap">
-                    {seat.accessEndsAt ? seatDate(seat.accessEndsAt) : <span className="text-ink/60">—</span>}
+                    {seat.accessEndsAt ? seatDate(seat.accessEndsAt) : <span className="text-ink/75">—</span>}
                     {seat.revokeReason ? <span className="text-ink/70"> · {revokeLabel(seat.revokeReason)}</span> : null}
                   </td>
                   <td className="text-right">
                     {seat.enrolmentId && seat.canExtend ? (
                       <FreeExtension enrolmentId={seat.enrolmentId} learner={seat.name} course={seat.courseTitle} months={seat.additionalMonths} />
                     ) : (
-                      <span className="text-ink/60">{seat.enrolmentId ? "Refunded" : "Not taken up"}</span>
+                      <span className="text-ink/75">{seat.enrolmentId ? "Refunded" : "Not taken up"}</span>
                     )}
                   </td>
                 </tr>
@@ -451,7 +461,7 @@ function UserEdit({ detail }: { detail: Awaited<ReturnType<typeof adminUserDetai
                         {course.canExtend ? (
                           <FreeExtension enrolmentId={course.enrolmentId} learner={user.name} course={course.courseTitle} months={course.additionalMonths} />
                         ) : (
-                          <span className="text-ink/60">Refunded, cannot extend</span>
+                          <span className="text-ink/75">Refunded, cannot extend</span>
                         )}
                       </td>
                     </tr>
@@ -575,6 +585,19 @@ function RefundsPanel({ refunds }: { refunds: AdminRefund[] }) {
           </table>
         </TableWrap>
       )}
+    </section>
+  );
+}
+
+async function LiveConnections({ xeroJustConnected }: { xeroJustConnected: boolean }) {
+  return <ConnectionsPanel initial={await checkConnections()} xeroJustConnected={xeroJustConnected} />;
+}
+
+function ConnectionsLoading() {
+  return (
+    <section className="card" role="status" aria-live="polite">
+      <h2 className="text-xl font-semibold text-navy">Connections</h2>
+      <p className="mt-1 text-ink/75">Checking Payfast, Xero, TalentLMS and email…</p>
     </section>
   );
 }

@@ -23,6 +23,8 @@ import { adminCandidates, deletionCheck, loadPlatformSettings, loadProfile, plat
 import { referralSources } from "@/lib/referrals";
 import { refundAdminFeeCents } from "@/lib/commerce";
 
+export const metadata = { title: "Your profile" };
+
 export const dynamic = "force-dynamic";
 
 type Section = "account" | "portals" | "admin" | "organisation" | "student";
@@ -77,7 +79,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
                     {item.icon}
                     <span className="min-w-0">
                       <span className="block font-semibold">{item.label}</span>
-                      <span className={`hidden text-xs md:block ${selected ? "text-white/80" : "text-ink/65"}`}>{item.hint}</span>
+                      <span className={`hidden text-xs md:block ${selected ? "text-white/80" : "text-ink/75"}`}>{item.hint}</span>
                     </span>
                   </Link>
                 </li>

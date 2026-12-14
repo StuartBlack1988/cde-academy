@@ -116,7 +116,7 @@ export function SourcesPanel({ report }: { report: SourcesReport }) {
                     <td className="num">{rands(row.revenueCents)}</td>
                     <td className="num">{row.signups ? rands(row.revenueCents / row.signups) : "—"}</td>
                     <td className="num">
-                      {row.completers} <span className="text-ink/60">({percent(row.completers, row.signups)})</span>
+                      {row.completers} <span className="text-ink/75">({percent(row.completers, row.signups)})</span>
                     </td>
                   </tr>
                 ))}
@@ -166,7 +166,7 @@ export function SourcesPanel({ report }: { report: SourcesReport }) {
                   <span className="text-sm font-semibold text-ink/70">{item.label}: </span>
                   {item.detail}
                 </span>
-                <span className="text-sm text-ink/60">{new Date(item.at).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" })}</span>
+                <span className="text-sm text-ink/75">{new Date(item.at).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" })}</span>
               </li>
             ))}
           </ul>

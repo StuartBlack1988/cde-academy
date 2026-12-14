@@ -83,7 +83,7 @@ async function checkResend(): Promise<Result> {
       details: [process.env.NODE_ENV === "production" ? "Emails can't be sent." : "Emails are written to the server log instead of sent."],
     };
   }
-  const response = await fetch("https://api.resend.com/domains", { headers: { Authorization: `Bearer ${key}` }, cache: "no-store" });
+  const response = await fetch("https://api.resend.com/domains", { headers: { Authorization: `Bearer ${key}` }, cache: "no-store", signal: AbortSignal.timeout(15_000) });
   const json = (await response.json().catch(() => ({}))) as { name?: string; message?: string; data?: { name: string; status: string }[] };
   const from = `Sending from ${process.env.EMAIL_FROM ?? "CDE Academy <academy@cdediabetes.co.za>"}`;
   // A sending-only key can't list domains, but answering this way proves the key is valid.

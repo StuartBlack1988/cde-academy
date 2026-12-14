@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
+import { readJson } from "@/lib/read-json";
 
 type Quote = {
   courseTitle: string;
@@ -39,7 +40,7 @@ export function RefundRequest({ enrolmentId, courseTitle }: { enrolmentId: strin
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, enrolmentId }),
     });
-    const json = (await response.json().catch(() => ({}))) as { error?: string; quote?: Quote };
+    const json = (await readJson(response).catch(() => ({}))) as { error?: string; quote?: Quote };
     if (!response.ok || !json.quote) throw new Error(json.error ?? "That did not work. Please try again.");
     return json.quote;
   }
@@ -111,7 +112,7 @@ export function RefundRequest({ enrolmentId, courseTitle }: { enrolmentId: strin
                 <dd className="text-right tabular-nums">− {rands(Math.min(quote.adminFeeCents, quote.paidCents))}</dd>
                 <dt>
                   Time used: {monthsText(quote.monthsUsed)} × {rands(quote.monthPriceCents)}
-                  <span className="block text-xs text-ink/65">
+                  <span className="block text-xs text-ink/75">
                     {quote.usageStartedAt
                       ? `Counted from when you first opened the course, ${new Date(quote.usageStartedAt).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" })}. Part of a month counts as a month.`
                       : "You haven't opened the course yet, so no time is charged."}
@@ -136,7 +137,7 @@ export function RefundRequest({ enrolmentId, courseTitle }: { enrolmentId: strin
           ) : null}
 
           <div aria-live="polite" className="empty:hidden">
-            {error ? <p className="field-error">{error}</p> : null}
+            {error ? <p className="field-error" role="alert">{error}</p> : null}
           </div>
 
           <div className="flex justify-end gap-2">

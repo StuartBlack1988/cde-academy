@@ -1,3 +1,6 @@
+
+/** An outside service that hasn't answered by then is treated as down, so a hung call can't hold the worker. */
+const OUTBOUND_TIMEOUT_MS = 20_000;
 type TalentUser = { id: string };
 
 function configured(): boolean {
@@ -15,10 +18,12 @@ async function call(
   const response =
     method === "GET"
       ? await fetch(`${url}?${new URLSearchParams(params)}`, {
+          signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
           headers: { Authorization: `Basic ${auth}` },
           cache: "no-store",
         })
       : await fetch(url, {
+          signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
           method: "POST",
           headers: {
             Authorization: `Basic ${auth}`,

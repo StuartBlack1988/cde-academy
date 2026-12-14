@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
+import { readJson } from "@/lib/read-json";
 
 export default function ForgotPasswordPage() {
   const [message, setMessage] = useState("");
@@ -21,7 +22,7 @@ export default function ForgotPasswordPage() {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ identifier: form.get("identifier") }),
             });
-            const json = (await response.json()) as { error?: string; message?: string };
+            const json = (await readJson(response)) as { error?: string; message?: string };
             if (!response.ok) setError(json.error ?? "Could not send the email");
             else setMessage(json.message ?? "Check your email.");
           }}
@@ -32,7 +33,7 @@ export default function ForgotPasswordPage() {
             <label htmlFor="identifier">Username or email</label>
             <input id="identifier" name="identifier" required />
           </div>
-          {error ? <p className="field-error">{error}</p> : null}
+          {error ? <p className="field-error" role="alert">{error}</p> : null}
           {message ? <p>{message}</p> : null}
           <button type="submit">Email me a link</button>
         </form>

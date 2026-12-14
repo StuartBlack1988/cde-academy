@@ -2,6 +2,8 @@ import Link from "next/link";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
 import { PageHero } from "@/components/ui";
 
+export const metadata = { title: "Page not found" };
+
 export default function NotFound() {
   return (
     <>

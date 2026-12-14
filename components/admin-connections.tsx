@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConnectionState, ConnectionStatus } from "@/lib/connections";
+import { readJson } from "@/lib/read-json";
 
 const REFRESH_MS = 2 * 60 * 1000;
 
@@ -28,7 +29,7 @@ export function ConnectionsPanel({ initial, xeroJustConnected }: { initial: Conn
     try {
       // Marked as background so these checks don't keep an idle admin signed in.
       const response = await fetch("/api/admin/connections", { cache: "no-store", headers: { "x-cde-background": "1" } });
-      const json = (await response.json()) as { connections?: ConnectionStatus[]; error?: string };
+      const json = (await readJson(response)) as { connections?: ConnectionStatus[]; error?: string };
       if (!response.ok || !json.connections) throw new Error(json.error ?? "Could not check the connections.");
       setConnections(json.connections);
       setError("");
@@ -106,7 +107,7 @@ export function ConnectionsPanel({ initial, xeroJustConnected }: { initial: Conn
                   ))}
                 </ul>
               ) : null}
-              <p className="text-xs text-ink/60">
+              <p className="text-xs text-ink/75">
                 Checked {time(item.checkedAt)}
                 {item.latencyMs !== null ? ` · answered in ${item.latencyMs} ms` : ""}
               </p>

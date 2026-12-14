@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
+import { readJson } from "@/lib/read-json";
 
 const roleChoices = [
   { value: "admin", label: "Admin", hint: "Runs this site: courses, orders, users and settings." },
@@ -66,7 +67,7 @@ export function InviteUser() {
           organisationName: roles.has("client") ? String(data.get("organisationName") ?? "") : undefined,
         }),
       });
-      const json = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+      const json = (await readJson(response).catch(() => ({}))) as { error?: string; message?: string };
       if (!response.ok) {
         setError(json.error ?? "That did not work. Please try again.");
         return;
@@ -140,7 +141,7 @@ export function InviteUser() {
             New people get an email to set a password. Someone who already has an account gets the new roles and an email saying so.
           </p>
           <div aria-live="polite" className="empty:hidden">
-            {error ? <p className="field-error">{error}</p> : message ? <p className="font-medium text-emerald-800">{message}</p> : null}
+            {error ? <p className="field-error" role="alert">{error}</p> : message ? <p className="font-medium text-emerald-800" role="status">{message}</p> : null}
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" className="secondary" onClick={close}>

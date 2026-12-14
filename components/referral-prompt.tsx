@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { readJson } from "@/lib/read-json";
 
 type Source = { id: string; label: string; asksDetail: boolean };
 
@@ -29,7 +30,7 @@ export function ReferralPrompt({ sources }: { sources: Source[] }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "referral", ...body }),
       });
-      const json = (await response.json().catch(() => ({}))) as { error?: string };
+      const json = (await readJson(response).catch(() => ({}))) as { error?: string };
       if (!response.ok) {
         setError(json.error ?? "That did not work. Please try again.");
         setBusy(false);
@@ -84,7 +85,7 @@ export function ReferralPrompt({ sources }: { sources: Source[] }) {
           </div>
         ) : null}
         <div aria-live="polite" className="empty:hidden">
-          {error ? <p className="field-error">{error}</p> : null}
+          {error ? <p className="field-error" role="alert">{error}</p> : null}
         </div>
         <div className="flex justify-end gap-2">
           <button type="button" className="secondary" disabled={busy} onClick={() => send({ sourceId: null })}>

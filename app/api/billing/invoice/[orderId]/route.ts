@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 /** "View invoice" on a Billing tab: sends the signed-in payer (or their organisation's admin) to Xero's online invoice. */
 export async function GET(request: Request, { params }: { params: Promise<{ orderId: string }> }) {
-  const blocked = limit(request, "billing-invoice", 30);
+  const blocked = await limit(request, "billing-invoice", 30);
   if (blocked) return blocked;
   const user = await viewer();
   if (!user) return NextResponse.redirect(new URL("/login", request.url));

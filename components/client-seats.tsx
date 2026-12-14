@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { PayButton } from "./pay-form";
+import { readJson } from "@/lib/read-json";
 
 const rands = (cents: number) => `R${(cents / 100).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -165,7 +166,7 @@ export function InviteStudents({ targets }: { targets: InviteTarget[] }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "invite", poolId: target.poolId, name: String(data.get("name") ?? ""), email: String(data.get("email") ?? "") }),
       });
-      const json = (await response.json().catch(() => ({}))) as { error?: string };
+      const json = (await readJson(response).catch(() => ({}))) as { error?: string };
       if (!response.ok) {
         setError(json.error ?? "That did not work. Please try again.");
         return;
@@ -232,7 +233,7 @@ export function InviteStudents({ targets }: { targets: InviteTarget[] }) {
             <input id="invite-student-email" name="email" type="email" required autoComplete="off" />
           </div>
           <div aria-live="polite" className="empty:hidden">
-            {error ? <p className="field-error">{error}</p> : message ? <p className="font-medium text-emerald-800">{message}</p> : null}
+            {error ? <p className="field-error" role="alert">{error}</p> : message ? <p className="font-medium text-emerald-800" role="status">{message}</p> : null}
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" className="secondary" onClick={() => dialog.current?.close()}>

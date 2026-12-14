@@ -5,6 +5,7 @@ import { useId, useRef, useState, useTransition } from "react";
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, ORG_PERMISSIONS, orgPermissionInfo, type OrgPermission } from "@/lib/org-permissions";
 import type { DeletionCheck } from "@/lib/profile";
 import { TableWrap } from "./ui";
+import { readJson } from "@/lib/read-json";
 
 type Result = { ok: boolean; message: string };
 
@@ -25,7 +26,7 @@ function useProfileAction() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const json = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+      const json = (await readJson(response).catch(() => ({}))) as { error?: string; message?: string };
       if (!response.ok) {
         setResult({ ok: false, message: json.error ?? "That did not work. Please try again." });
         return false;
@@ -47,7 +48,7 @@ function useProfileAction() {
 function Feedback({ result }: { result: Result | null }) {
   return (
     <div aria-live="polite" className="empty:hidden">
-      {result ? <p className={result.ok ? "font-medium text-emerald-800" : "field-error"}>{result.message}</p> : null}
+      {result ? <p role={result.ok ? "status" : "alert"} className={result.ok ? "font-medium text-emerald-800" : "field-error"}>{result.message}</p> : null}
     </div>
   );
 }
@@ -629,13 +630,13 @@ export function RefundFeeForm({ cents }: { cents: number }) {
           value={value}
           onChange={(event) => setValue(event.target.value)}
           aria-invalid={valid ? undefined : true}
-          aria-describedby="refund-fee-hint"
+          aria-describedby={valid ? "refund-fee-hint" : "refund-fee-hint refund-fee-error"}
         />
         <p id="refund-fee-hint" className="mt-1 text-sm text-ink/70">
           Kept from every refund, for all courses. A refund is what the student paid, less this fee and the course&apos;s extension price for each
           month (or part month) since they first opened it. Use 0 for no fee.
         </p>
-        {valid ? null : <p className="field-error mt-1 text-sm">Enter an amount from R0 to R100 000.</p>}
+        {valid ? null : <p id="refund-fee-error" className="field-error mt-1 text-sm">Enter an amount from R0 to R100 000.</p>}
       </div>
       <Feedback result={action.result} />
       <div>
@@ -821,7 +822,7 @@ function OrgAdminRow({
                 onChange={(event) => setPermissions(event.target.checked ? [...permissions, permission] : permissions.filter((item) => item !== permission))}
               />
             ) : (
-              <span aria-label={`${label}: ${has ? "yes" : "no"}`} role="img" className={has ? "font-bold text-emerald-700" : "text-ink/40"}>
+              <span aria-label={`${label}: ${has ? "yes" : "no"}`} role="img" className={has ? "font-bold text-emerald-700" : "text-ink/70"}>
                 {has ? "✓" : "—"}
               </span>
             )}
@@ -1162,7 +1163,7 @@ export function DeleteAccount({ blocked, warnings, handoff }: DeletionCheck) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "delete-account", confirmation: typed }),
       });
-      const json = (await response.json().catch(() => ({}))) as { error?: string };
+      const json = (await readJson(response).catch(() => ({}))) as { error?: string };
       if (!response.ok) {
         setError(json.error ?? "Your account could not be deleted. Please try again.");
         setBusy(false);
@@ -1225,7 +1226,7 @@ export function DeleteAccount({ blocked, warnings, handoff }: DeletionCheck) {
             <input id="delete-confirm" value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" spellCheck={false} />
           </div>
           <div aria-live="polite" className="empty:hidden">
-            {error ? <p className="field-error">{error}</p> : null}
+            {error ? <p className="field-error" role="alert">{error}</p> : null}
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" className="secondary" onClick={() => dialog.current?.close()}>

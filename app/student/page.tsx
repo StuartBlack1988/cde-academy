@@ -11,6 +11,8 @@ import { BillingTable } from "@/components/billing";
 import { viewer } from "@/lib/http";
 import { Chip, Notice, StatusBadge } from "@/components/ui";
 
+export const metadata = { title: "Student portal" };
+
 export const dynamic = "force-dynamic";
 
 type Data = Awaited<ReturnType<typeof studentPortal>>;

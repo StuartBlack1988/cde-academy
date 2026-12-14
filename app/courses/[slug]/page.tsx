@@ -12,6 +12,12 @@ import { pricesIncludeVat } from "@/lib/xero";
 
 export const dynamic = "force-dynamic";
 
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  if (!isSupabaseConfigured()) return { title: "Course" };
+  const course = await getPublishedCourse((await params).slug);
+  return course ? { title: course.title, description: course.summary || undefined } : { title: "Course not found" };
+}
+
 type Course = NonNullable<Awaited<ReturnType<typeof getPublishedCourse>>>;
 type Viewer = Awaited<ReturnType<typeof viewer>>;
 

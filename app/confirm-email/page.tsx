@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
+import { readJson } from "@/lib/read-json";
 
 /** Opened from the email-change link. A button (not the page load) confirms, so link scanners can't. */
 function ConfirmEmail() {
@@ -22,7 +23,7 @@ function ConfirmEmail() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token }),
       });
-      const json = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+      const json = (await readJson(response).catch(() => ({}))) as { error?: string; message?: string };
       if (!response.ok) setError(json.error ?? "That did not work. Please try again.");
       else setDone(json.message ?? "Your email address was changed.");
     } catch {
@@ -49,12 +50,12 @@ function ConfirmEmail() {
             </p>
           </>
         ) : !token ? (
-          <p className="field-error">This link is missing its code. Open the link from the email again.</p>
+          <p className="field-error" role="alert">This link is missing its code. Open the link from the email again.</p>
         ) : (
           <>
             <p>Confirm that you want to use this email address for your CDE Academy account.</p>
             <div aria-live="polite" className="empty:hidden">
-              {error ? <p className="field-error">{error}</p> : null}
+              {error ? <p className="field-error" role="alert">{error}</p> : null}
             </div>
             <div>
               <button type="button" onClick={confirm} disabled={sending} aria-busy={sending}>

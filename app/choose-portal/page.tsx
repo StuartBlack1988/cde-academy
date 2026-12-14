@@ -4,6 +4,8 @@ import Link from "next/link";
 import { PortalHeader, PublicFooter, labels } from "@/components/chrome";
 import { viewer } from "@/lib/http";
 
+export const metadata = { title: "Choose a portal" };
+
 export const dynamic = "force-dynamic";
 
 const href: Record<string, string> = { admin: "/admin", client: "/client", student: "/student" };

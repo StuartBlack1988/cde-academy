@@ -1,5 +1,8 @@
 import type { Email } from "./emails";
 
+/** An outside service that hasn't answered by then is treated as down, so a hung call can't hold the worker. */
+const OUTBOUND_TIMEOUT_MS = 20_000;
+
 type Mail = Email & {
   to: string;
   attachments?: { filename: string; content: string }[];
@@ -20,6 +23,7 @@ export async function sendMail(message: Mail): Promise<void> {
     return;
   }
   const response = await fetch("https://api.resend.com/emails", {
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     method: "POST",
     headers: {
       Authorization: `Bearer ${key}`,

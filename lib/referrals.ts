@@ -1,5 +1,6 @@
 import type { AppUser } from "./accounts";
 import { admin } from "./db";
+import { internal } from "./errors";
 
 /** One answer to "How did you hear about us?". */
 export type ReferralSource = { id: string; label: string; asksDetail: boolean; active: boolean; sortOrder: number };
@@ -17,7 +18,7 @@ export async function referralSources(options: { includeRemoved?: boolean } = {}
   let query = admin().from("referral_sources").select("*").order("sort_order").order("created_at");
   if (!options.includeRemoved) query = query.eq("active", true);
   const { data, error } = await query;
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   return (data ?? []).map(toSource);
 }
 
@@ -36,7 +37,7 @@ export async function addReferralSource(user: AppUser, input: { label: string; a
   const plain = current.filter((source) => !source.asksDetail);
   const sortOrder = (plain.length ? Math.max(...plain.map((source) => source.sortOrder)) : 0) + 10;
   const { error } = await admin().from("referral_sources").insert({ label, asks_detail: input.asksDetail, sort_order: sortOrder });
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   await admin().from("audit_log").insert({ actor_id: user.id, action: "referral_source_added", detail: { label } });
 }
 
@@ -47,7 +48,7 @@ export async function removeReferralSource(user: AppUser, id: string): Promise<v
   if (!current.some((source) => source.id === id)) throw new Error("That answer was not found.");
   if (current.length < 2) throw new Error("Keep at least one answer.");
   const { error } = await admin().from("referral_sources").update({ active: false }).eq("id", id);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   await admin().from("audit_log").insert({ actor_id: user.id, action: "referral_source_removed", detail: { id } });
 }
 
@@ -69,7 +70,7 @@ export async function recordReferral(userId: string, input: { sourceId: string |
     .from("profiles")
     .update({ referral_source_id: input.sourceId, referral_label: label, referral_detail: detail, referral_answered_at: new Date().toISOString() })
     .eq("id", userId);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
 }
 
 // ---- The admin Sources report ----
@@ -116,7 +117,7 @@ export async function sourcesReport(from: string, to: string): Promise<SourcesRe
       .is("deleted_at", null)
       .not("username", "like", "test-%"),
   ]);
-  if (error) throw new Error(error.message);
+  if (error) throw internal(error);
   const cohort = (people ?? []) as {
     id: string;
     created_at: string;

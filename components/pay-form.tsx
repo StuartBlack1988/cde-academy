@@ -2,16 +2,9 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
+import { readJson } from "@/lib/read-json";
 
 type Checkout = { url: string; fields: Record<string, string> };
-
-async function readJson<T>(response: Response): Promise<T> {
-  try {
-    return (await response.json()) as T;
-  } catch {
-    return {} as T;
-  }
-}
 
 export function PayButton({
   label,
@@ -67,7 +60,7 @@ export function PayButton({
         {pending ? "Opening Payfast…" : label}
       </button>
       <div aria-live="polite" className="empty:hidden">
-        {error ? <p className="field-error">{error}</p> : null}
+        {error ? <p className="field-error" role="alert">{error}</p> : null}
       </div>
     </div>
   );
@@ -154,7 +147,7 @@ export function ActionForm({
         {busy ? pendingLabel : label}
       </button>
       <div aria-live="polite" className="text-sm empty:hidden">
-        {error ? <p className="field-error">{error}</p> : done ? <p className="font-medium text-emerald-800">{done}</p> : null}
+        {error ? <p className="field-error" role="alert">{error}</p> : done ? <p className="font-medium text-emerald-800" role="status">{done}</p> : null}
       </div>
     </form>
   );

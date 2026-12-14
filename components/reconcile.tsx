@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useId, useState, useTransition } from "react";
+import { readJson } from "@/lib/read-json";
 
 type Options = {
   organisations: { id: string; name: string }[];
@@ -27,7 +28,7 @@ function useAdminPost() {
       setResult(null);
       try {
         const response = await fetch("/api/admin", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-        const json = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+        const json = (await readJson(response).catch(() => ({}))) as { error?: string; message?: string };
         if (!response.ok) {
           setResult({ ok: false, message: json.error ?? "Something went wrong" });
           return false;

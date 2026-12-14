@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
+import { readJson } from "@/lib/read-json";
 
 type Role = "student" | "client";
 
@@ -35,7 +36,6 @@ export function RegisterForm({ sources }: { sources: Source[] }) {
     inFlight.current = value;
     setSubmittingState(value);
   };
-  const [existing, setExisting] = useState<{ registration: Registration; hasRole: boolean } | null>(null);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -58,17 +58,7 @@ export function RegisterForm({ sources }: { sources: Source[] }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(registration),
       });
-      const json = (await response.json().catch(() => ({}))) as {
-        error?: string;
-        code?: string;
-        hasRole?: boolean;
-        devLink?: string;
-      };
-      if (response.status === 409 && json.code === "email_registered") {
-        setExisting({ registration, hasRole: Boolean(json.hasRole) });
-        setSubmitting(false);
-        return;
-      }
+      const json = (await readJson(response)) as { error?: string; devLink?: string };
       if (!response.ok) {
         setError(json.error ?? "Could not register");
         setSubmitting(false);
@@ -153,7 +143,7 @@ export function RegisterForm({ sources }: { sources: Source[] }) {
               <input id="referralDetail" name="referralDetail" maxLength={200} autoComplete="off" />
             </div>
           ) : null}
-          {error ? <p className="field-error">{error}</p> : null}
+          {error ? <p className="field-error" role="alert">{error}</p> : null}
           <button type="submit" disabled={submitting}>
             {submitting ? "Creating account…" : "Create account"}
           </button>
@@ -163,139 +153,6 @@ export function RegisterForm({ sources }: { sources: Source[] }) {
         </form>
       </main>
       <PublicFooter />
-      {existing ? (
-        <ExistingAccountDialog
-          registration={existing.registration}
-          hasRole={existing.hasRole}
-          onClose={() => setExisting(null)}
-        />
-      ) : null}
     </>
-  );
-}
-
-function ExistingAccountDialog({
-  registration,
-  hasRole,
-  onClose,
-}: {
-  registration: Registration;
-  hasRole: boolean;
-  onClose: () => void;
-}) {
-  const router = useRouter();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusyState] = useState(false);
-  const inFlight = useRef(false);
-  const setBusy = (value: boolean) => {
-    inFlight.current = value;
-    setBusyState(value);
-  };
-  const roleName = registration.role === "client" ? "an organisation" : "a student";
-
-  useEffect(() => {
-    const element = dialog.current;
-    if (element && !element.open) element.showModal();
-    return () => element?.close();
-  }, []);
-
-  function requestClose() {
-    if (!busy) onClose();
-  }
-
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (inFlight.current) return;
-    setError("");
-    setBusy(true);
-    const form = new FormData(event.currentTarget);
-    const username = String(form.get("username") ?? "");
-    const password = String(form.get("password") ?? "");
-    try {
-      const login = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
-      });
-      const loginJson = (await login.json().catch(() => ({}))) as { error?: string; roles?: string[] };
-      if (!login.ok) {
-        setError(loginJson.error ?? "Could not log in");
-        setBusy(false);
-        return;
-      }
-      const roles = loginJson.roles ?? [];
-      if (!roles.includes(registration.role)) {
-        // Logged in to an account without this role yet: add it, as the person set out to do.
-        const added = await fetch("/api/auth/register", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...registration, username, password }),
-        });
-        const addedJson = (await added.json().catch(() => ({}))) as { error?: string };
-        if (!added.ok) {
-          setError(addedJson.error ?? "Logged in, but could not add the new registration.");
-          setBusy(false);
-          return;
-        }
-        router.push(`/${registration.role}`);
-      } else {
-        router.push(roles.length === 1 ? `/${roles[0]}` : "/choose-portal");
-      }
-      router.refresh();
-    } catch {
-      setError("Could not reach the server. Check your connection and try again.");
-      setBusy(false);
-    }
-  }
-
-  return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="existing-account-title"
-      className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-2xl border border-line bg-white p-0 text-ink shadow-2xl backdrop:bg-deep/60"
-      onCancel={(event) => {
-        event.preventDefault();
-        requestClose();
-      }}
-      onClose={() => {
-        if (!dialog.current?.open) onClose();
-      }}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) requestClose();
-      }}
-    >
-      <form className="grid gap-3 p-6" onSubmit={submit} aria-busy={busy}>
-        <h2 id="existing-account-title" className="text-xl font-semibold text-navy">
-          You already have an account
-        </h2>
-        <p>
-          {registration.email} is already registered.{" "}
-          {hasRole
-            ? "Log in to continue."
-            : `Log in to add ${roleName} registration to your account.`}
-        </p>
-        <div>
-          <label htmlFor="existing-username">Username</label>
-          <input id="existing-username" name="username" autoComplete="username" required autoFocus />
-        </div>
-        <div>
-          <label htmlFor="existing-password">Password</label>
-          <input id="existing-password" name="password" type="password" autoComplete="current-password" required />
-        </div>
-        {error ? <p className="field-error">{error}</p> : null}
-        <div className="flex flex-wrap gap-2">
-          <button type="submit" disabled={busy}>
-            {busy ? "Logging in…" : "Log in"}
-          </button>
-          <button type="button" className="secondary" onClick={requestClose} disabled={busy}>
-            Cancel
-          </button>
-        </div>
-        <p className="text-sm">
-          <Link href="/forgot-password">Forgotten your password?</Link>
-        </p>
-      </form>
-    </dialog>
   );
 }

@@ -21,9 +21,13 @@ export default function CheckEmailPage() {
         <div className="card grid gap-4">
           <h1 className="text-2xl font-semibold text-navy">Check your email</h1>
           <p>Check your email for a link to create your password and verify your email address.</p>
+          <p className="text-sm text-ink/75">
+            If that address already has an account, the email tells you how to log in instead. Nothing there? Check your spam
+            folder, or contact Academy@CDEDiabetes.co.za.
+          </p>
           {devLink ? (
             <p className="text-sm">
-              Development link: <Link href={devLink}>set your password</Link>
+              Development link: <Link href={devLink}>continue</Link>
             </p>
           ) : null}
           <Link href="/login" className="btn justify-self-start">
