@@ -58,3 +58,18 @@ export function enrolledMessage(accessEnded: boolean): string {
   }
   return "This person is already enrolled on the course.";
 }
+
+/**
+ * Where a seat hold ends after an extension: a hold still running is extended from its end date,
+ * a lapsed one from today (so the organisation always gets the full extension).
+ */
+export function nextHoldUntil(holdUntil: Date, months: number, now: Date): Date {
+  return addMonths(holdUntil.getTime() > now.getTime() ? holdUntil : now, months);
+}
+
+/** Payfast won't take less than R5, so a hold extension fee is either free or at least R5. */
+export function holdFeeProblem(cents: number): string | null {
+  if (!Number.isInteger(cents) || cents < 0 || cents > 10_000_000) return "Enter a fee from R0 to R100 000.";
+  if (cents > 0 && cents < 500) return "Payfast's smallest payment is R5. Use 0 to make hold extensions free, or at least R5.";
+  return null;
+}

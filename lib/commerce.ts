@@ -1,4 +1,4 @@
-import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd, type AccessSnapshot } from "./access";
+import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd, nextHoldUntil, type AccessSnapshot } from "./access";
 import { after } from "next/server";
 import { assertOrgPermission, loadUser, loadUsers, type AppUser, type Role } from "./accounts";
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, cleanPermissions, permissionsOnlyHeldBy, coverageProblem, type OrgPermission } from "./org-permissions";
@@ -74,7 +74,14 @@ type Order = {
   xero_invoice_id: string | null;
   provision_status: string;
   invoice_status: string;
-  metadata: { enrolmentIds?: string[]; months?: number };
+  metadata: {
+    enrolmentIds?: string[];
+    months?: number;
+    /** hold_extension: the seat purchases extended, and the seats they held when requested. */
+    poolIds?: string[];
+    unused?: number;
+    waiting?: number;
+  };
 };
 
 export type Enrolment = {
@@ -127,7 +134,13 @@ export async function getPublishedCourse(slug: string) {
 async function settings() {
   const { data, error } = await admin().from("platform_settings").select("*").eq("id", 1).single();
   if (error || !data) throw new Error("Platform settings are missing");
-  return data as { seat_hold_months: number; xero_clearing_account_code: string; refund_admin_fee_cents: number };
+  return data as {
+    seat_hold_months: number;
+    xero_clearing_account_code: string;
+    refund_admin_fee_cents: number;
+    hold_extension_fee_cents: number;
+    hold_extension_months: number;
+  };
 }
 
 /** The refund admin fee, kept from every refund on top of the months used. Set in the admin profile section. */
@@ -247,11 +260,11 @@ export async function createCheckout(
   return { url: payfastProcessUrl(), fields, orderId: order.id, holdMonths: hold.seat_hold_months };
 }
 
-function checkoutFields(order: Order, course: Course, user: AppUser, origin: string): PayfastFields {
+function checkoutFields(order: Order, course: Course, user: AppUser, origin: string, returnPath = "/student?paid=1"): PayfastFields {
   const fields: PayfastFields = {
     merchant_id: process.env.PAYFAST_MERCHANT_ID ?? "",
     merchant_key: process.env.PAYFAST_MERCHANT_KEY ?? "",
-    return_url: `${origin}/student?paid=1`,
+    return_url: `${origin}${returnPath}`,
     cancel_url: `${origin}/courses/${course.slug}?cancelled=1`,
     notify_url: `${origin}/api/payfast/itn`,
     name_first: user.name.split(" ")[0] ?? user.name,
@@ -453,6 +466,10 @@ async function provisionOrder(order: Order): Promise<void> {
     await ensureLms(enrolment, payer.email, payer.name);
     return;
   }
+  if (fresh.type === "hold_extension") {
+    await applyHoldExtension(fresh);
+    return;
+  }
   const ids = fresh.metadata.enrolmentIds ?? [];
   const months = fresh.metadata.months ?? 1;
   for (const id of ids) {
@@ -532,7 +549,10 @@ async function invoiceOrder(order: Order): Promise<void> {
   }
   const invoice = await createPaidInvoice({
     contactId,
-    description: `${course.title} (${fresh.type.replaceAll("_", " ")})`,
+    description:
+      fresh.type === "hold_extension"
+        ? `Seat hold extension, ${fresh.metadata.months ?? 1} months: ${course.title}`
+        : `${course.title} (${fresh.type.replaceAll("_", " ")})`,
     quantity: fresh.quantity,
     unitAmount: fresh.unit_amount_cents / 100,
     reference: fresh.id,
@@ -1090,6 +1110,27 @@ export async function clientPortal(user: AppUser) {
     }),
   );
   people.sort((a, b) => b.invitedAt.localeCompare(a.invitedAt));
+  const config = await settings();
+  // Per course: the seats nobody has taken up yet (unassigned, or invited and not accepted). One extension covers them all.
+  const waitingIn = new Map<string, number>();
+  for (const seat of seats ?? []) if (seat.status === "invited") waitingIn.set(seat.seat_pool_id as string, (waitingIn.get(seat.seat_pool_id as string) ?? 0) + 1);
+  const holds = [...new Set(poolViews.map((pool) => pool.courseId))]
+    .map((courseId) => {
+      const held = poolViews.filter((pool) => pool.courseId === courseId && pool.seatsLeft + (waitingIn.get(pool.id) ?? 0) > 0);
+      if (held.length === 0) return null;
+      const dates = held.map((pool) => pool.holdUntil).sort();
+      return {
+        courseId,
+        courseTitle: held[0].courseTitle,
+        unused: held.reduce((sum, pool) => sum + pool.seatsLeft, 0),
+        waiting: held.reduce((sum, pool) => sum + (waitingIn.get(pool.id) ?? 0), 0),
+        firstHoldUntil: dates[0],
+        lastHoldUntil: dates[dates.length - 1],
+        lapsed: dates[dates.length - 1] <= new Date(now).toISOString(),
+      };
+    })
+    .filter((hold): hold is NonNullable<typeof hold> => Boolean(hold))
+    .sort((a, b) => a.firstHoldUntil.localeCompare(b.firstHoldUntil));
   return {
     name: user.name,
     roles: user.roles,
@@ -1105,6 +1146,8 @@ export async function clientPortal(user: AppUser) {
       extensionPriceCents: course.extension_price_cents,
     })),
     pools: poolViews,
+    holds,
+    holdExtension: { feeCents: config.hold_extension_fee_cents, months: config.hold_extension_months },
     seatSummary,
     inviteTargets,
     people,
@@ -1530,7 +1573,8 @@ export async function adminHome() {
     admin().from("xero_connections").select("pays_tax, sales_tax_type, tax_rates").eq("id", 1).maybeSingle(),
     admin().from("seat_pools").select("id, hold_until, seats_left, course_id").order("hold_until").limit(50),
   ]);
-  const orderViews = await describeOrders((orders ?? []) as Order[], (courses ?? []) as Course[]);
+  // Seat hold extensions are listed on the Seats tab instead.
+  const orderViews = await describeOrders(((orders ?? []) as Order[]).filter((order) => order.type !== "hold_extension"), (courses ?? []) as Course[]);
   const people = (await loadUsers((users ?? []).map((row) => row.id as string))).map((person) => ({
     id: person.id,
     username: person.username,
@@ -1573,6 +1617,7 @@ const ORDER_KINDS: Record<string, string> = {
   seat_purchase: "Organisational seat purchase",
   individual_extension: "Individual extension",
   org_extension: "Organisational extension",
+  hold_extension: "Seat hold extension",
 };
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -1605,12 +1650,12 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
           ? learners.length
             ? `${plural(months, "month")} × ${plural(learners.length, "learner")}`
             : plural(months, "month")
-          : order.type === "individual_extension"
+          : order.type === "individual_extension" || order.type === "hold_extension"
             ? plural(months, "month")
             : order.access_months
               ? `${plural(order.access_months, "month")} access`
               : "";
-    const isOrg = order.type === "seat_purchase" || order.type === "org_extension";
+    const isOrg = order.type === "seat_purchase" || order.type === "org_extension" || order.type === "hold_extension";
     return {
       id: order.id,
       kind: ORDER_KINDS[order.type] ?? order.type,
@@ -1940,10 +1985,201 @@ export async function grantFreeMonths(actorId: string, enrolmentId: string, mont
   await applyExtension(enrolmentId, months, "admin", null, actorId);
 }
 
+/**
+ * The organisation's seat purchases for one course that still hold seats nobody has taken up:
+ * never assigned (seats_left) or invited but not yet accepted. Accepted seats aren't held.
+ */
+async function heldPools(organisationId: string, courseId: string) {
+  const { data: pools } = await admin()
+    .from("seat_pools")
+    .select("id, hold_until, seats_left")
+    .eq("organisation_id", organisationId)
+    .eq("course_id", courseId);
+  const ids = (pools ?? []).map((pool) => pool.id as string);
+  const { data: invited } = ids.length
+    ? await admin().from("seat_assignments").select("seat_pool_id").in("seat_pool_id", ids).eq("status", "invited")
+    : { data: [] as { seat_pool_id: string }[] };
+  const waitingIn = new Map<string, number>();
+  for (const row of invited ?? []) waitingIn.set(row.seat_pool_id as string, (waitingIn.get(row.seat_pool_id as string) ?? 0) + 1);
+  return (pools ?? [])
+    .map((pool) => ({ id: pool.id as string, holdUntil: pool.hold_until as string, unused: pool.seats_left as number, waiting: waitingIn.get(pool.id as string) ?? 0 }))
+    .filter((pool) => pool.unused + pool.waiting > 0);
+}
+
+/** Moves each pool's hold on by `months`, idempotently per order: targets are recorded once, in the audit log, before any pool changes. */
+async function extendPools(poolIds: string[], months: number, actorId: string, orderId: string): Promise<Record<string, string>> {
+  const { data: recorded } = await admin()
+    .from("audit_log")
+    .select("detail")
+    .eq("action", "seat_hold_extended")
+    .eq("detail->>orderId", orderId)
+    .limit(1)
+    .maybeSingle();
+  let holds = (recorded?.detail as { holds?: Record<string, string> } | undefined)?.holds;
+  const { data: pools } = await admin().from("seat_pools").select("id, hold_until").in("id", poolIds);
+  if (!holds) {
+    const now = new Date();
+    holds = Object.fromEntries((pools ?? []).map((pool) => [pool.id as string, nextHoldUntil(new Date(pool.hold_until as string), months, now).toISOString()]));
+    const { error } = await admin().from("audit_log").insert({ actor_id: actorId, action: "seat_hold_extended", detail: { orderId, months, holds } });
+    if (error) throw new Error(error.message);
+  }
+  for (const pool of pools ?? []) {
+    const target = holds[pool.id as string];
+    if (target && new Date(pool.hold_until as string).getTime() < new Date(target).getTime()) {
+      const { error } = await admin().from("seat_pools").update({ hold_until: target }).eq("id", pool.id);
+      if (error) throw new Error(error.message);
+    }
+  }
+  return holds;
+}
+
+/**
+ * An organisation extends the hold on one course's seats nobody has taken up yet. One flat
+ * admin fee covers all of them. With a fee this starts a Payfast checkout (the holds move once
+ * the payment is confirmed); with no fee it extends straight away.
+ */
+export async function holdExtensionCheckout(
+  user: AppUser,
+  courseId: string,
+  origin: string,
+): Promise<{ free: true } | { free: false; url: string; fields: PayfastFields; orderId: string }> {
+  assertOrgPermission(user, "buy_seats");
+  if (!user.organisationId) throw new Error("Only an organisation admin can extend a seat hold");
+  if (!user.emailConfirmed) throw new Error("Confirm your email before paying. Use the link we sent you.");
+  const pools = await heldPools(user.organisationId, courseId);
+  if (pools.length === 0) throw new Error("No seats on this course are waiting to be taken up, so there's nothing to hold.");
+  const config = await settings();
+  const course = await courseById(courseId);
+  const fee = config.hold_extension_fee_cents;
+  const months = config.hold_extension_months;
+  const free = fee === 0;
+  const { data: order, error } = await admin()
+    .from("orders")
+    .insert({
+      payer_user_id: user.id,
+      organisation_id: user.organisationId,
+      course_id: courseId,
+      type: "hold_extension",
+      quantity: 1,
+      unit_amount_cents: fee,
+      amount_cents: fee,
+      refund_percent: course.refund_percent,
+      access_months: null,
+      // A free extension needs no payment or invoice.
+      ...(free ? { status: "paid", invoice_status: "complete" } : {}),
+      metadata: {
+        poolIds: pools.map((pool) => pool.id),
+        months,
+        unused: pools.reduce((sum, pool) => sum + pool.unused, 0),
+        waiting: pools.reduce((sum, pool) => sum + pool.waiting, 0),
+      },
+    })
+    .select("*")
+    .single();
+  if (error || !order) throw new Error(error?.message ?? "Could not start the extension");
+  if (free) {
+    await applyHoldExtension(order as Order);
+    await admin().from("orders").update({ provision_status: "complete" }).eq("id", order.id);
+    return { free: true };
+  }
+  const fields = checkoutFields(order as Order, course, user, origin, "/client?tab=seats&paid=1");
+  return { free: false, url: payfastProcessUrl(), fields, orderId: order.id };
+}
+
+async function applyHoldExtension(order: Order): Promise<void> {
+  const poolIds = order.metadata.poolIds ?? [];
+  if (poolIds.length === 0) throw new Error("Hold extension has no seat purchases");
+  await extendPools(poolIds, order.metadata.months ?? 1, order.payer_user_id, order.id);
+}
+
+export type AdminHoldRequest = {
+  id: string;
+  createdAt: string;
+  organisation: string;
+  courseTitle: string;
+  unused: number;
+  waiting: number;
+  months: number;
+  feeCents: number;
+  status: string;
+  provisionStatus: string;
+  newHoldUntil: string | null;
+};
+
+export type AdminHoldPool = {
+  id: string;
+  organisation: string;
+  courseTitle: string;
+  seatsPurchased: number;
+  unused: number;
+  waiting: number;
+  holdUntil: string;
+};
+
+/** The admin Seats tab: organisations' hold extension requests, and the seat purchases still holding seats. */
+export async function adminHolds(): Promise<{ requests: AdminHoldRequest[]; pools: AdminHoldPool[] }> {
+  const [{ data: orders }, { data: pools }] = await Promise.all([
+    admin().from("orders").select("*").eq("type", "hold_extension").order("created_at", { ascending: false }).limit(100),
+    admin().from("seat_pools").select("*").order("hold_until").limit(300),
+  ]);
+  const poolIds = (pools ?? []).map((pool) => pool.id as string);
+  const orderIds = (orders ?? []).map((order) => order.id as string);
+  const [{ data: invited }, { data: audits }, { data: orgs }, { data: courses }] = await Promise.all([
+    poolIds.length ? admin().from("seat_assignments").select("seat_pool_id").in("seat_pool_id", poolIds).eq("status", "invited") : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    orderIds.length
+      ? admin().from("audit_log").select("detail").eq("action", "seat_hold_extended").in("detail->>orderId", orderIds)
+      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    admin().from("organisations").select("id, name"),
+    admin().from("courses").select("id, title"),
+  ]);
+  const orgName = new Map((orgs ?? []).map((org) => [org.id as string, org.name as string]));
+  const courseTitle = new Map((courses ?? []).map((course) => [course.id as string, course.title as string]));
+  const waitingIn = new Map<string, number>();
+  for (const row of invited ?? []) waitingIn.set(row.seat_pool_id as string, (waitingIn.get(row.seat_pool_id as string) ?? 0) + 1);
+  const newHold = new Map<string, string>();
+  for (const row of audits ?? []) {
+    const detail = row.detail as { orderId?: string; holds?: Record<string, string> };
+    const dates = Object.values(detail.holds ?? {}).sort();
+    if (detail.orderId && dates.length) newHold.set(detail.orderId, dates[0]);
+  }
+  return {
+    requests: ((orders ?? []) as (Order & { created_at: string })[]).map((order) => ({
+      id: order.id,
+      createdAt: order.created_at,
+      organisation: orgName.get(order.organisation_id ?? "") ?? "Organisation",
+      courseTitle: courseTitle.get(order.course_id) ?? "Course",
+      unused: order.metadata.unused ?? 0,
+      waiting: order.metadata.waiting ?? 0,
+      months: order.metadata.months ?? 1,
+      feeCents: order.amount_cents,
+      status: order.status,
+      provisionStatus: order.provision_status,
+      newHoldUntil: newHold.get(order.id) ?? null,
+    })),
+    pools: (pools ?? [])
+      .map((pool) => ({
+        id: pool.id as string,
+        organisation: orgName.get(pool.organisation_id as string) ?? "Organisation",
+        courseTitle: courseTitle.get(pool.course_id as string) ?? "Course",
+        seatsPurchased: pool.seats_purchased as number,
+        unused: pool.seats_left as number,
+        waiting: waitingIn.get(pool.id as string) ?? 0,
+        holdUntil: pool.hold_until as string,
+      }))
+      .filter((pool) => pool.unused + pool.waiting > 0),
+  };
+}
+
+/** What the Terms say about seat holds, from the current settings. */
+export async function seatHoldTerms(): Promise<{ holdMonths: number; feeCents: number; extensionMonths: number }> {
+  const config = await settings();
+  return { holdMonths: config.seat_hold_months, feeCents: config.hold_extension_fee_cents, extensionMonths: config.hold_extension_months };
+}
+
 export async function extendHold(poolId: string, months: number): Promise<void> {
   const { data: pool } = await admin().from("seat_pools").select("hold_until").eq("id", poolId).single();
   if (!pool) throw new Error("Seat purchase not found");
-  const next = addMonths(new Date(pool.hold_until as string), months);
+  const next = nextHoldUntil(new Date(pool.hold_until as string), months, new Date());
   await admin().from("seat_pools").update({ hold_until: next.toISOString() }).eq("id", poolId);
 }
 

@@ -2,18 +2,23 @@ import Link from "next/link";
 import { PublicFooter } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
 import { PageHero } from "@/components/ui";
-import { refundAdminFeeCents } from "@/lib/commerce";
+import { refundAdminFeeCents, seatHoldTerms } from "@/lib/commerce";
 import { isSupabaseConfigured } from "@/lib/db";
 import { refundQuote } from "@/lib/refund-math";
 
-// Rendered on each visit, so the refund admin fee below is always the one set in the admin profile.
+// Rendered on each visit, so the fees and hold lengths below are always the ones set in the admin profile.
 export const dynamic = "force-dynamic";
 
 const money = (cents: number) =>
   `R${(cents / 100).toLocaleString("en-ZA", { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
 
 export default async function TermsPage() {
-  const fee = isSupabaseConfigured() ? await refundAdminFeeCents().catch(() => 0) : 0;
+  const configured = isSupabaseConfigured();
+  const [fee, hold] = await Promise.all([
+    configured ? refundAdminFeeCents().catch(() => 0) : 0,
+    configured ? seatHoldTerms().catch(() => null) : null,
+  ]);
+  const months = (count: number) => `${count} ${count === 1 ? "month" : "months"}`;
   // A worked example using the current fee.
   const example = { paidCents: 782000, monthPriceCents: 150000, monthsUsed: 2 };
   const refund = refundQuote({ ...example, adminFeeCents: fee }).refundableCents;
@@ -38,11 +43,45 @@ export default async function TermsPage() {
               </p>
             </section>
 
-            <section aria-labelledby="seats-heading" className="grid gap-3">
+            <section id="seats" aria-labelledby="seats-heading" className="grid scroll-mt-24 gap-3">
               <h2 id="seats-heading" className="text-2xl font-semibold text-navy">
-                Organisation seats
+                Organisation seats and seat holds
               </h2>
-              <p>Unused seats must be accepted before the hold date on the purchase. After that they lapse.</p>
+              <p>
+                Seats an organisation buys are held for it until a hold date
+                {hold ? `, ${months(hold.holdMonths)} after the purchase` : ""}. The hold date is shown on the Seats tab of the organisation
+                portal.
+              </p>
+              <p>
+                A seat must be accepted before its hold date. After that, seats that were never assigned can no longer be given out, and invitations
+                that have not been accepted lapse. Seats that were already accepted are not affected: those learners keep their access for the
+                course&apos;s full access period.
+              </p>
+              <h3 className="text-xl font-semibold text-navy">Extending a seat hold</h3>
+              <ul className="list-disc space-y-2 pl-6">
+                <li>
+                  An organisation admin with the Buy seats permission can extend the hold for a course from the Seats tab
+                  {hold ? `, by ${months(hold.extensionMonths)} each time` : ""}.
+                </li>
+                <li>
+                  An extension covers every seat for that course that has not been taken up yet: seats never assigned, and seats invited but not yet
+                  accepted. Accepted seats are not part of it.
+                </li>
+                <li>
+                  {hold && hold.feeCents ? (
+                    <>
+                      Each extension costs a once-off admin fee of <strong>{money(hold.feeCents)}</strong>, however many seats it covers. It is paid
+                      through Payfast, and the new hold date applies once the payment is confirmed. The fee is not refundable.
+                    </>
+                  ) : (
+                    <>
+                      Extensions currently carry no fee. If an admin fee is introduced, it is shown here and on the Seats tab before you extend, and
+                      it is charged once per extension, however many seats it covers.
+                    </>
+                  )}
+                </li>
+                <li>A hold that is still running is extended from its current hold date. A hold that has lapsed is extended from the day you extend it.</li>
+              </ul>
             </section>
 
             <section id="refunds" aria-labelledby="refunds-heading" className="grid scroll-mt-24 gap-3">

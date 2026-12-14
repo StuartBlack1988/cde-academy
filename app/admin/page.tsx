@@ -12,7 +12,7 @@ import { ConnectionsPanel } from "@/components/admin-connections";
 import { checkConnections } from "@/lib/connections";
 import { crudOverview } from "@/lib/crud";
 import { sourcesReport } from "@/lib/referrals";
-import { adminHome, adminRefunds, adminSeats, adminUserDetail, type AdminOrderView, type AdminRefund, type AdminSeat } from "@/lib/commerce";
+import { adminHolds, adminHome, adminRefunds, adminSeats, adminUserDetail, type AdminHoldPool, type AdminHoldRequest, type AdminOrderView, type AdminRefund, type AdminSeat } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
 import { Completion, LmsBadge, seatDate } from "@/components/seats";
 import { StatusBadge, TableWrap, humanise } from "@/components/ui";
@@ -26,18 +26,24 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   if (!user) redirect("/login");
   if (!user.roles.includes("admin")) redirect("/choose-portal");
   const query = await searchParams;
-  // The Settings tab became Connections; its settings moved to the admin section of the profile.
-  if (query.tab === "settings") redirect(query.xero ? "/admin?tab=connections&xero=connected" : "/admin?tab=connections");
+  // Settings, Connections and CRUD are now one System tab; old links (e.g. emailed CRUD run links) still land there.
+  if (query.tab === "settings" || query.tab === "connections" || query.tab === "crud") {
+    const next = new URLSearchParams({ tab: "system" });
+    if (query.xero) next.set("xero", "connected");
+    if (query.run) next.set("run", query.run);
+    redirect(`/admin?${next}${query.run ? "#run-details" : ""}`);
+  }
   const tab = query.tab ?? "courses";
   const editing = tab === "users" && query.user && uuid.test(query.user) ? query.user : null;
   const day = /^\d{4}-\d{2}-\d{2}$/;
   const defaultRange = sourceRanges()[2];
   const from = query.from && day.test(query.from) ? query.from : defaultRange.from;
   const to = query.to && day.test(query.to) ? query.to : defaultRange.to;
-  const [data, seats, crud, person, refunds, sources] = await Promise.all([
+  const [data, seats, holds, crud, person, refunds, sources] = await Promise.all([
     adminHome(),
     tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[]),
-    tab === "crud" ? crudOverview() : Promise.resolve(null),
+    tab === "seats" ? adminHolds() : Promise.resolve(null),
+    tab === "system" ? crudOverview() : Promise.resolve(null),
     editing ? adminUserDetail(editing) : Promise.resolve(null),
     tab === "refunds" ? adminRefunds() : Promise.resolve([] as AdminRefund[]),
     tab === "sources" ? sourcesReport(from <= to ? from : to, from <= to ? to : from) : Promise.resolve(null),
@@ -49,7 +55,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
         {tab === "courses" ? <CoursesPanel courses={courses} /> : null}
-        {tab === "connections" ? <ConnectionsPanel initial={await checkConnections()} xeroJustConnected={Boolean(query.xero)} /> : null}
+        {tab === "system" ? <ConnectionsPanel initial={await checkConnections()} xeroJustConnected={Boolean(query.xero)} /> : null}
         {tab === "orders" ? (
           <section className="card">
             <h2 className="mb-4 text-xl font-semibold text-navy">Orders</h2>
@@ -92,18 +98,9 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
               </tbody>
             </table>
             </TableWrap>
-            <h3 className="mt-6 font-semibold">Extend a seat hold</h3>
-            {(data.pools as { id: string; hold_until: string; seats_left: number }[]).map((pool) => (
-              <p key={pool.id}>
-                {pool.id.slice(0, 8)} · {pool.seats_left} left · until {new Date(pool.hold_until).toLocaleDateString("en-ZA")}
-              </p>
-            ))}
-            <ActionForm endpoint="/api/admin" body={{ action: "hold" }} label="Extend hold" resetOnSuccess>
-              <Field scope="hold" name="poolId" label="Seat pool id" />
-              <Field scope="hold" name="months" label="Extra months" defaultValue="1" />
-            </ActionForm>
           </section>
         ) : null}
+        {tab === "seats" && holds ? <HoldsPanel requests={holds.requests} pools={holds.pools} /> : null}
         {tab === "seats" ? <SeatsPanel seats={seats} /> : null}
         {crud ? <CrudPanel {...crud} openRunId={query.run} /> : null}
         {tab === "refunds" ? <RefundsPanel refunds={refunds} /> : null}
@@ -147,6 +144,118 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
         ) : null}
       </main>
     </>
+  );
+}
+
+const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" });
+
+function HoldsPanel({ requests, pools }: { requests: AdminHoldRequest[]; pools: AdminHoldPool[] }) {
+  return (
+    <section className="card grid gap-6">
+      <div className="grid gap-3">
+        <div>
+          <h2 className="text-xl font-semibold text-navy">Seat hold extension requests</h2>
+          <p className="text-sm text-ink/75">
+            Organisations extending the hold on a course&apos;s seats nobody has taken up yet, newest first. The fee is set in your profile&apos;s
+            admin section and covers all the seats in one request.
+          </p>
+        </div>
+        {requests.length === 0 ? (
+          <p>No organisation has asked to extend a seat hold yet.</p>
+        ) : (
+          <TableWrap label="Seat hold extension requests">
+            <table>
+              <thead>
+                <tr>
+                  <th>Requested</th>
+                  <th>Organisation</th>
+                  <th>Course</th>
+                  <th>Seats covered</th>
+                  <th className="num">Fee</th>
+                  <th>Payment</th>
+                  <th>New hold date</th>
+                </tr>
+              </thead>
+              <tbody>
+                {requests.map((request) => (
+                  <tr key={request.id}>
+                    <td className="whitespace-nowrap">{shortDate(request.createdAt)}</td>
+                    <td>{request.organisation}</td>
+                    <td className="min-w-48 !whitespace-normal">{request.courseTitle}</td>
+                    <td className="!whitespace-normal">
+                      {request.unused + request.waiting} seats
+                      <div className="text-xs text-ink/70">
+                        {request.unused} not assigned · {request.waiting} awaiting acceptance · +{request.months} months
+                      </div>
+                    </td>
+                    <td className="num">{request.feeCents ? rands(request.feeCents) : "Free"}</td>
+                    <td>
+                      {request.feeCents ? <StatusBadge status={request.status} prefix="Payment" /> : <span className="text-ink/70">Not needed</span>}
+                    </td>
+                    <td className="whitespace-nowrap">
+                      {request.newHoldUntil ? shortDate(request.newHoldUntil) : request.status === "paid" ? <StatusBadge status={request.provisionStatus} prefix="Extension" /> : <span className="text-ink/60">—</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+        )}
+      </div>
+      <div className="grid gap-3">
+        <div>
+          <h3 className="text-lg font-semibold text-navy">Extend a seat hold</h3>
+          <p className="text-sm text-ink/75">
+            Seat purchases that still hold seats nobody has taken up, soonest to lapse first. Extending here is free for the organisation: a
+            running hold moves on from its end date, a lapsed one from today.
+          </p>
+        </div>
+        {pools.length === 0 ? (
+          <p>No seat purchase is holding unaccepted seats.</p>
+        ) : (
+          <TableWrap label="Seat purchases on hold">
+            <table className="compact">
+              <thead>
+                <tr>
+                  <th>Organisation</th>
+                  <th>Course</th>
+                  <th className="num">Not assigned</th>
+                  <th className="num">Awaiting acceptance</th>
+                  <th>Held until</th>
+                  <th><span className="sr-only">Extend</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {pools.map((pool) => (
+                  <tr key={pool.id}>
+                    <td>{pool.organisation}</td>
+                    <td className="min-w-48 !whitespace-normal">
+                      {pool.courseTitle}
+                      <div className="text-xs text-ink/70">{pool.seatsPurchased} seats bought</div>
+                    </td>
+                    <td className="num">{pool.unused}</td>
+                    <td className="num">{pool.waiting}</td>
+                    <td className="whitespace-nowrap">
+                      {shortDate(pool.holdUntil)}
+                      {new Date(pool.holdUntil).getTime() <= Date.now() ? (
+                        <div className="mt-1">
+                          <StatusBadge status="lapsed" prefix="Hold" />
+                        </div>
+                      ) : null}
+                    </td>
+                    <td>
+                      <ActionForm endpoint="/api/admin" body={{ action: "hold", poolId: pool.id }} label="Extend" pendingLabel="Extending…" variant="secondary" compact>
+                        <Field scope={`hold-${pool.id}`} name="months" label="Months" defaultValue="3" />
+                      </ActionForm>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+        )}
+      </div>
+    </section>
   );
 }
 

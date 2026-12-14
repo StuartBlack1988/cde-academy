@@ -86,8 +86,7 @@ const portalLinks: Record<Portal, [string, string][]> = {
     ["?tab=refunds", "Refunds"],
     ["?tab=sources", "Sources"],
     ["?tab=users", "Users"],
-    ["?tab=crud", "CRUD"],
-    ["?tab=connections", "Connections"],
+    ["?tab=system", "System"],
   ],
   student: [
     ["?tab=my-courses", "My courses"],

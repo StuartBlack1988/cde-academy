@@ -61,6 +61,8 @@ const bodySchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("platform-settings"),
     seatHoldMonths: z.number().int(),
+    holdExtensionFeeCents: z.number().int(),
+    holdExtensionMonths: z.number().int(),
     clearingCode: z.string().max(20),
     salesTaxType: z.string().max(60).optional(),
   }),

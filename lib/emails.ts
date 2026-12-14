@@ -337,6 +337,7 @@ const orderTypeLabels: Record<string, string> = {
   seat_purchase: "Course seats",
   individual_extension: "Access extension",
   org_extension: "Access extension for learners",
+  hold_extension: "Seat hold extension",
 };
 
 export function paymentReceivedEmail(input: {
@@ -355,6 +356,8 @@ export function paymentReceivedEmail(input: {
         ? "The extra time has been added to your learners' access."
         : input.orderType === "individual_extension"
           ? "The extra time has been added to your access."
+          : input.orderType === "hold_extension"
+            ? "Your unused seats are held for longer. The new date is on the Seats tab of the organisation portal."
           : "Your course is ready. Open the student portal to start.";
   const base = siteUrl(input.origin);
   return layout({
@@ -525,7 +528,7 @@ export function noticeEmail(input: { subject: string; heading: string; message: 
   });
 }
 
-// ---- Background jobs (admin portal, CRUD tab) ----
+// ---- Background jobs (admin portal, System tab) ----
 
 export type CrudCounts = { checked: number; created: number; updated: number; deleted: number; flagged: number; failed: number };
 
@@ -562,7 +565,7 @@ export function crudFailureEmail(input: {
   /** The first few failures, already in plain words. */
   items?: string[];
   moreItems?: number;
-  /** Link to the run in the admin portal's CRUD tab. */
+  /** Link to the run in the admin portal's System tab. */
   url: string | null;
 }): Email {
   const day = formatDate(`${input.runDate}T12:00:00Z`);
@@ -585,8 +588,8 @@ export function crudFailureEmail(input: {
       ...(items.length
         ? [p(`What failed${input.moreItems ? ` (first ${items.length} of ${items.length + input.moreItems})` : ""}:`), ...items.map((item) => p(`• ${item}`))]
         : []),
-      ...(input.url ? [button("View in CRUD tab", input.url)] : []),
-      note("The job runs again tonight at midnight. To try now, use Run now on the CRUD tab of the admin portal."),
+      ...(input.url ? [button("View in the System tab", input.url)] : []),
+      note("The job runs again tonight at midnight. To try now, use Run now on the System tab of the admin portal."),
     ],
   });
 }
@@ -601,7 +604,7 @@ export function crudRecoveredEmail(input: { jobLabel: string; runDate: string; a
     blocks: [
       p(`${input.jobLabel} ran successfully after the earlier failure. Nothing more needs doing.`),
       crudFacts({ jobLabel: input.jobLabel, runDate: input.runDate, status: "Success", attempt: input.attempt, counts: input.counts }),
-      ...(input.url ? [button("View in CRUD tab", input.url)] : []),
+      ...(input.url ? [button("View in the System tab", input.url)] : []),
     ],
   });
 }

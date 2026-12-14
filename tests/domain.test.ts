@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd } from "../lib/access.ts";
+import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, holdFeeProblem, nextAccessEnd, nextHoldUntil } from "../lib/access.ts";
 import { cleanPermissions, coverageProblem, permissionsOnlyHeldBy } from "../lib/org-permissions.ts";
 import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds } from "../lib/refund-math.ts";
 import { payfastSignature } from "../lib/payfast.ts";
@@ -241,5 +241,22 @@ describe("deleted accounts", () => {
     };
     assert.equal(decideAccess(snapshot, new Date("2026-01-01")), "refuse");
     assert.equal(canExtend(snapshot), false);
+  });
+});
+
+describe("seat hold extensions", () => {
+  const now = new Date("2026-12-14T10:00:00Z");
+  it("extends a running hold from its end date", () => {
+    assert.equal(nextHoldUntil(new Date("2027-01-31T10:00:00Z"), 3, now).toISOString(), addMonths(new Date("2027-01-31T10:00:00Z"), 3).toISOString());
+  });
+  it("extends a lapsed hold from today, so the full extension is usable", () => {
+    assert.equal(nextHoldUntil(new Date("2026-11-01T10:00:00Z"), 3, now).toISOString(), addMonths(now, 3).toISOString());
+  });
+  it("allows a free extension or a fee of at least R5", () => {
+    assert.equal(holdFeeProblem(0), null);
+    assert.equal(holdFeeProblem(500), null);
+    assert.match(holdFeeProblem(499) ?? "", /R5/);
+    assert.ok(holdFeeProblem(-1));
+    assert.ok(holdFeeProblem(12.5));
   });
 });

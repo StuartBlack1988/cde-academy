@@ -509,6 +509,8 @@ export function PlatformSettingsForm({ settings }: { settings: import("@/lib/pro
           await action.run({
             action: "platform-settings",
             seatHoldMonths: Number(data.get("seatHoldMonths")),
+            holdExtensionFeeCents: Math.round(Number(String(data.get("holdFee") ?? "0").replace(/[\s,]/g, "")) * 100),
+            holdExtensionMonths: Number(data.get("holdExtensionMonths")),
             clearingCode: String(data.get("clearingCode") ?? ""),
             salesTaxType: settings.taxRates.length ? String(data.get("salesTaxType") ?? "") || undefined : undefined,
           });
@@ -520,6 +522,37 @@ export function PlatformSettingsForm({ settings }: { settings: import("@/lib/pro
             <input id="seat-hold" name="seatHoldMonths" type="number" min={1} max={60} required defaultValue={settings.seatHoldMonths} aria-describedby="seat-hold-hint" />
             <p id="seat-hold-hint" className="mt-1 text-sm text-ink/70">
               How long an organisation&apos;s bought seats wait to be accepted before unused ones lapse.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="hold-fee">Hold extension fee (R)</label>
+            <input
+              id="hold-fee"
+              name="holdFee"
+              inputMode="decimal"
+              required
+              defaultValue={(settings.holdExtensionFeeCents / 100).toFixed(2)}
+              aria-describedby="hold-fee-hint"
+            />
+            <p id="hold-fee-hint" className="mt-1 text-sm text-ink/70">
+              The admin fee an organisation pays through Payfast to extend the hold on a seat purchase. Use 0 for free extensions; otherwise at
+              least R5 (Payfast&apos;s minimum).
+            </p>
+          </div>
+          <div>
+            <label htmlFor="hold-extension-months">Hold extension length (months)</label>
+            <input
+              id="hold-extension-months"
+              name="holdExtensionMonths"
+              type="number"
+              min={1}
+              max={24}
+              required
+              defaultValue={settings.holdExtensionMonths}
+              aria-describedby="hold-extension-months-hint"
+            />
+            <p id="hold-extension-months-hint" className="mt-1 text-sm text-ink/70">
+              How much longer each extension holds the unused seats, counted from the current hold date (or today, if it has lapsed).
             </p>
           </div>
           <div>
@@ -559,7 +592,7 @@ export function PlatformSettingsForm({ settings }: { settings: import("@/lib/pro
         </p>
         <p className="text-sm">
           Connect or reconnect Xero, and see whether each outside service is answering, on the Admin portal&apos;s{" "}
-          <a href="/admin?tab=connections">Connections tab</a>.
+          <a href="/admin?tab=system">System tab</a>.
         </p>
       </div>
     </div>

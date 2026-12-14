@@ -2,21 +2,21 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ReferralGate } from "@/components/referral-gate";
 import { PortalHeader, rands } from "@/components/chrome";
-import { ActionForm } from "@/components/pay-form";
+import { ActionForm, PayButton } from "@/components/pay-form";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, ProgressCell, seatDate } from "@/components/seats";
 import { BuySeats, InviteStudents } from "@/components/client-seats";
 import { clientPortal, clientReport } from "@/lib/commerce";
 import { ProgressReportView } from "@/components/progress-report";
 import { viewer } from "@/lib/http";
-import { StatusBadge, TableWrap, humanise } from "@/components/ui";
+import { Notice, StatusBadge, TableWrap, humanise } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
 const TABS = ["seats", "reports", "payments"] as const;
 type Tab = (typeof TABS)[number];
 
-export default async function ClientPage({ searchParams }: { searchParams: Promise<{ tab?: string; buy?: string }> }) {
+export default async function ClientPage({ searchParams }: { searchParams: Promise<{ tab?: string; buy?: string; paid?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
   if (!user.roles.includes("client")) redirect("/choose-portal");
@@ -74,6 +74,97 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
               hint={data.seatSummary.lapsed ? `${data.seatSummary.lapsed} more lapsed unused` : "Ready to invite students"}
             />
           </dl>
+        </section>
+        ) : null}
+        {tab === "seats" && query.paid ? (
+          <Notice tone="success">Thank you. Once Payfast confirms the payment, the new hold date shows below. This usually takes a minute.</Notice>
+        ) : null}
+        {tab === "seats" && data.holds.length ? (
+        <section aria-labelledby="holds-heading" className="card grid gap-4">
+          <div>
+            <h2 id="holds-heading" className="text-xl font-semibold text-navy">
+              Seat holds
+            </h2>
+            <p className="text-sm text-ink/75">
+              Seats nobody has taken up yet (never assigned, or invited but not accepted) are held until the date shown. After that, those invitations
+              lapse and the seats can&apos;t be given out. Seats already accepted aren&apos;t affected.
+            </p>
+            <p className="mt-1 text-sm text-ink/75">
+              You can extend the hold on a course&apos;s seats by {data.holdExtension.months} {data.holdExtension.months === 1 ? "month" : "months"}
+              {data.holdExtension.feeCents
+                ? ` for a once-off admin fee of ${rands(data.holdExtension.feeCents)}, however many seats it covers.`
+                : " at no cost."}{" "}
+              <Link href="/terms#seats">Seat hold terms</Link>
+            </p>
+          </div>
+          <TableWrap label="Seat holds">
+            <table>
+              <thead>
+                <tr>
+                  <th>Course</th>
+                  <th className="num">Not assigned</th>
+                  <th className="num">Awaiting acceptance</th>
+                  <th>Held until</th>
+                  <th>Time left</th>
+                  <th><span className="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.holds.map((hold) => {
+                  const days = Math.ceil((new Date(hold.firstHoldUntil).getTime() - Date.now()) / 86_400_000);
+                  const seats = hold.unused + hold.waiting;
+                  const label = `Extend hold on ${seats} ${seats === 1 ? "seat" : "seats"}`;
+                  return (
+                    <tr key={hold.courseId}>
+                      <td className="font-semibold text-navy">{hold.courseTitle}</td>
+                      <td className="num">{hold.unused}</td>
+                      <td className="num">{hold.waiting}</td>
+                      <td className="whitespace-nowrap">
+                        {seatDate(hold.firstHoldUntil)}
+                        {hold.lastHoldUntil !== hold.firstHoldUntil ? (
+                          <div className="text-xs text-ink/70">Some until {seatDate(hold.lastHoldUntil)}</div>
+                        ) : null}
+                      </td>
+                      <td>
+                        {hold.lapsed ? (
+                          <StatusBadge status="lapsed" prefix="Hold" />
+                        ) : days <= 0 ? (
+                          <span className="text-ink/70">Some lapsed</span>
+                        ) : (
+                          <span className={days <= 30 ? "font-semibold text-amber-800" : ""}>
+                            {days <= 1 ? "Ends today" : days < 60 ? `${days} days` : `About ${Math.round(days / 30)} months`}
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        {can.buy ? (
+                          <div className="flex justify-end">
+                            {data.holdExtension.feeCents ? (
+                              <PayButton
+                                label={`${label} · ${rands(data.holdExtension.feeCents)}`}
+                                endpoint="/api/client"
+                                body={{ action: "extend-hold", courseId: hold.courseId }}
+                                variant="secondary"
+                              />
+                            ) : (
+                              <ActionForm
+                                endpoint="/api/client"
+                                body={{ action: "extend-hold", courseId: hold.courseId }}
+                                label={label}
+                                pendingLabel="Extending…"
+                                variant="secondary"
+                                compact
+                              />
+                            )}
+                          </div>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </TableWrap>
         </section>
         ) : null}
         {tab === "seats" ? (

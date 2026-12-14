@@ -1,3 +1,4 @@
+import { holdFeeProblem } from "./access";
 import { assertOrgPermission, attachOrganisation, loadUser, loadUsers, type AppUser, type Role } from "./accounts";
 import { orgMembers, permissionsOnlyHeldBy, revokeEnrolment, userCourses, type Enrolment, type UserCourse } from "./commerce";
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, coverageProblem, orgPermissionInfo, type OrgPermission } from "./org-permissions";
@@ -313,6 +314,8 @@ export async function platformAdmins(): Promise<{ id: string; name: string; emai
 
 export type PlatformSettingsView = {
   seatHoldMonths: number;
+  holdExtensionFeeCents: number;
+  holdExtensionMonths: number;
   clearingCode: string;
   xeroConnected: boolean;
   paysTax: boolean;
@@ -323,11 +326,13 @@ export type PlatformSettingsView = {
 /** Site-wide settings shown in the admin section of the profile. */
 export async function loadPlatformSettings(): Promise<PlatformSettingsView> {
   const [{ data: settings }, { data: xero }] = await Promise.all([
-    admin().from("platform_settings").select("seat_hold_months, xero_clearing_account_code").eq("id", 1).maybeSingle(),
+    admin().from("platform_settings").select("seat_hold_months, hold_extension_fee_cents, hold_extension_months, xero_clearing_account_code").eq("id", 1).maybeSingle(),
     admin().from("xero_connections").select("pays_tax, sales_tax_type, tax_rates").eq("id", 1).maybeSingle(),
   ]);
   return {
     seatHoldMonths: (settings?.seat_hold_months as number | undefined) ?? 0,
+    holdExtensionFeeCents: (settings?.hold_extension_fee_cents as number | undefined) ?? 0,
+    holdExtensionMonths: (settings?.hold_extension_months as number | undefined) ?? 3,
     clearingCode: (settings?.xero_clearing_account_code as string | null | undefined) ?? "",
     xeroConnected: Boolean(xero),
     paysTax: Boolean(xero?.pays_tax),
@@ -338,18 +343,28 @@ export async function loadPlatformSettings(): Promise<PlatformSettingsView> {
 
 export async function savePlatformSettings(
   user: AppUser,
-  input: { seatHoldMonths: number; clearingCode: string; salesTaxType?: string },
+  input: { seatHoldMonths: number; holdExtensionFeeCents: number; holdExtensionMonths: number; clearingCode: string; salesTaxType?: string },
 ): Promise<void> {
   if (!user.roles.includes("admin")) throw new Error("Admins only");
   if (!Number.isInteger(input.seatHoldMonths) || input.seatHoldMonths < 1 || input.seatHoldMonths > 60) {
     throw new Error("Enter a seat hold from 1 to 60 months.");
   }
+  const feeProblem = holdFeeProblem(input.holdExtensionFeeCents);
+  if (feeProblem) throw new Error(feeProblem);
+  if (!Number.isInteger(input.holdExtensionMonths) || input.holdExtensionMonths < 1 || input.holdExtensionMonths > 24) {
+    throw new Error("A hold extension adds 1 to 24 months.");
+  }
   const code = input.clearingCode.trim();
   if (code && !/^[A-Za-z0-9-]{1,20}$/.test(code)) throw new Error("Enter the Xero account code for Payfast clearing, e.g. 610.");
-  const { error } = await admin().from("platform_settings").update({ seat_hold_months: input.seatHoldMonths, xero_clearing_account_code: code }).eq("id", 1);
+  const { error } = await admin().from("platform_settings").update({
+      seat_hold_months: input.seatHoldMonths,
+      hold_extension_fee_cents: input.holdExtensionFeeCents,
+      hold_extension_months: input.holdExtensionMonths,
+      xero_clearing_account_code: code,
+    }).eq("id", 1);
   if (error) throw new Error(error.message);
   if (input.salesTaxType) await admin().from("xero_connections").update({ sales_tax_type: input.salesTaxType }).eq("id", 1);
-  await admin().from("audit_log").insert({ actor_id: user.id, action: "platform_settings", detail: { seatHoldMonths: input.seatHoldMonths, clearingCode: code, salesTaxType: input.salesTaxType ?? null } });
+  await admin().from("audit_log").insert({ actor_id: user.id, action: "platform_settings", detail: { seatHoldMonths: input.seatHoldMonths, holdExtensionFeeCents: input.holdExtensionFeeCents, holdExtensionMonths: input.holdExtensionMonths, clearingCode: code, salesTaxType: input.salesTaxType ?? null } });
 }
 
 /** Registered people who aren't admins yet, for the "Add an existing user" picker. */

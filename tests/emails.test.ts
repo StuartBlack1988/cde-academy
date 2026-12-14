@@ -65,12 +65,12 @@ describe("CRUD emails", () => {
       runDate: "2026-12-14",
       status: "failed",
       reason: "TalentLMS rejected the API key.",
-      url: "https://site.example/admin?tab=crud&run=abc#run-details",
+      url: "https://site.example/admin?tab=system&run=abc#run-details",
     });
     assert.match(email.subject, /^TalentLMS Sync failed: 14 December 2026$/);
     assert.ok(email.html.includes("TalentLMS rejected the API key."));
-    assert.ok(email.html.includes('href="https://site.example/admin?tab=crud&amp;run=abc#run-details"'));
-    assert.ok(email.text.includes("View in CRUD tab: https://site.example/admin?tab=crud&run=abc#run-details"));
+    assert.ok(email.html.includes('href="https://site.example/admin?tab=system&amp;run=abc#run-details"'));
+    assert.ok(email.text.includes("View in the System tab: https://site.example/admin?tab=system&run=abc#run-details"));
   });
 
   it("counts the errors of a partial run and escapes failure text", () => {

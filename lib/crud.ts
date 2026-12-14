@@ -1,6 +1,6 @@
 // Background "CRUD" jobs that pull data in from other systems, and their run log.
 // Every run writes its own crud_runs row, with the date (SAST) it belongs to and how
-// each course went. Failures email every admin with a link to the admin portal's CRUD tab.
+// each course went. Failures email every admin with a link to the admin portal's System tab.
 //
 // The rules (what to change, when a run counts as failed) are in lib/lms-sync.ts.
 
@@ -384,7 +384,7 @@ type RunRow = {
 
 function crudUrl(runId: string, origin?: string): string | null {
   const base = (process.env.APP_URL || origin || "").replace(/\/$/, "");
-  return base ? `${base}/admin?tab=crud&run=${runId}#run-details` : null;
+  return base ? `${base}/admin?tab=system&run=${runId}#run-details` : null;
 }
 
 /** Emails every admin about a failed, partial or missed run, or a recovery. Records the outcome on the run. */
@@ -451,7 +451,7 @@ async function notifyAdmins(runId: string, origin: string | undefined, previousS
     .eq("id", run.id);
 }
 
-// ---- Admin portal, CRUD tab ----
+// ---- Admin portal, System tab ----
 
 export type CrudItemView = { entity: string; label: string; action: string; message: string; at: string };
 

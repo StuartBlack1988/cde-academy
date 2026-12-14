@@ -20,5 +20,5 @@ export async function GET(request: Request) {
     return NextResponse.redirect(`https://login.xero.com/identity/connect/authorize?${params}`);
   }
   await exchangeXeroCode(code, redirectUri);
-  return NextResponse.redirect(new URL("/admin?tab=connections&xero=connected", request.url));
+  return NextResponse.redirect(new URL("/admin?tab=system&xero=connected", request.url));
 }

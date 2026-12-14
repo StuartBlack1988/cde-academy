@@ -89,7 +89,7 @@ export async function middleware(request: NextRequest) {
       return NextResponse.json({ error: "Sign in required" }, { status: 401 });
     }
     const login = new URL("/login", request.url);
-    // Keep the query too, so links such as /admin?tab=crud&run=… land on the right tab after logging in.
+    // Keep the query too, so links such as /admin?tab=system&run=… land on the right tab after logging in.
     login.searchParams.set("next", pathname + request.nextUrl.search);
     return NextResponse.redirect(login);
   }
