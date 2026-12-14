@@ -1,5 +1,5 @@
 import type { AppUser } from "./accounts";
-import { admin } from "./db";
+import { admin, logIfFailed } from "./db";
 import { internal } from "./errors";
 
 /** One answer to "How did you hear about us?". */
@@ -38,7 +38,7 @@ export async function addReferralSource(user: AppUser, input: { label: string; a
   const sortOrder = (plain.length ? Math.max(...plain.map((source) => source.sortOrder)) : 0) + 10;
   const { error } = await admin().from("referral_sources").insert({ label, asks_detail: input.asksDetail, sort_order: sortOrder });
   if (error) throw internal(error);
-  await admin().from("audit_log").insert({ actor_id: user.id, action: "referral_source_added", detail: { label } });
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "referral_source_added", detail: { label } }), "Audit log");
 }
 
 /** Stops offering an answer. People who already chose it keep their answer in the reports. */
@@ -49,7 +49,7 @@ export async function removeReferralSource(user: AppUser, id: string): Promise<v
   if (current.length < 2) throw new Error("Keep at least one answer.");
   const { error } = await admin().from("referral_sources").update({ active: false }).eq("id", id);
   if (error) throw internal(error);
-  await admin().from("audit_log").insert({ actor_id: user.id, action: "referral_source_removed", detail: { id } });
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "referral_source_removed", detail: { id } }), "Audit log");
 }
 
 /**

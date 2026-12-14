@@ -1,5 +1,5 @@
 import { decryptString, encryptString } from "./crypto";
-import { admin } from "./db";
+import { admin, must } from "./db";
 
 /** An outside service that hasn't answered by then is treated as down, so a hung call can't hold the worker. */
 const OUTBOUND_TIMEOUT_MS = 20_000;
@@ -50,13 +50,17 @@ async function token(): Promise<Token> {
     throw new Error(json.error ?? "Xero token refresh failed");
   }
   if (json.refresh_token) {
-    await admin()
-      .from("xero_connections")
-      .update({
-        refresh_token_ciphertext: encryptString(json.refresh_token),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", 1);
+    // Xero has already retired the old refresh token, so losing this one disconnects Xero.
+    await must(
+      admin()
+        .from("xero_connections")
+        .update({
+          refresh_token_ciphertext: encryptString(json.refresh_token),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", 1),
+      "Could not save the Xero connection",
+    );
   }
   const fresh = {
     accessToken: json.access_token,
@@ -379,7 +383,7 @@ export async function exchangeXeroCode(code: string, redirectUri: string): Promi
   const sales = (rateJson.TaxRates ?? []).filter(
     (rate) => rate.Status === "ACTIVE" && rate.ReportTaxType === "OUTPUT",
   );
-  await admin().from("xero_connections").upsert({
+  await must(admin().from("xero_connections").upsert({
     id: 1,
     refresh_token_ciphertext: encryptString(json.refresh_token),
     tenant_id: tenantId,
@@ -387,7 +391,7 @@ export async function exchangeXeroCode(code: string, redirectUri: string): Promi
     sales_tax_type: sales[0]?.TaxType ?? null,
     tax_rates: sales.map((rate) => ({ name: rate.Name, taxType: rate.TaxType })),
     updated_at: new Date().toISOString(),
-  });
+  }), "Could not save the Xero connection");
 }
 
 

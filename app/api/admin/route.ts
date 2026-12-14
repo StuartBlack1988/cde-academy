@@ -61,6 +61,8 @@ const bodySchema = z.object({
   salesTaxType: z.string().optional(),
   requestId: z.string().uuid().optional(),
   decision: z.enum(["process", "decline"]).optional(),
+  /** What the admin found in Payfast for a refund whose result wasn't known. */
+  payfastOutcome: z.enum(["sent", "not_sent"]).optional(),
   enrolmentId: z.string().uuid().optional(),
   months: z.number().int().positive().max(24).optional(),
   poolId: z.string().uuid().optional(),
@@ -151,7 +153,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
     if (body.action === "refund" && body.requestId && body.decision) {
-      await decideRefund(user, body.requestId, body.decision);
+      await decideRefund(user, body.requestId, body.decision, body.payfastOutcome);
       return NextResponse.json({ ok: true });
     }
     if (body.action === "months" && body.enrolmentId && body.months) {

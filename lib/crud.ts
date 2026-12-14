@@ -8,7 +8,7 @@ import { decideAccess } from "./access";
 import { loadUsers } from "./accounts";
 import { extensionOpen, revokeEnrolment, snapshot, withQueueLock, type Enrolment } from "./commerce";
 import { decryptString, encryptString } from "./crypto";
-import { admin } from "./db";
+import { admin, logIfFailed, must } from "./db";
 import { internal } from "./errors";
 import { systemNotificationRecipients } from "./profile";
 import { crudFailureEmail, crudRecoveredEmail, type CrudCounts } from "./emails";
@@ -66,7 +66,7 @@ export async function startRun(job: string, trigger: CrudTrigger, now = new Date
 type FailedItem = { entity: string; entityId: string | null; courseId?: string | null; action: string; message: string };
 
 async function recordItem(run: RunHandle, item: FailedItem) {
-  await admin().from("crud_run_items").insert({
+  await logIfFailed(admin().from("crud_run_items").insert({
     run_id: run.id,
     attempt: run.attempt,
     entity: item.entity,
@@ -74,7 +74,7 @@ async function recordItem(run: RunHandle, item: FailedItem) {
     course_id: item.courseId ?? null,
     action: item.action,
     message: item.message.slice(0, 1000),
-  });
+  }), "Recording a failed sync item");
 }
 
 async function finishRun(run: RunHandle, status: "success" | "partial" | "failed", counts: Counts, error: string | null, courseResults: CourseResult[]) {
@@ -213,16 +213,16 @@ async function applyAction(action: SyncAction, course: CourseRow, byId: Map<stri
         await enrolTalent(action.talentlmsUserId, course.talentlms_course_id);
         await setTalentUserActive(action.talentlmsUserId, true);
       } catch (error) {
-        await admin().from("enrolments").update({ lms_status: "missing" }).eq("id", action.enrolmentId);
+        await logIfFailed(admin().from("enrolments").update({ lms_status: "missing" }).eq("id", action.enrolmentId), "Recording TalentLMS state");
         throw error;
       }
-      await admin().from("enrolments").update({ lms_status: "enrolled" }).eq("id", action.enrolmentId);
+      await must(admin().from("enrolments").update({ lms_status: "enrolled" }).eq("id", action.enrolmentId));
       counts.created++;
       return;
     }
     case "remove": {
       await removeFromTalentCourse(action.talentlmsUserId, course.talentlms_course_id);
-      await admin().from("enrolments").update({ lms_status: "removed" }).eq("id", action.enrolmentId);
+      await must(admin().from("enrolments").update({ lms_status: "removed" }).eq("id", action.enrolmentId));
       const { data: others } = await admin()
         .from("enrolments")
         .select("id")
@@ -289,7 +289,7 @@ async function resolveDrift(courseId: string, stillFlagged: string[]) {
 async function stampSynced(ids: string[]) {
   const at = new Date().toISOString();
   for (let index = 0; index < ids.length; index += 200) {
-    await admin().from("enrolments").update({ progress_synced_at: at }).in("id", ids.slice(index, index + 200));
+    await logIfFailed(admin().from("enrolments").update({ progress_synced_at: at }).in("id", ids.slice(index, index + 200)), "Stamping progress sync");
   }
 }
 
@@ -327,17 +327,19 @@ export async function checkCrudHealth(origin?: string, now = new Date()): Promis
 
   for (const run of runs) {
     if (isStale(run.status, run.started_at, now)) {
-      await admin()
-        .from("crud_runs")
-        .update({ status: "failed", finished_at: now.toISOString(), error: "Timed out: the run stopped before it finished (most likely the hosting time limit)." })
-        .eq("id", run.id)
-        .eq("status", "running");
+      await must(
+        admin()
+          .from("crud_runs")
+          .update({ status: "failed", finished_at: now.toISOString(), error: "Timed out: the run stopped before it finished (most likely the hosting time limit)." })
+          .eq("id", run.id)
+          .eq("status", "running"),
+      );
     }
   }
 
   const hasEarlier = runs.some((run) => run.run_date < today);
   if (!runs.some((run) => run.run_date === today) && hasEarlier) {
-    await admin().from("crud_runs").insert({
+    await logIfFailed(admin().from("crud_runs").insert({
       job,
       run_date: today,
       status: "missed",
@@ -345,7 +347,7 @@ export async function checkCrudHealth(origin?: string, now = new Date()): Promis
       started_at: now.toISOString(),
       finished_at: now.toISOString(),
       error: "No run was recorded for last night. The scheduled job did not start (check Vercel → Cron Jobs).",
-    });
+    }), "Recording a missed sync");
   }
 
   // Today's and yesterday's runs that still need an alert, e.g. one marked timed out above.
@@ -443,13 +445,13 @@ async function notifyAdmins(runId: string, origin: string | undefined, previousS
     }
   }
   if (recipients.length === 0) errors.push("There are no admins to email.");
-  await admin()
+  await logIfFailed(admin()
     .from("crud_runs")
     .update({
       alerted_at: sent > 0 ? new Date().toISOString() : null,
       alert_error: errors.length ? `${errors.length} of ${Math.max(recipients.length, 1)} alert emails failed: ${errors[0]}` : null,
     })
-    .eq("id", run.id);
+    .eq("id", run.id), "Recording sync alerts");
 }
 
 // ---- Admin portal, System tab ----

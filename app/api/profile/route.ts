@@ -4,7 +4,7 @@ import { handOverPermissions, inviteOrgAdmin, removeOrgAdmin, saveRefundAdminFee
 import { orgPermissionInfo } from "@/lib/org-permissions";
 import { findByEmail, inviteUser } from "@/lib/accounts";
 import { emailHash, normaliseEmail } from "@/lib/crypto";
-import { admin } from "@/lib/db";
+import { admin, logIfFailed } from "@/lib/db";
 import { appOrigin, jsonError, limit, viewer } from "@/lib/http";
 import { ORG_PERMISSIONS } from "@/lib/org-permissions";
 import { addReferralSource, recordReferral, removeReferralSource } from "@/lib/referrals";
@@ -142,7 +142,7 @@ export async function POST(request: Request) {
           );
         }
         const result = await inviteUser({ name: body.name, email: body.email, roles: ["admin"] }, origin);
-        await admin().from("audit_log").insert({ actor_id: user.id, action: "admin_invited", detail: { email_hash: emailHash(normaliseEmail(body.email)) } });
+        await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "admin_invited", detail: { email_hash: emailHash(normaliseEmail(body.email)) } }), "Audit log");
         return NextResponse.json({ message: result.message });
       }
       case "refund-admin-fee":

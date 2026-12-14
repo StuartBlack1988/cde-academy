@@ -3,7 +3,7 @@ import { assertOrgPermission, attachOrganisation, loadUser, loadUsers, type AppU
 import { orgMembers, permissionsOnlyHeldBy, revokeEnrolment, userCourses, type Enrolment, type UserCourse } from "./commerce";
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, coverageProblem, orgPermissionInfo, type OrgPermission } from "./org-permissions";
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomToken } from "./crypto";
-import { admin } from "./db";
+import { admin, logIfFailed, must } from "./db";
 import { internal } from "./errors";
 import { accountDeletedEmail, emailChangedEmail, emailChangeEmail, rolesAddedEmail } from "./emails";
 import { sendMail } from "./mailer";
@@ -102,10 +102,13 @@ export async function requestEmailChange(user: AppUser, email: string, origin: s
 }
 
 export async function cancelEmailChange(user: AppUser): Promise<void> {
-  await admin()
-    .from("profiles")
-    .update({ pending_email_ciphertext: null, pending_email_hash: null, pending_email_token_hash: null, pending_email_expires_at: null })
-    .eq("id", user.id);
+  await must(
+    admin()
+      .from("profiles")
+      .update({ pending_email_ciphertext: null, pending_email_hash: null, pending_email_token_hash: null, pending_email_expires_at: null })
+      .eq("id", user.id),
+    "Could not cancel the email change",
+  );
 }
 
 /** Applies a pending email change from the link in the confirmation email. Works signed in or out. */
@@ -137,7 +140,7 @@ export async function confirmEmailChange(token: string, origin: string): Promise
     })
     .eq("id", userId);
   if (error) throw internal(error);
-  await admin().from("audit_log").insert({ actor_id: userId, action: "email_changed", detail: {} });
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: userId, action: "email_changed", detail: {} }), "Audit log");
   // Tell the old address, so a change the person did not make does not go unnoticed.
   await sendMail({ to: previous, ...emailChangedEmail({ newEmail: next, origin }) }).catch((mailError) =>
     console.error("Email-changed notice failed", mailError),
@@ -171,7 +174,7 @@ export async function addRole(
     const fresh = await loadUser(user.id);
     if (fresh?.organisationId) await updateOrganisation(fresh.organisationId, { billingEmail: input.billingEmail });
   }
-  await admin().from("audit_log").insert({ actor_id: user.id, action: "role_added", detail: { role } });
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "role_added", detail: { role } }), "Audit log");
   return role === "client" ? "Organisation portal added. Your organisation is set up." : "Student portal added.";
 }
 
@@ -189,11 +192,11 @@ export async function removeRole(user: AppUser, role: Role): Promise<string> {
     if (coverageProblem(members, { userId: user.id, permissions: null })) {
       throw new Error(`You are the only admin with ${listPermissions(unique)}. Give ${unique.length === 1 ? "it" : "them"} to another admin before you leave.`);
     }
-    await admin().from("organisation_members").delete().eq("user_id", user.id);
+    await must(admin().from("organisation_members").delete().eq("user_id", user.id), "Could not leave the organisation");
   }
   const { error } = await admin().from("user_roles").delete().eq("user_id", user.id).eq("role", role);
   if (error) throw internal(error);
-  await admin().from("audit_log").insert({ actor_id: user.id, action: "role_removed", detail: { role } });
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "role_removed", detail: { role } }), "Audit log");
   return role === "client" ? "You left the organisation." : "Student portal removed. Your course records are kept.";
 }
 
@@ -324,8 +327,8 @@ export async function savePlatformSettings(
       ...(input.bankCode !== undefined ? { xero_bank_account_code: bank } : {}),
     }).eq("id", 1);
   if (error) throw internal(error);
-  if (input.salesTaxType) await admin().from("xero_connections").update({ sales_tax_type: input.salesTaxType }).eq("id", 1);
-  await admin().from("audit_log").insert({ actor_id: user.id, action: "platform_settings", detail: { seatHoldMonths: input.seatHoldMonths, holdExtensionFeeCents: input.holdExtensionFeeCents, holdExtensionMonths: input.holdExtensionMonths, clearingCode: code, bankCode: bank, salesTaxType: input.salesTaxType ?? null } });
+  if (input.salesTaxType) await must(admin().from("xero_connections").update({ sales_tax_type: input.salesTaxType }).eq("id", 1), "Could not save the tax type");
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "platform_settings", detail: { seatHoldMonths: input.seatHoldMonths, holdExtensionFeeCents: input.holdExtensionFeeCents, holdExtensionMonths: input.holdExtensionMonths, clearingCode: code, bankCode: bank, salesTaxType: input.salesTaxType ?? null } }), "Audit log");
 }
 
 /** Registered people who aren't admins yet, for the "Add an existing user" picker. */
@@ -350,7 +353,7 @@ export async function grantAdmin(actor: AppUser, userId: string, origin: string)
   if (person.roles.includes("admin")) throw new Error(`${person.name} is already an admin.`);
   const { error } = await admin().from("user_roles").insert({ user_id: person.id, role: "admin" });
   if (error) throw internal(error);
-  await admin().from("audit_log").insert({ actor_id: actor.id, action: "admin_granted", detail: { userId: person.id } });
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: actor.id, action: "admin_granted", detail: { userId: person.id } }), "Audit log");
   await sendMail({ to: person.email, ...rolesAddedEmail({ roles: ["admin"], username: person.username, origin }) });
   return `${person.name} is now an admin and has been emailed.`;
 }
@@ -479,8 +482,8 @@ export async function deleteAccount(user: AppUser, confirmation: string, origin:
   for (const enrolment of (open ?? []) as Enrolment[]) await revokeEnrolment(enrolment, "account_deleted");
 
   const placeholder = `deleted-${user.id}@deleted.invalid`;
-  await admin().from("organisation_members").delete().eq("user_id", user.id);
-  await admin().from("user_roles").delete().eq("user_id", user.id);
+  await must(admin().from("organisation_members").delete().eq("user_id", user.id), "Could not delete the account");
+  await must(admin().from("user_roles").delete().eq("user_id", user.id), "Could not delete the account");
   const { error } = await admin()
     .from("profiles")
     .update({
@@ -502,6 +505,6 @@ export async function deleteAccount(user: AppUser, confirmation: string, origin:
   // Close the login: a new email nobody owns, and a ban so existing sessions can't refresh.
   const auth = await admin().auth.admin.updateUserById(user.id, { email: placeholder, ban_duration: "876000h" });
   if (auth.error) throw internal(auth.error);
-  await admin().from("audit_log").insert({ actor_id: user.id, action: "account_deleted", detail: { roles: user.roles } });
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "account_deleted", detail: { roles: user.roles } }), "Audit log");
   await sendMail({ to: user.email, ...accountDeletedEmail({ name: user.name, origin }) }).catch(() => undefined);
 }

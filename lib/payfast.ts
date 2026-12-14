@@ -88,24 +88,54 @@ export async function refundPayfastPayment(pfPaymentId: string, amountCents: num
     { ...headers, amount: String(amountCents) },
     passphrase,
   );
-  const response = await fetch(`${payfastApiUrl()}/refunds/${encodeURIComponent(pfPaymentId)}`, {
-    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
-    method: "POST",
-    headers: {
-      "merchant-id": merchantId,
-      version: "v1",
-      timestamp,
-      signature,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ amount: amountCents }),
-  });
-  if (!response.ok) {
-    const detail = await response.text();
-    throw new Error(`Payfast refund failed (${response.status}): ${detail.slice(0, 300)}`);
+  let response: Response;
+  try {
+    response = await fetch(`${payfastApiUrl()}/refunds/${encodeURIComponent(pfPaymentId)}`, {
+      signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
+      method: "POST",
+      headers: {
+        "merchant-id": merchantId,
+        version: "v1",
+        timestamp,
+        signature,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ amount: amountCents }),
+    });
+  } catch (error) {
+    // A timeout or dropped connection: the request may have reached Payfast and been paid.
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`No answer from Payfast (${reason}); the refund may or may not have gone through`);
   }
-  const json = (await response.json()) as { data?: { pf_refund_id?: string }; pf_refund_id?: string };
-  return json.data?.pf_refund_id ?? json.pf_refund_id ?? pfPaymentId;
+  const text = await response.text().catch(() => "");
+  if (!response.ok) {
+    const message = `Payfast refund failed (${response.status}): ${text.slice(0, 300)}`;
+    if (refundDefinitelyRejected(response.status)) throw new PayfastRefundRejected(message);
+    throw new Error(`${message}; the refund may or may not have gone through`);
+  }
+  // Paid. An answer that can't be read must not make the refund look failed.
+  try {
+    const json = JSON.parse(text) as { data?: { pf_refund_id?: string }; pf_refund_id?: string };
+    return json.data?.pf_refund_id ?? json.pf_refund_id ?? pfPaymentId;
+  } catch {
+    return pfPaymentId;
+  }
+}
+
+/**
+ * Payfast refused the refund, so no money moved and it is safe to send again. Any other failure
+ * (a timeout, a dropped connection, a 5xx) leaves it unknown whether the refund was paid.
+ */
+export class PayfastRefundRejected extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PayfastRefundRejected";
+  }
+}
+
+/** A 4xx means Payfast turned the request down; 408 (timed out) and 5xx leave it unknown. */
+export function refundDefinitelyRejected(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408;
 }
 
 function requiredEnv(name: string): string {

@@ -119,7 +119,10 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                     <td className="whitespace-nowrap">{new Date(order.createdAt).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" })}</td>
                     <td className="num">{rands(order.amountCents)}</td>
                     <td><StatusBadge status={order.status} prefix="Payment" /></td>
-                    <td><StatusBadge status={order.provisionStatus} prefix="Access" /></td>
+                    <td className="!whitespace-normal">
+                      <StatusBadge status={order.provisionStatus} prefix="Access" />
+                      {order.provisionError ? <span className="mt-1 block max-w-xs text-sm text-amber-800">{order.provisionError}</span> : null}
+                    </td>
                     <td>{order.xeroInvoiceId ? <span className="font-mono text-sm">{order.xeroInvoiceId}</span> : <StatusBadge status={order.invoiceStatus} prefix="Invoice" />}</td>
                     <td className="min-w-40 !whitespace-normal align-top">
                       {order.refundedCents ? <span className="block text-sm">Refunded {rands(order.refundedCents)}</span> : null}
@@ -557,7 +560,34 @@ function RefundsPanel({ refunds }: { refunds: AdminRefund[] }) {
                       <StatusBadge status={refund.status} prefix="Refund" />
                     </td>
                     <td>
-                      {refund.status === "requested" || refund.status === "processing" ? (
+                      {refund.payfastCheck ? (
+                        <div className="grid justify-items-end gap-2">
+                          <p className="max-w-xs text-right text-sm text-amber-800" role="status">
+                            Check Payfast: a refund of {rands(refund.payfastCheck.amountCents)} on payment {refund.payfastCheck.pfPaymentId}
+                            {refund.payfastCheck.refundId ? ` (refund ${refund.payfastCheck.refundId})` : ""} was sent on {seatDate(refund.payfastCheck.startedAt)}, but
+                            its result wasn&apos;t saved{refund.payfastCheck.problem ? `: ${refund.payfastCheck.problem}` : ""}.
+                          </p>
+                          <div className="flex flex-wrap justify-end gap-2">
+                            <ActionForm
+                              endpoint="/api/admin"
+                              body={{ action: "refund", requestId: refund.id, decision: "process", payfastOutcome: "sent" }}
+                              label="It was refunded"
+                              pendingLabel="Processing…"
+                              confirmText={`Payfast shows ${rands(refund.payfastCheck.amountCents)} refunded on payment ${refund.payfastCheck.pfPaymentId}? It is recorded as paid and the refund carries on.`}
+                              compact
+                            />
+                            <ActionForm
+                              endpoint="/api/admin"
+                              body={{ action: "refund", requestId: refund.id, decision: "process", payfastOutcome: "not_sent" }}
+                              label="Not refunded: send again"
+                              pendingLabel="Processing…"
+                              confirmText={`Payfast shows no refund on payment ${refund.payfastCheck.pfPaymentId}? ${rands(refund.payfastCheck.amountCents)} is sent through Payfast again.`}
+                              variant="secondary"
+                              compact
+                            />
+                          </div>
+                        </div>
+                      ) : refund.status === "requested" || refund.status === "processing" ? (
                         <div className="flex flex-wrap justify-end gap-2">
                           <ActionForm
                             endpoint="/api/admin"

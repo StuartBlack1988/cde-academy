@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import { admin } from "./db";
+import { admin, logIfFailed, must } from "./db";
 import { internal } from "./errors";
 import {
   decryptString,
@@ -170,15 +170,7 @@ export async function registerAccount(input: {
     throw new Error(created.error?.message ?? "Could not create the account");
   }
   const userId = created.data.user.id;
-  await admin().from("profiles").insert({
-    id: userId,
-    username,
-    name_ciphertext: encryptString(input.name.trim()),
-    email_ciphertext: encryptString(email),
-    email_hash: emailHash(email),
-    email_confirmed: false,
-  });
-  await admin().from("user_roles").insert({ user_id: userId, role: input.role });
+  await createProfile(userId, { username, name: input.name.trim(), email }, [input.role]);
   if (input.role === "client") {
     await attachOrganisation(userId, input.organisationName?.trim() || `${input.name}'s organisation`);
   }
@@ -246,7 +238,10 @@ export async function confirmPassword(input: {
     email_confirm: true,
   });
   if (updated.error) throw new Error(updated.error.message);
-  await admin().from("profiles").update({ email_confirmed: true }).eq("id", verified.data.user.id);
+  await must(
+    admin().from("profiles").update({ email_confirmed: true }).eq("id", verified.data.user.id),
+    "Your password was saved, but confirming your email failed. Use Forgot password to get a new link.",
+  );
   // The password is already saved. A failed confirmation email must not show the person an error.
   await sendMail({ to: verified.data.user.email ?? "", ...passwordSetEmail(input.origin) }).catch((error) =>
     console.error("Password-set confirmation email failed", error),
@@ -254,6 +249,37 @@ export async function confirmPassword(input: {
   const user = await loadUser(verified.data.user.id);
   if (!user) throw new Error("Account not found after the password was set");
   return user;
+}
+
+/**
+ * Saves the profile and roles of a sign-in account that was just created. If either fails, the
+ * sign-in account is deleted again, so no half-made account is left that blocks the email.
+ */
+export async function createProfile(
+  userId: string,
+  person: { username: string; name: string; email: string; emailConfirmed?: boolean },
+  roles: Role[],
+): Promise<void> {
+  try {
+    const { error } = await admin().from("profiles").insert({
+      id: userId,
+      username: person.username,
+      name_ciphertext: encryptString(person.name),
+      email_ciphertext: encryptString(person.email),
+      email_hash: emailHash(person.email),
+      email_confirmed: person.emailConfirmed ?? false,
+    });
+    if (error?.code === "23505" && error.message.includes("username")) throw new Error("That username is taken. Choose another.");
+    if (error) throw internal(error, "Could not create the account");
+    if (roles.length > 0) {
+      await must(admin().from("user_roles").insert(roles.map((role) => ({ user_id: userId, role }))), "Could not create the account");
+    }
+  } catch (error) {
+    // Deleting the auth user also removes the profile and roles (on delete cascade).
+    const removed = await admin().auth.admin.deleteUser(userId);
+    if (removed.error) console.error(`Could not remove half-made account ${userId}: ${removed.error.message}`);
+    throw error;
+  }
 }
 
 async function attachOrganisation(userId: string, name: string): Promise<void> {
@@ -266,11 +292,15 @@ async function attachOrganisation(userId: string, name: string): Promise<void> {
   const { data: org, error } = await admin().from("organisations").insert({ name }).select("id").single();
   if (error || !org) throw internal(error, "Could not create the organisation");
   // Whoever sets the organisation up can do everything, including managing other admins.
-  await admin().from("organisation_members").insert({
+  const { error: memberError } = await admin().from("organisation_members").insert({
     user_id: userId,
     organisation_id: org.id,
     permissions: [...ORG_PERMISSIONS],
   });
+  if (memberError) {
+    await logIfFailed(admin().from("organisations").delete().eq("id", org.id), `Removing unused organisation ${org.id}`);
+    throw internal(memberError, "Could not create the organisation");
+  }
 }
 
 /**
@@ -311,16 +341,7 @@ export async function inviteUser(
   if (created.error || !created.data.user) throw new Error(created.error?.message ?? "Could not create the account");
   const userId = created.data.user.id;
   const username = `${email.split("@")[0].replace(/[^a-z0-9._-]/g, "") || "user"}${userId.slice(0, 4)}`;
-  const { error: profileError } = await admin().from("profiles").insert({
-    id: userId,
-    username,
-    name_ciphertext: encryptString(name),
-    email_ciphertext: encryptString(email),
-    email_hash: emailHash(email),
-    email_confirmed: false,
-  });
-  if (profileError) throw internal(profileError);
-  await admin().from("user_roles").insert(roles.map((role) => ({ user_id: userId, role })));
+  await createProfile(userId, { username, name, email }, roles);
   if (roles.includes("client")) await attachOrganisation(userId, organisation);
   await sendSetPassword(email, name, origin, "invite", { username, roles, organisation: roles.includes("client") ? organisation : undefined });
   return { message: `Invitation sent to ${email}.` };

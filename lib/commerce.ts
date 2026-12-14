@@ -1,11 +1,11 @@
 import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd, nextHoldUntil, type AccessSnapshot } from "./access";
 import { after } from "next/server";
 import { cache } from "react";
-import { assertOrgPermission, loadUser, loadUsers, type AppUser, type Role } from "./accounts";
+import { assertOrgPermission, createProfile, loadUser, loadUsers, type AppUser, type Role } from "./accounts";
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, cleanPermissions, permissionsOnlyHeldBy, coverageProblem, type OrgPermission } from "./org-permissions";
 export { permissionsOnlyHeldBy };
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomPassword, randomToken } from "./crypto";
-import { admin } from "./db";
+import { admin, logIfFailed, must } from "./db";
 import { internal } from "./errors";
 import {
   clientAdminAddedEmail,
@@ -19,7 +19,7 @@ import {
   seatInviteEmail,
 } from "./emails";
 import { sendMail } from "./mailer";
-import { payfastProcessUrl, payfastSignature, refundPayfastPayment, validateItnWithPayfast, zar, type PayfastFields } from "./payfast";
+import { PayfastRefundRejected, payfastProcessUrl, payfastSignature, refundPayfastPayment, validateItnWithPayfast, zar, type PayfastFields } from "./payfast";
 import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds, type RefundPart, type RefundQuote } from "./refund-math";
 import { daysLeft, oldestSync, pace, sortRows, summarise, type ProgressReport, type ReportRow } from "./report";
 import {
@@ -85,6 +85,13 @@ type Order = {
     waiting?: number;
     /** manual_payment: what the payment was for, as it appears on the invoice. */
     description?: string;
+    /**
+     * individual_enrolment paid while the payer was already enrolled on the course (e.g. two
+     * checkouts open at once). Nothing is provisioned; an admin refunds or arranges it.
+     */
+    duplicateOfEnrolmentId?: string;
+    provisionError?: string;
+    invoiceError?: string;
   };
   /** payfast, or how an admin-recorded payment arrived (eft, cash, other). */
   payment_method?: string;
@@ -164,7 +171,7 @@ export async function saveRefundAdminFee(user: AppUser, cents: number): Promise<
   if (!Number.isInteger(cents) || cents < 0 || cents > 10_000_000) throw new Error("Enter a fee from R0 to R100 000.");
   const { error } = await admin().from("platform_settings").update({ refund_admin_fee_cents: cents }).eq("id", 1);
   if (error) throw internal(error);
-  await admin().from("audit_log").insert({ actor_id: user.id, action: "refund_admin_fee", detail: { cents } });
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "refund_admin_fee", detail: { cents } }), "Audit log");
 }
 
 async function courseById(id: string): Promise<Course> {
@@ -394,25 +401,35 @@ async function runQueuePass(): Promise<void> {
     .or("provision_status.neq.complete,invoice_status.neq.complete");
   for (const order of (orders ?? []) as Order[]) {
     await renewQueueLease();
-    if (order.provision_status !== "complete") {
+    // A duplicate purchase waits for an admin; retrying it would change nothing.
+    if (order.provision_status !== "complete" && !order.metadata.duplicateOfEnrolmentId) {
       try {
         await provisionOrder(order);
-        await admin().from("orders").update({ provision_status: "complete" }).eq("id", order.id);
+        await must(admin().from("orders").update({ provision_status: "complete" }).eq("id", order.id));
       } catch (error) {
-        await admin()
-          .from("orders")
-          .update({ provision_status: "failed", metadata: { ...order.metadata, provisionError: messageOf(error) } })
-          .eq("id", order.id);
+        // Kept on `order` too, so an invoicing failure below doesn't write over it.
+        order.metadata =
+          error instanceof DuplicatePurchase
+            ? { ...order.metadata, duplicateOfEnrolmentId: error.enrolmentId, provisionError: error.message }
+            : { ...order.metadata, provisionError: messageOf(error) };
+        await logIfFailed(
+          admin().from("orders").update({ provision_status: "failed", metadata: order.metadata }).eq("id", order.id),
+          `Recording provisioning failure on order ${order.id}`,
+        );
+        if (error instanceof DuplicatePurchase) await notifyDuplicatePurchase(order, error.message);
       }
     }
     if (order.invoice_status !== "complete") {
       try {
         await invoiceOrder(order);
       } catch (error) {
-        await admin()
-          .from("orders")
-          .update({ invoice_status: "failed", metadata: { ...order.metadata, invoiceError: messageOf(error) } })
-          .eq("id", order.id);
+        await logIfFailed(
+          admin()
+            .from("orders")
+            .update({ invoice_status: "failed", metadata: { ...order.metadata, invoiceError: messageOf(error) } })
+            .eq("id", order.id),
+          `Recording invoicing failure on order ${order.id}`,
+        );
       }
     }
   }
@@ -449,7 +466,7 @@ async function provisionOrder(order: Order): Promise<void> {
     const { data: existing } = await admin().from("seat_pools").select("id").eq("order_id", fresh.id).maybeSingle();
     if (!existing) {
       const config = await settings();
-      await admin().from("seat_pools").insert({
+      const { error } = await admin().from("seat_pools").insert({
         organisation_id: fresh.organisation_id,
         course_id: fresh.course_id,
         order_id: fresh.id,
@@ -458,6 +475,8 @@ async function provisionOrder(order: Order): Promise<void> {
         access_months: fresh.access_months,
         hold_until: addMonths(new Date(), config.seat_hold_months).toISOString(),
       });
+      // 23505: a parallel run already created this order's pool (seat_pools_order_once).
+      if (error && error.code !== "23505") throw internal(error, "Could not create the seats");
     }
     return;
   }
@@ -465,6 +484,9 @@ async function provisionOrder(order: Order): Promise<void> {
     const payer = await loadUser(fresh.payer_user_id);
     if (!payer) throw new Error("Payer not found");
     let enrolment = await enrolmentFor(payer.id, fresh.course_id);
+    // Enrolled before this payment (two checkouts opened at once, or a seat taken meanwhile):
+    // the money bought nothing, so it goes to an admin instead of being silently absorbed.
+    if (enrolment && enrolment.order_id !== fresh.id) throw new DuplicatePurchase(enrolment.id, payer.name);
     if (!enrolment) {
       const now = new Date();
       const { data, error } = await admin()
@@ -498,12 +520,48 @@ async function provisionOrder(order: Order): Promise<void> {
   }
 }
 
+/** An individual enrolment paid for by someone already enrolled on the course. */
+class DuplicatePurchase extends Error {
+  constructor(
+    readonly enrolmentId: string,
+    payerName: string,
+  ) {
+    super(`${payerName} was already enrolled on this course when this payment arrived, so it gave them nothing. Refund it (Record refund) or arrange it with them.`);
+    this.name = "DuplicatePurchase";
+  }
+}
+
+/** Tells the admins once, when the worker first finds a duplicate purchase. */
+async function notifyDuplicatePurchase(order: Order, message: string): Promise<void> {
+  try {
+    const course = await courseById(order.course_id);
+    const { systemNotificationRecipients } = await import("./profile");
+    const base = process.env.APP_URL?.trim().replace(/\/$/, "");
+    const detail = `Order ${order.id} for ${course.title} (R${zar(order.amount_cents)}): ${message}`;
+    for (const to of await systemNotificationRecipients()) {
+      await sendMail({
+        to,
+        ...noticeEmail({
+          subject: "Payment for a course the person already has",
+          heading: "Duplicate course payment",
+          message: base ? `${detail} See ${base}/admin?tab=billing.` : detail,
+          origin: base,
+        }),
+      });
+    }
+  } catch (error) {
+    console.error(`Duplicate purchase email for order ${order.id} failed`, error);
+  }
+}
+
 async function ensureLms(enrolment: Enrolment, email: string, name: string): Promise<void> {
   const course = await courseById(enrolment.course_id);
   const talentId = await ensureTalentUser({ email, name, existingId: enrolment.talentlms_user_id });
   await enrolTalent(talentId, course.talentlms_course_id);
   await setTalentUserActive(talentId, true);
-  await admin().from("enrolments").update({ talentlms_user_id: talentId, lms_access: "open", revoke_reason: null, lms_status: "enrolled" }).eq("id", enrolment.id);
+  await must(
+    admin().from("enrolments").update({ talentlms_user_id: talentId, lms_access: "open", revoke_reason: null, lms_status: "enrolled" }).eq("id", enrolment.id),
+  );
 }
 
 async function applyExtension(
@@ -531,11 +589,14 @@ async function applyExtension(
   });
   if (error) throw internal(error);
   if (applied && source === "admin") {
-    await admin().from("audit_log").insert({
-      actor_id: actorId,
-      action: "free_months",
-      detail: { enrolmentId, months },
-    });
+    await logIfFailed(
+      admin().from("audit_log").insert({
+        actor_id: actorId,
+        action: "free_months",
+        detail: { enrolmentId, months },
+      }),
+      "Audit log",
+    );
   }
   // Runs on a retry too, in case TalentLMS failed after the extension was saved.
   const person = await loadUser(enrolment.user_id);
@@ -566,7 +627,7 @@ async function invoiceOrder(order: Order): Promise<void> {
   }
   const contactId = await upsertXeroContact(contactName, to, taxNumber);
   if (fresh.organisation_id) {
-    await admin().from("organisations").update({ xero_contact_id: contactId }).eq("id", fresh.organisation_id);
+    await logIfFailed(admin().from("organisations").update({ xero_contact_id: contactId }).eq("id", fresh.organisation_id), "Saving the Xero contact");
   }
   const manual = (fresh.payment_method ?? "payfast") !== "payfast";
   const description =
@@ -586,7 +647,8 @@ async function invoiceOrder(order: Order): Promise<void> {
       ? { via: "bank", date: fresh.paid_at ?? undefined, reference: fresh.payment_reference ?? undefined }
       : { via: "payfast" },
   });
-  await admin().from("orders").update({ invoice_status: "complete", xero_invoice_id: invoice.invoiceId }).eq("id", fresh.id);
+  // If this fails the next run finds the invoice in Xero by its reference instead of making another.
+  await must(admin().from("orders").update({ invoice_status: "complete", xero_invoice_id: invoice.invoiceId }).eq("id", fresh.id));
   await sendMail({
     to,
     ...paymentReceivedEmail({
@@ -667,25 +729,31 @@ export async function openCourse(user: AppUser, enrolmentId: string, origin: str
   const url = await talentLoginUrl(enrolment.talentlms_user_id, `${origin}/student`);
   // Use starts counting, for refunds, the first time the course is opened.
   if (!enrolment.first_opened_at) {
-    await admin().from("enrolments").update({ first_opened_at: new Date().toISOString() }).eq("id", enrolment.id).is("first_opened_at", null);
+    // Not worth refusing the course over, but it decides refunds, so a failure is logged.
+    await logIfFailed(
+      admin().from("enrolments").update({ first_opened_at: new Date().toISOString() }).eq("id", enrolment.id).is("first_opened_at", null),
+      `Recording first open of enrolment ${enrolment.id}`,
+    );
   }
   return url;
 }
 
 export async function revokeEnrolment(enrolment: Enrolment, reason: "time_ended" | "completed" | "refunded" | "account_deleted"): Promise<void> {
-  await admin()
-    .from("enrolments")
-    .update({
-      lms_access: "revoked",
-      revoke_reason: reason,
-      completed_at: reason === "completed" ? enrolment.completed_at ?? new Date().toISOString() : enrolment.completed_at,
-    })
-    .eq("id", enrolment.id);
+  await must(
+    admin()
+      .from("enrolments")
+      .update({
+        lms_access: "revoked",
+        revoke_reason: reason,
+        completed_at: reason === "completed" ? enrolment.completed_at ?? new Date().toISOString() : enrolment.completed_at,
+      })
+      .eq("id", enrolment.id),
+  );
   const course = await courseById(enrolment.course_id);
   if (!enrolment.talentlms_user_id || !course.talentlms_course_id) return;
   try {
     await removeFromTalentCourse(enrolment.talentlms_user_id, course.talentlms_course_id);
-    await admin().from("enrolments").update({ lms_status: "removed" }).eq("id", enrolment.id);
+    await logIfFailed(admin().from("enrolments").update({ lms_status: "removed" }).eq("id", enrolment.id), "Recording TalentLMS removal");
     const { data: others } = await admin()
       .from("enrolments")
       .select("id")
@@ -793,11 +861,14 @@ export async function requestSeatExtension(user: AppUser, enrolmentId: string, o
     origin,
   });
   await Promise.all(clientAdmins.map((person) => sendMail({ to: person.email, ...email })));
-  await admin().from("audit_log").insert({
-    actor_id: user.id,
-    action: "seat_extension_requested",
-    detail: { enrolmentId, organisationId: enrolment.organisation_id, notified: clientAdmins.length },
-  });
+  await logIfFailed(
+    admin().from("audit_log").insert({
+      actor_id: user.id,
+      action: "seat_extension_requested",
+      detail: { enrolmentId, organisationId: enrolment.organisation_id, notified: clientAdmins.length },
+    }),
+    "Audit log",
+  );
 }
 
 async function syncLearner(userId: string): Promise<void> {
@@ -812,10 +883,12 @@ async function syncLearner(userId: string): Promise<void> {
       try {
         const progress = await talentProgress(row.talentlms_user_id as string, course.talentlms_course_id);
         const completedAt = progress.completed && !row.completed_at ? new Date().toISOString() : row.completed_at;
-        await admin()
-          .from("enrolments")
-          .update({ progress_percent: progress.percent, completed_at: completedAt, progress_synced_at: new Date().toISOString() })
-          .eq("id", row.id);
+        await must(
+          admin()
+            .from("enrolments")
+            .update({ progress_percent: progress.percent, completed_at: completedAt, progress_synced_at: new Date().toISOString() })
+            .eq("id", row.id),
+        );
         const updated = { ...row, completed_at: completedAt, progress_percent: progress.percent };
         const decision = decideAccess(snapshot(updated, await extensionOpen(updated)), new Date());
         if (decision === "revoke_completed" || decision === "revoke_time") {
@@ -928,7 +1001,30 @@ export async function requestRefund(user: AppUser, enrolmentId: string, origin: 
 
 const REFUND_STALE_MS = 10 * 60 * 1000;
 
-export async function decideRefund(adminUser: AppUser, requestId: string, action: "process" | "decline"): Promise<void> {
+/**
+ * A Payfast refund that was sent but whose result isn't saved (refund_requests.payfast_check).
+ * Set before each Payfast call and cleared once the result is saved; while it is set the request
+ * is not processed again until an admin has checked Payfast, so nobody is refunded twice.
+ */
+export type PayfastCheck = {
+  pfPaymentId: string;
+  amountCents: number;
+  startedAt: string;
+  /** Payfast's refund id, when Payfast confirmed the refund but saving it failed. */
+  refundId?: string;
+  /** What went wrong, for the admin. */
+  problem?: string;
+};
+
+/** What an admin found in Payfast for a refund whose result wasn't known. */
+export type PayfastOutcome = "sent" | "not_sent";
+
+export async function decideRefund(
+  adminUser: AppUser,
+  requestId: string,
+  action: "process" | "decline",
+  payfastOutcome?: PayfastOutcome,
+): Promise<void> {
   if (!adminUser.roles.includes("admin")) throw new Error("Admin only");
   const { data } = await admin().from("refund_requests").select("*").eq("id", requestId).single();
   if (!data) throw new Error("Refund request not found");
@@ -936,6 +1032,7 @@ export async function decideRefund(adminUser: AppUser, requestId: string, action
   const payer = await loadUser(data.payer_user_id as string);
   if (!payer) throw new Error("Payer not found");
   if (data.status === "declined") throw new Error("This refund was already declined");
+  const check = (data.payfast_check ?? null) as PayfastCheck | null;
   if (action === "decline") {
     const declined = await admin()
       .from("refund_requests")
@@ -949,21 +1046,53 @@ export async function decideRefund(adminUser: AppUser, requestId: string, action
     );
     return;
   }
+  if (check && !payfastOutcome) {
+    throw new Error(
+      `Check Payfast first: the refund of R${zar(check.amountCents)} on payment ${check.pfPaymentId} may already have gone through. Then say whether it did.`,
+    );
+  }
   const { data: enrolmentRow } = await admin().from("enrolments").select("*").eq("id", data.enrolment_id).single();
   const enrolment = enrolmentRow as Enrolment;
   const parts = await refundPartsFor(payer.id, enrolment);
 
-  // Only one request may process a refund at a time. A request left in "processing"
-  // by a crash can be picked up again after REFUND_STALE_MS.
-  const staleBefore = new Date(Date.now() - REFUND_STALE_MS).toISOString();
-  const claimed = await admin()
-    .from("refund_requests")
-    .update({ status: "processing", processing_started_at: new Date().toISOString() })
-    .eq("id", requestId)
-    .or(
-      `status.eq.requested,and(status.eq.processing,or(processing_started_at.is.null,processing_started_at.lt."${staleBefore}"))`,
-    )
-    .select("*");
+  const now = new Date().toISOString();
+  let claimed;
+  if (check) {
+    // The admin has looked in Payfast. Clearing the check claims the request, so a second
+    // admin answering at the same time finds it gone. "sent" records that refund as done.
+    const before = readSentRefunds(data.payfast_refund_ids).sent;
+    const confirmed =
+      payfastOutcome === "sent"
+        ? [...before, { pfPaymentId: check.pfPaymentId, amountCents: check.amountCents, refundId: check.refundId ?? "confirmed in Payfast by an admin" }]
+        : before;
+    claimed = await admin()
+      .from("refund_requests")
+      .update({ status: "processing", processing_started_at: now, payfast_check: null, payfast_refund_ids: confirmed })
+      .eq("id", requestId)
+      .eq("status", "processing")
+      .not("payfast_check", "is", null)
+      .select("*");
+    if (!claimed.error && claimed.data?.length) {
+      await logIfFailed(
+        admin().from("audit_log").insert({ actor_id: adminUser.id, action: "refund_payfast_checked", detail: { requestId, outcome: payfastOutcome, check } }),
+        "Audit log",
+      );
+    }
+  } else {
+    // Only one request may process a refund at a time. A request left in "processing" by a
+    // crash can be picked up again after REFUND_STALE_MS, but never while a Payfast refund's
+    // result is unknown (payfast_check).
+    const staleBefore = new Date(Date.now() - REFUND_STALE_MS).toISOString();
+    claimed = await admin()
+      .from("refund_requests")
+      .update({ status: "processing", processing_started_at: now })
+      .eq("id", requestId)
+      .is("payfast_check", null)
+      .or(
+        `status.eq.requested,and(status.eq.processing,or(processing_started_at.is.null,processing_started_at.lt."${staleBefore}"))`,
+      )
+      .select("*");
+  }
   if (claimed.error) throw internal(claimed.error);
   const row = claimed.data?.[0];
   if (!row) throw new Error("This refund is already being processed. Refresh in a few minutes.");
@@ -973,30 +1102,44 @@ export async function decideRefund(adminUser: AppUser, requestId: string, action
   const { sent, legacyComplete } = readSentRefunds(row.payfast_refund_ids);
   const toSend = legacyComplete ? [] : remainingRefunds(allocateRefund(parts, data.amount_cents as number), sent);
   for (const part of toSend) {
+    // Written before the call: if this request dies mid-call, the check stops anyone sending it again unseen.
+    const intent: PayfastCheck = { ...part, startedAt: new Date().toISOString() };
+    await must(admin().from("refund_requests").update({ payfast_check: intent }).eq("id", requestId), "Could not start the Payfast refund");
     let refundId: string;
     try {
       refundId = await refundPayfastPayment(part.pfPaymentId, part.amountCents);
     } catch (error) {
-      await admin()
-        .from("refund_requests")
-        .update({ status: "requested", processing_started_at: null })
-        .eq("id", requestId);
-      throw error;
+      if (error instanceof PayfastRefundRejected) {
+        // Payfast turned it down, so no money moved: the request can simply be tried again.
+        await logIfFailed(
+          admin().from("refund_requests").update({ status: "requested", processing_started_at: null, payfast_check: null }).eq("id", requestId),
+          `Resetting refund request ${requestId}`,
+        );
+        throw error;
+      }
+      await logIfFailed(
+        admin().from("refund_requests").update({ payfast_check: { ...intent, problem: messageOf(error) } }).eq("id", requestId),
+        `Recording the Payfast problem on refund request ${requestId}`,
+      );
+      throw new Error(
+        `Payfast didn't confirm the refund of R${zar(part.amountCents)} on payment ${part.pfPaymentId} (${messageOf(error)}). It may have been paid. Check Payfast, then say on this request whether it went through.`,
+      );
     }
     sent.push({ ...part, refundId });
-    const saved = await admin().from("refund_requests").update({ payfast_refund_ids: sent }).eq("id", requestId);
+    const saved = await admin().from("refund_requests").update({ payfast_refund_ids: sent, payfast_check: null }).eq("id", requestId);
     if (saved.error) {
-      // Leave it in "processing" so nobody retries straight away and refunds this payment again.
+      // The check is still set, so this payment isn't refunded again. Note the refund id on it if possible.
+      await logIfFailed(
+        admin().from("refund_requests").update({ payfast_check: { ...intent, refundId, problem: `Refunded in Payfast but not saved: ${saved.error.message}` } }).eq("id", requestId),
+        `Recording Payfast refund ${refundId} on refund request ${requestId}`,
+      );
       throw new Error(
-        `Payfast refund ${refundId} (R${zar(part.amountCents)} on payment ${part.pfPaymentId}) went through but was not saved: ${saved.error.message}. Record it on refund request ${requestId} before retrying.`,
+        `Payfast refund ${refundId} (R${zar(part.amountCents)} on payment ${part.pfPaymentId}) went through but was not saved: ${saved.error.message}. Confirm it as refunded on refund request ${requestId}.`,
       );
     }
   }
   await revokeEnrolment(enrolment, "refunded");
-  await admin()
-    .from("refund_requests")
-    .update({ status: "processed", resolved_at: new Date().toISOString() })
-    .eq("id", requestId);
+  await must(admin().from("refund_requests").update({ status: "processed", resolved_at: new Date().toISOString() }).eq("id", requestId));
   // The refund has gone through. A failed email must not stop the credit note or show the admin an error.
   await sendMail({
     to: payer.email,
@@ -1030,9 +1173,9 @@ async function attachCredit(requestId: string, payer: AppUser, enrolment: Enrolm
       amount: amountCents / 100,
       reference: `refund-${requestId}`,
     });
-    await admin().from("refund_requests").update({ xero_credit_note_id: creditId, credit_status: "complete" }).eq("id", requestId);
+    await must(admin().from("refund_requests").update({ xero_credit_note_id: creditId, credit_status: "complete" }).eq("id", requestId));
   } catch {
-    await admin().from("refund_requests").update({ credit_status: "failed" }).eq("id", requestId);
+    await logIfFailed(admin().from("refund_requests").update({ credit_status: "failed" }).eq("id", requestId), "Recording a credit note failure");
   }
 }
 
@@ -1425,20 +1568,12 @@ export async function acceptSeat(input: {
       email_confirm: true,
     });
     if (created.error || !created.data.user) throw new Error(created.error?.message ?? "Could not create the account");
-    await admin().from("profiles").insert({
-      id: created.data.user.id,
-      username: input.username.trim().toLowerCase(),
-      name_ciphertext: encryptString(name),
-      email_ciphertext: encryptString(email),
-      email_hash: emailHash(email),
-      email_confirmed: true,
-    });
-    await admin().from("user_roles").insert({ user_id: created.data.user.id, role: "student" });
+    await createProfile(created.data.user.id, { username: input.username.trim().toLowerCase(), name, email, emailConfirmed: true }, ["student"]);
     person = await loadUser(created.data.user.id);
   }
   if (!person) throw new Error("Account not found");
   if (!person.roles.includes("student")) {
-    await admin().from("user_roles").insert({ user_id: person.id, role: "student" });
+    await must(admin().from("user_roles").insert({ user_id: person.id, role: "student" }), "Could not accept the seat");
   }
   const already = await enrolmentFor(person.id, seat.course_id as string);
   if (already) throw new Error(enrolledMessage(already.lms_access === "revoked"));
@@ -1457,10 +1592,13 @@ export async function acceptSeat(input: {
     .select("*")
     .single();
   if (error || !enrolment) throw internal(error, "Could not accept the seat");
-  await admin()
-    .from("seat_assignments")
-    .update({ status: "accepted", user_id: person.id, accepted_at: now.toISOString(), token_hash: null })
-    .eq("id", seat.id);
+  await must(
+    admin()
+      .from("seat_assignments")
+      .update({ status: "accepted", user_id: person.id, accepted_at: now.toISOString(), token_hash: null })
+      .eq("id", seat.id),
+    "Could not accept the seat",
+  );
   // The seat order's own status is about creating the pool, not this learner. If
   // TalentLMS fails here, the enrolment stays open without a TalentLMS user and
   // processQueues retries it (retryPendingLms).
@@ -1488,10 +1626,10 @@ export async function inviteOrgAdmin(
   }
   if (existing) {
     if (!existing.roles.includes("client")) {
-      await admin().from("user_roles").insert({ user_id: existing.id, role: "client" });
+      await must(admin().from("user_roles").insert({ user_id: existing.id, role: "client" }), "Could not add the admin");
     }
     if (!existing.organisationId) {
-      await admin().from("organisation_members").insert({ user_id: existing.id, organisation_id: actor.organisationId, permissions });
+      await must(admin().from("organisation_members").insert({ user_id: existing.id, organisation_id: actor.organisationId, permissions }), "Could not add the admin");
     }
     await sendMail({
       to: existing.email,
@@ -1502,16 +1640,11 @@ export async function inviteOrgAdmin(
   const created = await admin().auth.admin.createUser({ email, password: randomPassword(), email_confirm: false });
   if (created.error || !created.data.user) throw new Error(created.error?.message ?? "Could not invite");
   const username = email.split("@")[0].replace(/[^a-z0-9._-]/g, "") + created.data.user.id.slice(0, 4);
-  await admin().from("profiles").insert({
-    id: created.data.user.id,
-    username,
-    name_ciphertext: encryptString(input.name.trim()),
-    email_ciphertext: encryptString(email),
-    email_hash: emailHash(email),
-    email_confirmed: false,
-  });
-  await admin().from("user_roles").insert({ user_id: created.data.user.id, role: "client" });
-  await admin().from("organisation_members").insert({ user_id: created.data.user.id, organisation_id: actor.organisationId, permissions });
+  await createProfile(created.data.user.id, { username, name: input.name.trim(), email }, ["client"]);
+  await must(
+    admin().from("organisation_members").insert({ user_id: created.data.user.id, organisation_id: actor.organisationId, permissions }),
+    "Could not add the admin",
+  );
   const { sendSetPassword } = await import("./accounts");
   await sendSetPassword(email, input.name.trim(), origin, "client-admin-invite", {
     username,
@@ -1534,8 +1667,8 @@ export async function removeOrgAdmin(actor: AppUser, userId: string): Promise<vo
   if (problem) throw new Error(problem);
   const { data: member } = await admin().from("organisation_members").select("user_id").eq("user_id", userId).eq("organisation_id", actor.organisationId).maybeSingle();
   if (!member) throw new Error("That person is not an admin here");
-  await admin().from("organisation_members").delete().eq("user_id", userId);
-  await admin().from("user_roles").delete().eq("user_id", userId).eq("role", "client");
+  await must(admin().from("organisation_members").delete().eq("user_id", userId), "Could not remove the admin");
+  await must(admin().from("user_roles").delete().eq("user_id", userId).eq("role", "client"), "Could not remove the admin");
 }
 
 /** The organisation's admins and what each may do. */
@@ -1555,7 +1688,7 @@ export async function setOrgAdminPermissions(actor: AppUser, userId: string, per
   if (problem) throw new Error(problem);
   const { error } = await admin().from("organisation_members").update({ permissions: next }).eq("user_id", userId).eq("organisation_id", orgId);
   if (error) throw internal(error);
-  await admin().from("audit_log").insert({ actor_id: actor.id, action: "org_permissions", detail: { userId, permissions: next } });
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: actor.id, action: "org_permissions", detail: { userId, permissions: next } }), "Audit log");
 }
 
 /** Before leaving, gives another admin every permission that only the actor holds. */
@@ -1570,7 +1703,7 @@ export async function handOverPermissions(actor: AppUser, userId: string): Promi
   const next = cleanPermissions([...target.permissions, ...given]);
   const { error } = await admin().from("organisation_members").update({ permissions: next }).eq("user_id", userId).eq("organisation_id", orgId);
   if (error) throw internal(error);
-  await admin().from("audit_log").insert({ actor_id: actor.id, action: "org_permissions_handover", detail: { userId, given } });
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: actor.id, action: "org_permissions_handover", detail: { userId, given } }), "Audit log");
   return given;
 }
 
@@ -1578,10 +1711,13 @@ export async function saveBillingEmail(user: AppUser, email: string): Promise<vo
   assertOrgPermission(user, "org_settings");
   if (!user.organisationId) throw new Error("Organisation portal only");
   const normal = normaliseEmail(email);
-  await admin()
-    .from("organisations")
-    .update({ billing_email_ciphertext: encryptString(normal), billing_email_hash: emailHash(normal) })
-    .eq("id", user.organisationId);
+  await must(
+    admin()
+      .from("organisations")
+      .update({ billing_email_ciphertext: encryptString(normal), billing_email_hash: emailHash(normal) })
+      .eq("id", user.organisationId),
+    "Could not save the billing email",
+  );
 }
 
 /** The admin portal's courses, plus the latest orders and people when the open tab shows them. */
@@ -1623,6 +1759,8 @@ export type AdminOrderView = {
   amountCents: number;
   status: string;
   provisionStatus: string;
+  /** Why access couldn't be set up, when it failed (e.g. a duplicate purchase). */
+  provisionError: string | null;
   invoiceStatus: string;
   xeroInvoiceId: string | null;
   /** payfast, eft, cash or other. */
@@ -1704,6 +1842,7 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
       amountCents: order.amount_cents,
       status: order.status,
       provisionStatus: order.provision_status,
+      provisionError: order.provision_status === "failed" ? (order.metadata?.provisionError ?? null) : null,
       invoiceStatus: order.invoice_status,
       xeroInvoiceId: order.xero_invoice_id,
       method: order.payment_method ?? "payfast",
@@ -1736,6 +1875,8 @@ export type AdminRefund = {
   courseTitle: string;
   /** The calculation the student saw; empty for requests made before refunds were worked out by use. */
   quote: Partial<RefundQuote>;
+  /** A Payfast refund whose result isn't known: an admin must check Payfast before processing goes on. */
+  payfastCheck: PayfastCheck | null;
 };
 
 /** Refund requests on the admin Billing tab: newest first, with who asked, for which course, and how the amount was worked out. */
@@ -1766,6 +1907,7 @@ export async function adminRefunds(): Promise<AdminRefund[]> {
       email: person?.email ?? "",
       courseTitle: enrolment ? (courses.get(enrolment.course_id as string)?.title ?? "Unknown course") : "Unknown course",
       quote: (row.quote ?? {}) as Partial<RefundQuote>,
+      payfastCheck: (row.payfast_check ?? null) as PayfastCheck | null,
     };
   });
 }
@@ -2024,12 +2166,15 @@ export async function saveCourse(input: CourseInput & { id: string }): Promise<v
 }
 
 export async function saveSettings(input: { seatHoldMonths: number; clearingCode: string; salesTaxType?: string }): Promise<void> {
-  await admin().from("platform_settings").update({
-    seat_hold_months: input.seatHoldMonths,
-    xero_clearing_account_code: input.clearingCode,
-  }).eq("id", 1);
+  await must(
+    admin().from("platform_settings").update({
+      seat_hold_months: input.seatHoldMonths,
+      xero_clearing_account_code: input.clearingCode,
+    }).eq("id", 1),
+    "Could not save the settings",
+  );
   if (input.salesTaxType) {
-    await admin().from("xero_connections").update({ sales_tax_type: input.salesTaxType }).eq("id", 1);
+    await must(admin().from("xero_connections").update({ sales_tax_type: input.salesTaxType }).eq("id", 1), "Could not save the settings");
   }
 }
 
@@ -2131,7 +2276,7 @@ export async function holdExtensionCheckout(
   if (error || !order) throw internal(error, "Could not start the extension");
   if (free) {
     await applyHoldExtension(order as Order);
-    await admin().from("orders").update({ provision_status: "complete" }).eq("id", order.id);
+    await must(admin().from("orders").update({ provision_status: "complete" }).eq("id", order.id));
     return { free: true };
   }
   const fields = checkoutFields(order as Order, course, user, origin, "/client?tab=seats&paid=1");
@@ -2232,7 +2377,7 @@ export async function extendHold(poolId: string, months: number): Promise<void> 
   const { data: pool } = await admin().from("seat_pools").select("hold_until").eq("id", poolId).single();
   if (!pool) throw new Error("Seat purchase not found");
   const next = nextHoldUntil(new Date(pool.hold_until as string), months, new Date());
-  await admin().from("seat_pools").update({ hold_until: next.toISOString() }).eq("id", poolId);
+  await must(admin().from("seat_pools").update({ hold_until: next.toISOString() }).eq("id", poolId), "Could not extend the hold");
 }
 
 export async function resendSeatInvite(user: AppUser, assignmentId: string, origin: string): Promise<void> {
@@ -2240,7 +2385,7 @@ export async function resendSeatInvite(user: AppUser, assignmentId: string, orig
   const seat = user.organisationId ? await seatInOrg(assignmentId, user.organisationId) : await seatAny(assignmentId);
   if (seat.status !== "invited") throw new Error("That invite is not open");
   const token = randomToken();
-  await admin().from("seat_assignments").update({ token_hash: hashToken(token) }).eq("id", seat.id);
+  await must(admin().from("seat_assignments").update({ token_hash: hashToken(token) }).eq("id", seat.id), "Could not resend the invite");
   const email = decryptString(seat.email_ciphertext);
   const { data: pool } = await admin().from("seat_pools").select("*").eq("id", seat.seat_pool_id).single();
   if (!pool) throw new Error("Seat purchase not found");
@@ -2584,7 +2729,10 @@ export async function recordManualPayment(actor: AppUser, input: ManualPaymentIn
     .select("id")
     .single();
   if (error || !order) throw internal(error, "Could not record the payment");
-  await admin().from("audit_log").insert({ actor_id: actor.id, action: "manual_payment_recorded", detail: { orderId: order.id, kind: input.kind, amountCents: input.amountCents, method: input.method } });
+  await logIfFailed(
+    admin().from("audit_log").insert({ actor_id: actor.id, action: "manual_payment_recorded", detail: { orderId: order.id, kind: input.kind, amountCents: input.amountCents, method: input.method } }),
+    "Audit log",
+  );
   return order.id as string;
 }
 
@@ -2653,7 +2801,10 @@ export async function recordManualRefund(actor: AppUser, input: ManualRefundInpu
       : await admin().from("enrolments").select("*").eq("order_id", order.id).maybeSingle();
     if (enrolment) await revokeEnrolment(enrolment as Enrolment, "refunded");
   }
-  await admin().from("audit_log").insert({ actor_id: actor.id, action: "manual_refund_recorded", detail: { orderId: order.id, refundId: row.id, amountCents: input.amountCents, method: input.method, endAccess: input.endAccess } });
+  await logIfFailed(
+    admin().from("audit_log").insert({ actor_id: actor.id, action: "manual_refund_recorded", detail: { orderId: order.id, refundId: row.id, amountCents: input.amountCents, method: input.method, endAccess: input.endAccess } }),
+    "Audit log",
+  );
   const payer = await loadUser(order.payer_user_id);
   if (payer && !order.organisation_id) {
     await sendMail({ to: payer.email, ...refundProcessedEmail({ amountCents: input.amountCents, forSomeoneElse: false }) }).catch((mailError) =>
@@ -2693,9 +2844,10 @@ async function recordOrderRefundCredits(): Promise<void> {
         reference: `refund-${refund.id}`,
         refund: { via: refund.method === "payfast" ? "payfast" : "bank", date: refund.refunded_at as string, reference: (refund.reference as string | null) ?? undefined },
       });
-      await admin().from("order_refunds").update({ xero_credit_note_id: creditId, credit_status: "complete", credit_error: null }).eq("id", refund.id);
+      // Xero finds the credit note by its reference if this has to be retried.
+      await must(admin().from("order_refunds").update({ xero_credit_note_id: creditId, credit_status: "complete", credit_error: null }).eq("id", refund.id));
     } catch (error) {
-      await admin().from("order_refunds").update({ credit_status: "failed", credit_error: messageOf(error) }).eq("id", refund.id);
+      await logIfFailed(admin().from("order_refunds").update({ credit_status: "failed", credit_error: messageOf(error) }).eq("id", refund.id), "Recording a credit note failure");
     }
   }
 }

@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, holdFeeProblem, nextAccessEnd, nextHoldUntil } from "../lib/access.ts";
 import { cleanPermissions, coverageProblem, permissionsOnlyHeldBy } from "../lib/org-permissions.ts";
 import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds } from "../lib/refund-math.ts";
-import { payfastSignature } from "../lib/payfast.ts";
+import { payfastSignature, refundDefinitelyRejected } from "../lib/payfast.ts";
 
 describe("access windows", () => {
   it("adds months onto a running enrolment", () => {
@@ -158,6 +158,16 @@ describe("payfast signature", () => {
     assert.equal(first, second);
     assert.notEqual(first, other);
     assert.equal(first.length, 32);
+  });
+});
+
+describe("payfast refund outcomes", () => {
+  it("treats a 4xx as turned down, so the refund can be sent again", () => {
+    for (const status of [400, 401, 403, 404, 409, 422, 429]) assert.equal(refundDefinitelyRejected(status), true, String(status));
+  });
+
+  it("treats a timeout or server error as unknown, so it is not sent again unchecked", () => {
+    for (const status of [408, 500, 502, 503, 504]) assert.equal(refundDefinitelyRejected(status), false, String(status));
   });
 });
 
