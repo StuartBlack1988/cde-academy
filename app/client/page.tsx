@@ -1,9 +1,9 @@
 import { redirect } from "next/navigation";
-import { PortalHeader, months, rands } from "@/components/chrome";
+import { PortalHeader, rands } from "@/components/chrome";
 import { ActionForm } from "@/components/pay-form";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, ProgressCell, seatDate } from "@/components/seats";
-import { SeatBuy } from "@/components/seat-buy";
+import { BuySeats, InviteStudents } from "@/components/client-seats";
 import { clientPortal, clientReport } from "@/lib/commerce";
 import { ProgressReportView } from "@/components/progress-report";
 import { viewer } from "@/lib/http";
@@ -11,10 +11,10 @@ import { StatusBadge, TableWrap, humanise } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
-const TABS = ["seats", "buy", "reports", "payments"] as const;
+const TABS = ["seats", "reports", "payments"] as const;
 type Tab = (typeof TABS)[number];
 
-export default async function ClientPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
+export default async function ClientPage({ searchParams }: { searchParams: Promise<{ tab?: string; buy?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
   if (!user.roles.includes("client")) redirect("/choose-portal");
@@ -36,39 +36,30 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
     <>
       <PortalHeader title="Organisation portal" name={data.name} roles={data.roles} portal="client" active={tab} />
       <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8">
-        {tab === "buy" ? (
-        <section id="buy" className="card grid gap-4">
-          <h2 className="text-xl font-semibold text-navy">Buy seats</h2>
-          {data.courses.length === 0 ? <p>No published courses yet.</p> : null}
-          {data.courses.map((course) => (
-            <div key={course.slug} className="grid gap-2 border-b border-line pb-3">
-              <p>
-                {course.title} · {rands(course.seatPriceCents)} per seat
-              </p>
-              <SeatBuy slug={course.slug} priceLabel={rands(course.seatPriceCents)} />
+        {tab === "seats" ? (
+        <section aria-labelledby="seat-summary-heading" className="card grid gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 id="seat-summary-heading" className="text-xl font-semibold text-navy">
+              Your seats
+            </h2>
+            <div className="flex flex-wrap gap-2">
+              <InviteStudents targets={data.inviteTargets} />
+              <BuySeats courses={data.courses} openFor={query.buy} />
             </div>
-          ))}
-          <h3 className="font-semibold">Seat pools</h3>
-          {data.pools.length === 0 ? <p>Buy seats to invite learners. Unused seats lapse on the date shown.</p> : null}
-          {data.pools.map((pool) => (
-            <div key={pool.id} className="grid gap-2">
-              <p>
-                {pool.courseTitle}: {pool.seatsLeft} left, accept by {new Date(pool.holdUntil).toLocaleDateString("en-ZA")}, {months(pool.accessMonths)} once accepted
-              </p>
-              {pool.seatsLeft > 0 ? (
-                <ActionForm endpoint="/api/client" body={{ action: "invite", poolId: pool.id }} label="Send invite" pendingLabel="Sending…" resetOnSuccess>
-                  <div>
-                    <label htmlFor={`name-${pool.id}`}>Name</label>
-                    <input id={`name-${pool.id}`} name="name" required />
-                  </div>
-                  <div>
-                    <label htmlFor={`email-${pool.id}`}>Email</label>
-                    <input id={`email-${pool.id}`} name="email" type="email" required />
-                  </div>
-                </ActionForm>
-              ) : null}
-            </div>
-          ))}
+          </div>
+          <dl className="grid gap-3 sm:grid-cols-3">
+            <SeatStat label="Purchased" value={data.seatSummary.purchased} />
+            <SeatStat
+              label="Active"
+              value={data.seatSummary.active}
+              hint={`${data.seatSummary.accepted} accepted · ${data.seatSummary.waiting} waiting to accept`}
+            />
+            <SeatStat
+              label="Unused"
+              value={data.seatSummary.unused}
+              hint={data.seatSummary.lapsed ? `${data.seatSummary.lapsed} more lapsed unused` : "Ready to invite students"}
+            />
+          </dl>
         </section>
         ) : null}
         {tab === "seats" ? (
@@ -130,6 +121,7 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
                               endpoint="/api/client"
                               body={{ action: "extend", courseSlug: person.courseSlug, enrolmentIds: [person.enrolmentId] }}
                               monthPriceCents={person.extensionPriceCents}
+                              defaultMonths={person.additionalMonths}
                             />
                           ) : null}
                           {person.status === "invited" ? (
@@ -137,16 +129,6 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
                               <ActionForm endpoint="/api/client" body={{ action: "resend", assignmentId: person.id }} label="Resend" pendingLabel="Sending…" variant="secondary" compact />
                               <ActionForm endpoint="/api/client" body={{ action: "cancel", assignmentId: person.id }} label="Cancel invite" confirmText="Cancel this invite and free the seat?" variant="secondary" compact />
                             </div>
-                          ) : null}
-                          {person.canRefund && person.enrolmentId ? (
-                            <ActionForm
-                              endpoint="/api/client"
-                              body={{ action: "refund", enrolmentId: person.enrolmentId }}
-                              label={`Request refund ${rands(person.refundAmountCents)}`}
-                              confirmText="Request a refund for this person only?"
-                              variant="secondary"
-                              compact
-                            />
                           ) : null}
                         </div>
                       </td>
@@ -205,3 +187,12 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
   );
 }
 
+function SeatStat({ label, value, hint }: { label: string; value: number; hint?: string }) {
+  return (
+    <div className="rounded-xl border border-line bg-paper px-4 py-3">
+      <dt className="text-sm font-semibold text-ink/75">{label}</dt>
+      <dd className="text-3xl font-semibold text-navy tabular-nums">{value}</dd>
+      {hint ? <dd className="text-sm text-ink/70">{hint}</dd> : null}
+    </div>
+  );
+}

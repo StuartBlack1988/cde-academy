@@ -3,13 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
-export const FREE_EXTENSION_MONTHS = 3;
-
 /**
- * Row action in the admin portal (Seats tab and a user's Edit view): adds three months of
- * free access to an enrolment. Errors and success show in a tooltip-sized line under it.
+ * Row action in the admin portal (Seats tab and a user's Edit view): adds the course's
+ * additional months of free access to an enrolment. Errors and success show in a small line under it.
  */
-export function FreeExtension({ enrolmentId, learner, course }: { enrolmentId: string; learner: string; course?: string }) {
+export function FreeExtension({ enrolmentId, learner, course, months }: { enrolmentId: string; learner: string; course?: string; months: number }) {
   const router = useRouter();
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
@@ -17,10 +15,11 @@ export function FreeExtension({ enrolmentId, learner, course }: { enrolmentId: s
   const [refreshing, startRefresh] = useTransition();
   const busy = sending || refreshing;
   const what = course ? `${learner} on ${course}` : learner;
+  const monthsLabel = `${months} ${months === 1 ? "month" : "months"}`;
 
   async function extend() {
     if (busy) return;
-    if (!window.confirm(`Add ${FREE_EXTENSION_MONTHS} months of free access for ${what}? This also reopens their TalentLMS access if it has ended.`)) return;
+    if (!window.confirm(`Add ${monthsLabel} of free access for ${what}? This also reopens their TalentLMS access if it has ended.`)) return;
     setError("");
     setDone(false);
     setSending(true);
@@ -28,7 +27,7 @@ export function FreeExtension({ enrolmentId, learner, course }: { enrolmentId: s
       const response = await fetch("/api/admin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "months", enrolmentId, months: FREE_EXTENSION_MONTHS }),
+        body: JSON.stringify({ action: "months", enrolmentId, months }),
       });
       const json = (await response.json().catch(() => ({}))) as { error?: string };
       if (!response.ok) {
@@ -52,9 +51,9 @@ export function FreeExtension({ enrolmentId, learner, course }: { enrolmentId: s
         disabled={busy}
         aria-busy={busy}
         onClick={extend}
-        title={`Add ${FREE_EXTENSION_MONTHS} months of free access`}
+        title={`Add ${monthsLabel} of free access`}
       >
-        {busy ? "Adding…" : `+${FREE_EXTENSION_MONTHS} months`}
+        {busy ? "Adding…" : `+${monthsLabel}`}
         <span className="sr-only"> free for {what}</span>
       </button>
       <span aria-live="polite" className="text-xs empty:hidden">

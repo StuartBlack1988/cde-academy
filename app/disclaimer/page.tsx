@@ -1,10 +1,11 @@
-import { PublicFooter, PublicHeader } from "@/components/chrome";
+import { PublicFooter } from "@/components/chrome";
+import { SiteHeader } from "@/components/site-header";
 import { PageHero } from "@/components/ui";
 
 export default function DisclaimerPage() {
   return (
     <>
-      <PublicHeader />
+      <SiteHeader />
       <main id="main">
         <PageHero eyebrow="Legal" title="Disclaimer" lead="How to use the course material." />
         <div className="relative px-4">

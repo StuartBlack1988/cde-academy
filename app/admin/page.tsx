@@ -7,7 +7,7 @@ import { FreeExtension } from "@/components/admin-seats";
 import { CrudPanel } from "@/components/admin-crud";
 import { InviteUser } from "@/components/admin-invite";
 import { crudOverview } from "@/lib/crud";
-import { adminHome, adminSeats, adminUserDetail, type AdminSeat } from "@/lib/commerce";
+import { adminHome, adminRefunds, adminSeats, adminUserDetail, type AdminRefund, type AdminSeat } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
 import { Completion, LmsBadge, seatDate } from "@/components/seats";
 import { Notice, StatusBadge, TableWrap, humanise } from "@/components/ui";
@@ -23,11 +23,12 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   const query = await searchParams;
   const tab = query.tab ?? "courses";
   const editing = tab === "users" && query.user && uuid.test(query.user) ? query.user : null;
-  const [data, seats, crud, person] = await Promise.all([
+  const [data, seats, crud, person, refunds] = await Promise.all([
     adminHome(),
     tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[]),
     tab === "crud" ? crudOverview() : Promise.resolve(null),
     editing ? adminUserDetail(editing) : Promise.resolve(null),
+    tab === "refunds" ? adminRefunds() : Promise.resolve([] as AdminRefund[]),
   ]);
   const courses = data.courses as AdminCourse[];
   return (
@@ -77,27 +78,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
         ) : null}
         {tab === "seats" ? <SeatsPanel seats={seats} /> : null}
         {crud ? <CrudPanel {...crud} openRunId={query.run} /> : null}
-        {tab === "refunds" ? (
-          <section className="card grid gap-4">
-            <h2 className="text-xl font-semibold text-navy">Refund requests</h2>
-            {(data.refunds as { id: string; amount_cents: number; status: string; enrolment_id: string }[]).length === 0 ? <p>No refund requests.</p> : null}
-            {(data.refunds as { id: string; amount_cents: number; status: string; enrolment_id: string }[]).map((refund) => (
-              <div key={refund.id} className="grid gap-2 border-b border-line pb-3">
-                <p className="flex flex-wrap items-center gap-3">
-                  <span className="font-semibold">{rands(refund.amount_cents)}</span>
-                  <StatusBadge status={refund.status} prefix="Refund" />
-                  <span className="text-sm text-ink/75">Enrolment {refund.enrolment_id.slice(0, 8)}</span>
-                </p>
-                {refund.status === "requested" || refund.status === "processing" ? (
-                  <div className="flex flex-wrap items-start gap-2">
-                    <ActionForm endpoint="/api/admin" body={{ action: "refund", requestId: refund.id, decision: "process" }} label="Process refund" pendingLabel="Processing…" confirmText="Send this partial refund and remove that person's access?" compact />
-                    <ActionForm endpoint="/api/admin" body={{ action: "refund", requestId: refund.id, decision: "decline" }} label="Decline" confirmText="Decline this refund request? The person keeps their access." variant="secondary" compact />
-                  </div>
-                ) : null}
-              </div>
-            ))}
-          </section>
-        ) : null}
+        {tab === "refunds" ? <RefundsPanel refunds={refunds} /> : null}
         {tab === "users" && editing ? <UserEdit detail={person} /> : null}
         {tab === "users" && !editing ? (
           <section className="card grid gap-4">
@@ -218,7 +199,7 @@ function SeatsPanel({ seats }: { seats: AdminSeat[] }) {
                   </td>
                   <td className="text-right">
                     {seat.enrolmentId && seat.canExtend ? (
-                      <FreeExtension enrolmentId={seat.enrolmentId} learner={seat.name} course={seat.courseTitle} />
+                      <FreeExtension enrolmentId={seat.enrolmentId} learner={seat.name} course={seat.courseTitle} months={seat.additionalMonths} />
                     ) : (
                       <span className="text-ink/60">{seat.enrolmentId ? "Refunded" : "Not taken up"}</span>
                     )}
@@ -309,7 +290,7 @@ function UserEdit({ detail }: { detail: Awaited<ReturnType<typeof adminUserDetai
                       <td className="whitespace-nowrap">{seatDate(course.accessEndsAt)}</td>
                       <td className="text-right">
                         {course.canExtend ? (
-                          <FreeExtension enrolmentId={course.enrolmentId} learner={user.name} course={course.courseTitle} />
+                          <FreeExtension enrolmentId={course.enrolmentId} learner={user.name} course={course.courseTitle} months={course.additionalMonths} />
                         ) : (
                           <span className="text-ink/60">Refunded, cannot extend</span>
                         )}
@@ -321,7 +302,7 @@ function UserEdit({ detail }: { detail: Awaited<ReturnType<typeof adminUserDetai
           </TableWrap>
         )}
         <p className="text-sm text-ink/75">
-          +3 months adds three months of free access. A running course is extended from its end date, one that has ended from today, and the
+          The extension button adds the course&apos;s additional months (set on the course) of free access. A running course is extended from its end date, one that has ended from today, and the
           learner&apos;s TalentLMS access reopens.
         </p>
       </div>
@@ -351,5 +332,90 @@ function Field({
       <label htmlFor={id}>{label}</label>
       <input id={id} name={name} type={type} defaultValue={defaultValue} autoComplete={autoComplete} />
     </div>
+  );
+}
+
+/** Refund requests from students who bought a course themselves, with the calculation they saw. */
+function RefundsPanel({ refunds }: { refunds: AdminRefund[] }) {
+  return (
+    <section className="card grid gap-4">
+      <div>
+        <h2 className="text-xl font-semibold text-navy">Refund requests</h2>
+        <p className="text-sm text-ink/75">
+          A refund is what the student paid, less the course&apos;s admin fee and the extension price for each month (or part month) since they
+          first opened the course. Processing it refunds them through Payfast and ends their course access.
+        </p>
+      </div>
+      {refunds.length === 0 ? (
+        <p>No refund requests.</p>
+      ) : (
+        <TableWrap label="Refund requests">
+          <table className="compact">
+            <thead>
+              <tr>
+                <th>Student</th>
+                <th>Course</th>
+                <th>Requested</th>
+                <th className="num">Paid</th>
+                <th className="num">Admin fee</th>
+                <th className="num">Months used</th>
+                <th className="num">Refund</th>
+                <th>Status</th>
+                <th>
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {refunds.map((refund) => {
+                const quote = refund.quote;
+                const known = typeof quote.paidCents === "number";
+                return (
+                  <tr key={refund.id}>
+                    <td>
+                      <span className="block font-medium text-navy">{refund.learner}</span>
+                      <span className="block text-sm text-ink/70">{refund.email}</span>
+                    </td>
+                    <td>{refund.courseTitle}</td>
+                    <td className="whitespace-nowrap">{seatDate(refund.createdAt)}</td>
+                    <td className="num">{known ? rands(quote.paidCents ?? 0) : "—"}</td>
+                    <td className="num">{known ? rands(quote.adminFeeCents ?? 0) : "—"}</td>
+                    <td className="num whitespace-nowrap">
+                      {known ? `${quote.monthsUsed ?? 0} × ${rands(quote.monthPriceCents ?? 0)}` : "—"}
+                    </td>
+                    <td className="num font-semibold">{rands(refund.amountCents)}</td>
+                    <td>
+                      <StatusBadge status={refund.status} prefix="Refund" />
+                    </td>
+                    <td>
+                      {refund.status === "requested" || refund.status === "processing" ? (
+                        <div className="flex flex-wrap justify-end gap-2">
+                          <ActionForm
+                            endpoint="/api/admin"
+                            body={{ action: "refund", requestId: refund.id, decision: "process" }}
+                            label="Process"
+                            pendingLabel="Processing…"
+                            confirmText={`Refund ${rands(refund.amountCents)} to ${refund.learner} through Payfast and end their course access?`}
+                            compact
+                          />
+                          <ActionForm
+                            endpoint="/api/admin"
+                            body={{ action: "refund", requestId: refund.id, decision: "decline" }}
+                            label="Decline"
+                            confirmText="Decline this refund request? The student keeps their access."
+                            variant="secondary"
+                            compact
+                          />
+                        </div>
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+    </section>
   );
 }

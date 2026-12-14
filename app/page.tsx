@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { PublicFooter, PublicHeader, months, rands } from "@/components/chrome";
+import { PublicFooter, months, rands } from "@/components/chrome";
+import { SiteHeader } from "@/components/site-header";
 import { isSupabaseConfigured } from "@/lib/db";
 import { listPublishedCourses } from "@/lib/commerce";
 import { AwardIcon, CheckIcon, PlayIcon, QuoteIcon, ShieldIcon, UserIcon } from "@/components/icons";
@@ -19,7 +20,7 @@ export default async function HomePage() {
 
   return (
     <>
-      <PublicHeader />
+      <SiteHeader />
       <main id="main">
         <Hero course={featured} href={courseHref} moduleCount={modules.length} />
 

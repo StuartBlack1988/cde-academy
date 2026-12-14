@@ -378,6 +378,34 @@ export function refundRequestedEmail(input: { amountCents: number; origin?: stri
   });
 }
 
+/** To the system notification email (or every admin) when a student asks for a refund. */
+export function refundRequestAdminEmail(input: {
+  learner: string;
+  email: string;
+  quote: { courseTitle: string; paidCents: number; adminFeeCents: number; monthsUsed: number; monthPriceCents: number; usageCents: number; refundableCents: number };
+  url: string;
+}): Email {
+  const { quote } = input;
+  return layout({
+    subject: `Refund request: ${input.learner}, ${quote.courseTitle}`,
+    preview: `${input.learner} asked for a refund of ${formatRands(quote.refundableCents)}.`,
+    heading: "New refund request",
+    blocks: [
+      p(`${input.learner} (${input.email}) asked for a refund on ${quote.courseTitle}. Review it on the Refunds page.`),
+      facts(
+        ["Paid", formatRands(quote.paidCents)],
+        ["Admin fee (kept)", formatRands(quote.adminFeeCents)],
+        [
+          "Months used (kept)",
+          `${quote.monthsUsed} × ${formatRands(quote.monthPriceCents)} = ${formatRands(quote.usageCents)}`,
+        ],
+        ["Refund requested", formatRands(quote.refundableCents)],
+      ),
+      button("Open refund requests", input.url),
+    ],
+  });
+}
+
 export function refundDeclinedEmail(origin?: string): Email {
   return layout({
     subject: "Your refund request was declined",

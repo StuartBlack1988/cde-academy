@@ -12,6 +12,7 @@ export function ExtendPay({
   endpoint,
   body,
   monthPriceCents,
+  defaultMonths = 1,
   align = "end",
 }: {
   id: string;
@@ -20,10 +21,13 @@ export function ExtendPay({
   /** Everything the endpoint needs except `months`. */
   body: Record<string, unknown>;
   monthPriceCents: number;
+  /** The course's additional months, picked first. */
+  defaultMonths?: number;
   /** "end" for table rows, "start" inside cards. */
   align?: "start" | "end";
 }) {
-  const [months, setMonths] = useState(1);
+  const [months, setMonths] = useState(defaultMonths);
+  const options = choices.includes(defaultMonths) ? choices : [...choices, defaultMonths].sort((a, b) => a - b);
   const selectId = `extend-${id}`;
   const total = `R${((monthPriceCents * months) / 100).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   return (
@@ -32,7 +36,7 @@ export function ExtendPay({
         Extension length for {learner}
       </label>
       <select id={selectId} className="w-auto py-1.5 text-sm" value={months} onChange={(event) => setMonths(Number(event.target.value))}>
-        {choices.map((count) => (
+        {options.map((count) => (
           <option key={count} value={count}>
             {count} mo
           </option>

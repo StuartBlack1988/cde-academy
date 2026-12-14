@@ -9,13 +9,14 @@ import {
   paymentReceivedEmail,
   refundDeclinedEmail,
   refundProcessedEmail,
+  refundRequestAdminEmail,
   refundRequestedEmail,
   seatExtensionRequestEmail,
   seatInviteEmail,
 } from "./emails";
 import { sendMail } from "./mailer";
 import { payfastProcessUrl, payfastSignature, refundPayfastPayment, validateItnWithPayfast, zar, type PayfastFields } from "./payfast";
-import { readSentRefunds, refundSplits, refundTotal, remainingRefunds, type RefundPart } from "./refund-math";
+import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds, type RefundPart, type RefundQuote } from "./refund-math";
 import { daysLeft, oldestSync, pace, sortRows, summarise, type ProgressReport, type ReportRow } from "./report";
 import {
   enrolTalent,
@@ -40,7 +41,11 @@ type Course = {
   seat_price_cents: number;
   extension_price_cents: number;
   access_months: number;
+  /** Default extra months: an admin's free extension and the preselected paid extension length. */
+  additional_months: number;
   refund_percent: number;
+  /** Kept from every refund, on top of the months used. */
+  refund_admin_fee_cents: number;
   talentlms_course_id: string;
   cpd_points: number;
   published: boolean;
@@ -90,6 +95,8 @@ export type Enrolment = {
   lms_time_spent_seconds: number | null;
   lms_access: "open" | "revoked";
   revoke_reason: "time_ended" | "completed" | "refunded" | null;
+  /** The first time the student opened the course in TalentLMS; refunds count use from here. */
+  first_opened_at: string | null;
 };
 
 function publicCourse(course: Course) {
@@ -103,6 +110,7 @@ function publicCourse(course: Course) {
     extensionPriceCents: course.extension_price_cents,
     accessMonths: course.access_months,
     cpdPoints: course.cpd_points,
+    refundAdminFeeCents: course.refund_admin_fee_cents ?? 0,
   };
 }
 
@@ -592,7 +600,12 @@ export async function openCourse(user: AppUser, enrolmentId: string, origin: str
     throw new Error(enrolment.revoke_reason === "refunded" ? "This enrolment was refunded." : "LMS access has ended.");
   }
   if (!enrolment.talentlms_user_id) throw new Error("Payment was received and access is being prepared.");
-  return talentLoginUrl(enrolment.talentlms_user_id, `${origin}/student`);
+  const url = await talentLoginUrl(enrolment.talentlms_user_id, `${origin}/student`);
+  // Use starts counting, for refunds, the first time the course is opened.
+  if (!enrolment.first_opened_at) {
+    await admin().from("enrolments").update({ first_opened_at: new Date().toISOString() }).eq("id", enrolment.id).is("first_opened_at", null);
+  }
+  return url;
 }
 
 export async function revokeEnrolment(enrolment: Enrolment, reason: "time_ended" | "completed" | "refunded"): Promise<void> {
@@ -653,7 +666,7 @@ export async function studentPortal(user: AppUser) {
   const taken = new Set([...rows.map((row) => row.course_id), ...(openInvites ?? []).map((invite) => invite.course_id as string)]);
   const available = ((published ?? []) as Course[])
     .filter((course) => !taken.has(course.id))
-    .map((course) => ({ ...publicCourse(course), refundPercent: course.refund_percent }));
+    .map((course) => publicCourse(course));
   const orgName = new Map((orgs ?? []).map((org) => [org.id as string, org.name as string]));
   const live = await liveLmsStatus(rows, courses, PORTAL_TALENT_WAIT_MS);
   const enrolments = await Promise.all(
@@ -677,6 +690,7 @@ export async function studentPortal(user: AppUser) {
         lms: live.get(row.id)?.lms ?? ("unknown" as LmsStatus),
         liveProgress: live.get(row.id)?.progress ?? row.progress_percent,
         extensionPriceCents: course.extension_price_cents,
+        additionalMonths: course.additional_months,
         ...refund,
       };
     }),
@@ -750,16 +764,26 @@ async function syncLearner(userId: string): Promise<void> {
   );
 }
 
+/**
+ * Only a student who bought the course for themselves can ask for a refund, from their own
+ * portal. Organisation seats are not refundable here.
+ */
+function selfPaid(user: AppUser, enrolment: Enrolment): boolean {
+  return enrolment.source === "individual" && enrolment.user_id === user.id && Boolean(enrolment.order_id);
+}
+
+/** A finished course (completed, or at 100%) can no longer be refunded. */
+function courseFinished(enrolment: Enrolment): boolean {
+  return Boolean(enrolment.completed_at) || enrolment.progress_percent >= 100;
+}
+
 async function refundOffer(user: AppUser, enrolment: Enrolment) {
-  const empty = { canRefund: false, refundAmountCents: 0, refundStatus: null as string | null };
-  if (!enrolment.order_id || enrolment.revoke_reason === "refunded") return empty;
-  const [{ data: existing }, parts] = await Promise.all([
-    admin().from("refund_requests").select("status").eq("enrolment_id", enrolment.id).maybeSingle(),
-    refundPartsFor(user.id, enrolment),
-  ]);
+  const empty = { canRefund: false, refundStatus: null as string | null };
+  if (!selfPaid(user, enrolment) || enrolment.revoke_reason === "refunded") return empty;
+  const { data: existing } = await admin().from("refund_requests").select("status").eq("enrolment_id", enrolment.id).maybeSingle();
   if (existing) return { ...empty, refundStatus: existing.status as string };
-  if (parts.length === 0) return empty;
-  return { canRefund: true, refundAmountCents: refundTotal(parts), refundStatus: null };
+  if (courseFinished(enrolment)) return empty;
+  return { canRefund: true, refundStatus: null };
 }
 
 async function refundPartsFor(payerId: string, enrolment: Enrolment): Promise<RefundPart[]> {
@@ -769,9 +793,7 @@ async function refundPartsFor(payerId: string, enrolment: Enrolment): Promise<Re
     admin().from("enrolment_extensions").select("order_id").eq("enrolment_id", enrolment.id).eq("source", "payfast"),
   ]);
   if (order.payer_user_id !== payerId || order.status !== "paid" || !order.pf_payment_id) return [];
-  const parts: RefundPart[] = [
-    { pfPaymentId: order.pf_payment_id, shareCents: order.unit_amount_cents, percent: order.refund_percent },
-  ];
+  const parts: RefundPart[] = [{ pfPaymentId: order.pf_payment_id, shareCents: order.unit_amount_cents }];
   const extensionIds = (extensions ?? []).map((row) => row.order_id as string | null).filter((id): id is string => Boolean(id));
   const { data: extraRows } = extensionIds.length
     ? await admin().from("orders").select("*").in("id", extensionIds)
@@ -782,35 +804,62 @@ async function refundPartsFor(payerId: string, enrolment: Enrolment): Promise<Re
     if (!extra) throw new Error("Order not found");
     if (extra.payer_user_id !== payerId || !extra.pf_payment_id) continue;
     const people = extra.metadata.enrolmentIds?.length || 1;
-    parts.push({
-      pfPaymentId: extra.pf_payment_id,
-      shareCents: Math.round(extra.amount_cents / people),
-      percent: extra.refund_percent,
-    });
+    parts.push({ pfPaymentId: extra.pf_payment_id, shareCents: Math.round(extra.amount_cents / people) });
   }
   return parts;
 }
 
-export async function requestRefund(user: AppUser, enrolmentId: string): Promise<void> {
+/** When use started: the first time the course was opened, or the start of access if it shows progress from before this was recorded. */
+function usageStart(enrolment: Enrolment): Date | null {
+  if (enrolment.first_opened_at) return new Date(enrolment.first_opened_at);
+  if (enrolment.progress_percent > 0 || enrolment.completed_at) return new Date(enrolment.access_starts_at);
+  return null;
+}
+
+export type RefundOffer = RefundQuote & { enrolmentId: string; courseTitle: string; usageStartedAt: string | null };
+
+/** What a student can be refunded right now, worked out the same way the request will be. */
+export async function refundQuoteFor(user: AppUser, enrolmentId: string): Promise<RefundOffer> {
   const { data } = await admin().from("enrolments").select("*").eq("id", enrolmentId).maybeSingle();
   if (!data) throw new Error("Enrolment not found");
   const enrolment = data as Enrolment;
-  if (enrolment.organisation_id && enrolment.organisation_id !== user.organisationId && enrolment.user_id !== user.id) {
-    throw new Error("You cannot refund this learner");
-  }
-  const parts = await refundPartsFor(user.id, enrolment);
-  const amount = refundTotal(parts);
-  if (amount <= 0) throw new Error("There is nothing to refund on this enrolment");
+  if (!selfPaid(user, enrolment)) throw new Error("Only courses you bought yourself can be refunded here.");
+  if (enrolment.revoke_reason === "refunded") throw new Error("This course was already refunded.");
+  if (courseFinished(enrolment)) throw new Error("A course you have completed can't be refunded.");
+  const [course, parts] = await Promise.all([courseById(enrolment.course_id), refundPartsFor(user.id, enrolment)]);
+  if (parts.length === 0) throw new Error("We could not find your payment for this course.");
+  const start = usageStart(enrolment);
+  const quote = refundQuote({
+    paidCents: parts.reduce((sum, part) => sum + part.shareCents, 0),
+    adminFeeCents: course.refund_admin_fee_cents,
+    monthPriceCents: course.extension_price_cents,
+    monthsUsed: monthsUsed(start, new Date()),
+  });
+  return { ...quote, enrolmentId: enrolment.id, courseTitle: course.title, usageStartedAt: start?.toISOString() ?? null };
+}
+
+export async function requestRefund(user: AppUser, enrolmentId: string, origin: string): Promise<RefundOffer> {
+  const quote = await refundQuoteFor(user, enrolmentId);
+  if (quote.refundableCents <= 0) throw new Error("There is nothing left to refund on this course.");
   const { error } = await admin().from("refund_requests").insert({
     payer_user_id: user.id,
-    enrolment_id: enrolment.id,
-    amount_cents: amount,
+    enrolment_id: enrolmentId,
+    amount_cents: quote.refundableCents,
+    quote,
   });
-  if (error) throw new Error("A refund has already been requested for this person");
-  // The request is saved; a failed email must not tell the person it failed.
-  await sendMail({ to: user.email, ...refundRequestedEmail({ amountCents: amount }) }).catch((error) =>
-    console.error("Refund request email failed", error),
+  if (error) throw new Error("You have already asked for a refund on this course.");
+  // The request is saved; failed emails must not tell the person it failed.
+  await sendMail({ to: user.email, ...refundRequestedEmail({ amountCents: quote.refundableCents }) }).catch((mailError) =>
+    console.error("Refund request email failed", mailError),
   );
+  const { systemNotificationRecipients } = await import("./profile");
+  const url = `${(process.env.APP_URL || origin).replace(/\/$/, "")}/admin?tab=refunds`;
+  for (const to of await systemNotificationRecipients().catch(() => [] as string[])) {
+    await sendMail({ to, ...refundRequestAdminEmail({ learner: user.name, email: user.email, quote, url }) }).catch((mailError) =>
+      console.error("Refund request admin email failed", mailError),
+    );
+  }
+  return quote;
 }
 
 const REFUND_STALE_MS = 10 * 60 * 1000;
@@ -858,7 +907,7 @@ export async function decideRefund(adminUser: AppUser, requestId: string, action
   // Each Payfast refund is saved the moment it succeeds, so a retry after a
   // failure part-way through only sends the refunds that are still missing.
   const { sent, legacyComplete } = readSentRefunds(row.payfast_refund_ids);
-  const toSend = legacyComplete ? [] : remainingRefunds(refundSplits(parts), sent);
+  const toSend = legacyComplete ? [] : remainingRefunds(allocateRefund(parts, data.amount_cents as number), sent);
   for (const part of toSend) {
     let refundId: string;
     try {
@@ -945,11 +994,39 @@ export async function clientPortal(user: AppUser) {
   );
   const poolViews = (pools ?? []).map((pool) => ({
     id: pool.id as string,
+    courseId: pool.course_id as string,
     courseTitle: (courseMap.get(pool.course_id as string) as Course).title,
+    seatsPurchased: pool.seats_purchased as number,
     seatsLeft: pool.seats_left as number,
     holdUntil: pool.hold_until as string,
     accessMonths: pool.access_months as number,
   }));
+  const now = Date.now();
+  const onHold = poolViews.filter((pool) => new Date(pool.holdUntil).getTime() > now);
+  const assigned = (seats ?? []).filter((seat) => seat.status === "invited" || seat.status === "accepted");
+  const seatSummary = {
+    purchased: poolViews.reduce((sum, pool) => sum + pool.seatsPurchased, 0),
+    active: assigned.length,
+    accepted: assigned.filter((seat) => seat.status === "accepted").length,
+    waiting: assigned.filter((seat) => seat.status === "invited").length,
+    unused: onHold.reduce((sum, pool) => sum + pool.seatsLeft, 0),
+    lapsed: poolViews.filter((pool) => new Date(pool.holdUntil).getTime() <= now).reduce((sum, pool) => sum + pool.seatsLeft, 0),
+  };
+  // Where a new invite goes: per course, the purchase on hold that lapses first.
+  const inviteTargets = [...new Set(onHold.map((pool) => pool.courseId))]
+    .map((courseId) => {
+      const open = onHold.filter((pool) => pool.courseId === courseId && pool.seatsLeft > 0).sort((a, b) => a.holdUntil.localeCompare(b.holdUntil));
+      return open.length
+        ? {
+            poolId: open[0].id,
+            courseTitle: open[0].courseTitle,
+            seatsLeft: open.reduce((sum, pool) => sum + pool.seatsLeft, 0),
+            holdUntil: open[0].holdUntil,
+            accessMonths: open[0].accessMonths,
+          }
+        : null;
+    })
+    .filter((target): target is NonNullable<typeof target> => Boolean(target));
   const learnerIds = [...new Set((seats ?? []).filter((seat) => seat.user_id && seat.status === "accepted").map((seat) => seat.user_id as string))];
   const { data: learnerEnrolments } = learnerIds.length
     ? await admin().from("enrolments").select("*").in("user_id", learnerIds)
@@ -965,8 +1042,6 @@ export async function clientPortal(user: AppUser) {
       let accessEndsAt: string | null = null;
       let lmsAccess: string | null = null;
       let enrolmentId: string | null = null;
-      let canRefund = false;
-      let refundAmountCents = 0;
       let lms: LmsStatus = "inactive";
       let canExtendSeat = false;
       const row = seat.user_id && seat.status === "accepted" ? enrolmentOf.get(`${seat.user_id}:${seat.course_id}`) : undefined;
@@ -978,9 +1053,6 @@ export async function clientPortal(user: AppUser) {
         accessEndsAt = row.access_ends_at;
         lmsAccess = row.revoke_reason ?? row.lms_access;
         enrolmentId = row.id;
-        const offer = await refundOffer(user, row);
-        canRefund = offer.canRefund;
-        refundAmountCents = offer.refundAmountCents;
       }
       const course = courseMap.get(seat.course_id as string) as Course;
       return {
@@ -994,12 +1066,11 @@ export async function clientPortal(user: AppUser) {
         accessEndsAt,
         lmsAccess,
         enrolmentId,
-        canRefund,
-        refundAmountCents,
         lms,
         canExtend: canExtendSeat,
         invitedAt: seat.invited_at as string,
         extensionPriceCents: course.extension_price_cents,
+        additionalMonths: course.additional_months,
       };
     }),
   );
@@ -1019,6 +1090,8 @@ export async function clientPortal(user: AppUser) {
       extensionPriceCents: course.extension_price_cents,
     })),
     pools: poolViews,
+    seatSummary,
+    inviteTargets,
     people,
     orders: (orders ?? []).map((order) => ({
       id: order.id as string,
@@ -1411,6 +1484,51 @@ export async function adminHome() {
   };
 }
 
+export type AdminRefund = {
+  id: string;
+  status: string;
+  amountCents: number;
+  createdAt: string;
+  resolvedAt: string | null;
+  learner: string;
+  email: string;
+  courseTitle: string;
+  /** The calculation the student saw; empty for requests made before refunds were worked out by use. */
+  quote: Partial<RefundQuote>;
+};
+
+/** The admin Refunds tab: newest first, with who asked, for which course, and how the amount was worked out. */
+export async function adminRefunds(): Promise<AdminRefund[]> {
+  const { data: rows } = await admin().from("refund_requests").select("*").order("created_at", { ascending: false }).limit(100);
+  const requests = rows ?? [];
+  if (requests.length === 0) return [];
+  const { data: enrolments } = await admin()
+    .from("enrolments")
+    .select("id, user_id, course_id")
+    .in("id", requests.map((row) => row.enrolment_id as string));
+  const enrolmentOf = new Map((enrolments ?? []).map((row) => [row.id as string, row]));
+  const [people, courses] = await Promise.all([
+    loadUsers(requests.map((row) => row.payer_user_id as string)),
+    coursesById((enrolments ?? []).map((row) => row.course_id as string)),
+  ]);
+  const personOf = new Map(people.map((person) => [person.id, person]));
+  return requests.map((row) => {
+    const person = personOf.get(row.payer_user_id as string);
+    const enrolment = enrolmentOf.get(row.enrolment_id as string);
+    return {
+      id: row.id as string,
+      status: row.status as string,
+      amountCents: row.amount_cents as number,
+      createdAt: row.created_at as string,
+      resolvedAt: (row.resolved_at as string | null) ?? null,
+      learner: person?.name ?? "Unknown person",
+      email: person?.email ?? "",
+      courseTitle: enrolment ? (courses.get(enrolment.course_id as string)?.title ?? "Unknown course") : "Unknown course",
+      quote: (row.quote ?? {}) as Partial<RefundQuote>,
+    };
+  });
+}
+
 /** A course someone is or was enrolled on, for the admin user view and the profile page. */
 export type UserCourse = {
   enrolmentId: string;
@@ -1425,6 +1543,7 @@ export type UserCourse = {
   progress: number;
   completedAt: string | null;
   canExtend: boolean;
+  additionalMonths: number;
 };
 
 export async function userCourses(userId: string): Promise<UserCourse[]> {
@@ -1449,6 +1568,7 @@ export async function userCourses(userId: string): Promise<UserCourse[]> {
     progress: row.progress_percent,
     completedAt: row.completed_at,
     canExtend: canExtend(snapshot(row, false)),
+    additionalMonths: courses.get(row.course_id)?.additional_months ?? 1,
   }));
 }
 
@@ -1490,6 +1610,8 @@ export type AdminSeat = {
   /** Whether TalentLMS has the learner active and enrolled on the course; "unknown" when it could not be asked. */
   lms: LmsStatus;
   canExtend: boolean;
+  /** The course's default extra months, used by the free extension button. */
+  additionalMonths: number;
 };
 
 const SEAT_LIMIT = 200;
@@ -1543,6 +1665,7 @@ export async function adminSeats(): Promise<AdminSeat[]> {
       progress,
       lms,
       canExtend: enrolment ? canExtend(snapshot(enrolment, false)) : false,
+      additionalMonths: course.additional_months,
     };
   });
 }
@@ -1614,7 +1737,8 @@ export type CourseInput = {
   seatPriceCents: number;
   extensionPriceCents: number;
   accessMonths: number;
-  refundPercent: number;
+  additionalMonths: number;
+  refundAdminFeeCents: number;
   cpdPoints: number;
   talentlmsCourseId: string;
   published: boolean;
@@ -1630,7 +1754,8 @@ function courseColumns(input: CourseInput, landing: Landing) {
     seat_price_cents: input.seatPriceCents,
     extension_price_cents: input.extensionPriceCents,
     access_months: input.accessMonths,
-    refund_percent: input.refundPercent,
+    additional_months: input.additionalMonths,
+    refund_admin_fee_cents: input.refundAdminFeeCents,
     cpd_points: input.cpdPoints,
     talentlms_course_id: input.talentlmsCourseId,
     published: input.published,

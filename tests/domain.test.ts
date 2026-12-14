@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { addMonths, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd } from "../lib/access.ts";
-import { partialAmount, readSentRefunds, refundSplits, refundTotal, remainingRefunds } from "../lib/refund-math.ts";
+import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds } from "../lib/refund-math.ts";
 import { payfastSignature } from "../lib/payfast.ts";
 
 describe("access windows", () => {
@@ -97,17 +97,54 @@ describe("one enrolment", () => {
   });
 });
 
-describe("refunds for one person among many", () => {
-  it("refunds only that person's seat and their extension share", () => {
+describe("refunds by usage", () => {
+  const start = new Date("2026-01-15T10:00:00Z");
+
+  it("counts no months when the course was never opened", () => {
+    assert.equal(monthsUsed(null, new Date("2026-06-01T00:00:00Z")), 0);
+  });
+
+  it("counts a started month as a whole month", () => {
+    assert.equal(monthsUsed(start, new Date("2026-01-15T10:00:01Z")), 1);
+    assert.equal(monthsUsed(start, new Date("2026-02-15T10:00:00Z")), 1);
+    assert.equal(monthsUsed(start, new Date("2026-02-15T10:00:01Z")), 2);
+    assert.equal(monthsUsed(start, new Date("2026-04-20T00:00:00Z")), 4);
+  });
+
+  it("handles month ends", () => {
+    const endOfJan = new Date("2026-01-31T00:00:00Z");
+    assert.equal(monthsUsed(endOfJan, new Date("2026-02-28T00:00:00Z")), 1);
+    assert.equal(monthsUsed(endOfJan, new Date("2026-03-01T00:00:00Z")), 2);
+  });
+
+  it("refunds what was paid less the admin fee and the months used", () => {
+    const quote = refundQuote({ paidCents: 600000, adminFeeCents: 50000, monthPriceCents: 40000, monthsUsed: 3 });
+    assert.equal(quote.usageCents, 120000);
+    assert.equal(quote.retainedCents, 170000);
+    assert.equal(quote.refundableCents, 430000);
+  });
+
+  it("refunds everything but the admin fee when nothing was used", () => {
+    assert.equal(refundQuote({ paidCents: 600000, adminFeeCents: 50000, monthPriceCents: 40000, monthsUsed: 0 }).refundableCents, 550000);
+  });
+
+  it("never goes below nothing", () => {
+    const quote = refundQuote({ paidCents: 100000, adminFeeCents: 50000, monthPriceCents: 40000, monthsUsed: 5 });
+    assert.equal(quote.refundableCents, 0);
+    assert.equal(quote.retainedCents, 100000);
+  });
+
+  it("spreads a refund over the payments, newest first", () => {
     const parts = [
-      { pfPaymentId: "seat-payment", shareCents: 782000, percent: 50 },
-      { pfPaymentId: "extension-payment", shareCents: 150000, percent: 50 },
+      { pfPaymentId: "enrolment", shareCents: 500000 },
+      { pfPaymentId: "extension", shareCents: 80000 },
     ];
-    assert.deepEqual(refundSplits(parts), [
-      { pfPaymentId: "seat-payment", amountCents: 391000 },
-      { pfPaymentId: "extension-payment", amountCents: 75000 },
+    assert.deepEqual(allocateRefund(parts, 300000), [
+      { pfPaymentId: "enrolment", amountCents: 220000 },
+      { pfPaymentId: "extension", amountCents: 80000 },
     ]);
-    assert.equal(refundTotal(parts), partialAmount(782000, 50) + partialAmount(150000, 50));
+    assert.deepEqual(allocateRefund(parts, 50000), [{ pfPaymentId: "extension", amountCents: 50000 }]);
+    assert.deepEqual(allocateRefund(parts, 0), []);
   });
 });
 

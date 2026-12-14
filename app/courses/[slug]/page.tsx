@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { PublicFooter, PublicHeader, months, rands } from "@/components/chrome";
+import { PublicFooter, months, rands } from "@/components/chrome";
+import { SiteHeader } from "@/components/site-header";
 import { ArrowRightIcon, BookIcon, CheckIcon, ClockIcon, QuoteIcon, ShieldIcon, UsersIcon } from "@/components/icons";
 import { PayButton } from "@/components/pay-form";
 import { Notice, SectionIntro, initials } from "@/components/ui";
@@ -33,7 +34,7 @@ export default async function CoursePage({
 
   return (
     <>
-      <PublicHeader />
+      <SiteHeader />
       <main id="main">
         <section aria-labelledby="course-heading" className="hero-bg on-dark relative overflow-hidden text-white">
           <div aria-hidden="true" className="dot-grid absolute inset-0" />
@@ -173,6 +174,10 @@ export default async function CoursePage({
                   <Included>Pay now and access starts immediately</Included>
                   <Included>{months(course.accessMonths)} to work through every module</Included>
                   <Included>Need more time? Extend for {rands(course.extensionPriceCents)} per month</Included>
+                  <Included>
+                    Refundable until you finish, less {course.refundAdminFeeCents ? `a ${rands(course.refundAdminFeeCents)} admin fee and ` : ""}
+                    {rands(course.extensionPriceCents)} per month used. <Link href="/terms#refunds">Refund policy</Link>
+                  </Included>
                 </ul>
                 <div className="mt-6">
                   <PrimaryAction course={course} user={user} />
@@ -195,7 +200,7 @@ export default async function CoursePage({
                 </ul>
                 <div className="mt-6">
                   {user?.roles.includes("client") ? (
-                    <Link className="btn secondary no-underline" href="/client?tab=buy">
+                    <Link className="btn secondary no-underline" href={`/client?buy=${course.slug}`}>
                       Buy seats in the organisation portal
                     </Link>
                   ) : (

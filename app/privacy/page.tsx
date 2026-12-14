@@ -1,10 +1,11 @@
-import { PublicFooter, PublicHeader } from "@/components/chrome";
+import { PublicFooter } from "@/components/chrome";
+import { SiteHeader } from "@/components/site-header";
 import { PageHero } from "@/components/ui";
 
 export default function PrivacyPage() {
   return (
     <>
-      <PublicHeader />
+      <SiteHeader />
       <main id="main">
         <PageHero eyebrow="Legal" title="Privacy" lead="What we keep about you, and who else sees it." />
         <div className="relative px-4">

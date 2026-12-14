@@ -7,14 +7,13 @@ import {
   inviteLearner,
   inviteOrgAdmin,
   removeOrgAdmin,
-  requestRefund,
   resendSeatInvite,
   saveBillingEmail,
 } from "@/lib/commerce";
 import { jsonError, viewer } from "@/lib/http";
 
 const bodySchema = z.object({
-  action: z.enum(["invite", "cancel", "extend", "refund", "billing", "admin-invite", "admin-remove", "resend", "buy-seats"]),
+  action: z.enum(["invite", "cancel", "extend", "billing", "admin-invite", "admin-remove", "resend", "buy-seats"]),
   poolId: z.string().uuid().optional(),
   assignmentId: z.string().uuid().optional(),
   enrolmentId: z.string().uuid().optional(),
@@ -60,10 +59,6 @@ export async function POST(request: Request) {
           origin,
         ),
       );
-    }
-    if (body.action === "refund" && body.enrolmentId) {
-      await requestRefund(user, body.enrolmentId);
-      return NextResponse.json({ ok: true });
     }
     if (body.action === "billing" && body.email) {
       await saveBillingEmail(user, body.email);

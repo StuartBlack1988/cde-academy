@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { PortalHeader, months, rands } from "@/components/chrome";
 import { ActionForm, PayButton } from "@/components/pay-form";
+import { RefundRequest } from "@/components/refund-request";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, seatDate } from "@/components/seats";
 import { assertRole, studentPortal } from "@/lib/commerce";
@@ -99,6 +100,7 @@ function MyCourses({ data }: { data: Data }) {
                   endpoint="/api/student"
                   body={{ action: "extend", enrolmentId: enrolment.id, courseSlug: enrolment.courseSlug }}
                   monthPriceCents={enrolment.extensionPriceCents}
+                  defaultMonths={enrolment.additionalMonths}
                   align="start"
                 />
               </div>
@@ -117,16 +119,10 @@ function MyCourses({ data }: { data: Data }) {
               </div>
             ) : null}
 
-            {enrolment.canRefund ? (
-              <ActionForm
-                endpoint="/api/student"
-                body={{ action: "refund", enrolmentId: enrolment.id }}
-                label={`Request a refund of ${rands(enrolment.refundAmountCents)}`}
-                confirmText="Request this refund? An admin still has to process it."
-                pendingLabel="Sending…"
-                variant="secondary"
-                compact
-              />
+            {enrolment.canRefund && enrolment.liveProgress < 100 ? (
+              <div>
+                <RefundRequest enrolmentId={enrolment.id} courseTitle={enrolment.courseTitle} />
+              </div>
             ) : null}
             {enrolment.refundStatus ? (
               <p className="flex items-center gap-2 text-sm">

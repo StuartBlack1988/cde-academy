@@ -13,18 +13,37 @@ function Logo({ onDark = false }: { onDark?: boolean }) {
   );
 }
 
-export function PublicHeader() {
+/**
+ * The header on public pages. Signed out it offers Log in and Register; signed in it shows
+ * the person's name (to their profile), a button per portal they have, and Log out.
+ * Server pages pass `user` through `SiteHeader` in site-header.tsx.
+ */
+export function PublicHeader({ user }: { user?: { name: string; roles: Role[] } }) {
   return (
     <>
       <header className="sticky top-0 z-20 border-b border-line bg-white/90 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <Logo />
-          <nav aria-label="Account" className="flex items-center gap-4 text-sm font-semibold">
-            <Link href="/login">Log in</Link>
-            <Link href="/register" className="btn no-underline">
-              Register
-            </Link>
-          </nav>
+          {user ? (
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <Link href="/profile" className="flex items-center gap-2 rounded-full pr-2 text-navy no-underline hover:bg-mist" title="Open your profile">
+                <span aria-hidden="true" className="grid h-8 w-8 place-items-center rounded-full bg-mist text-xs font-semibold ring-1 ring-navy/20">
+                  {initials(user.name)}
+                </span>
+                <span className="hidden font-medium sm:inline">{user.name}</span>
+                <span className="sr-only">, your profile</span>
+              </Link>
+              {user.roles.length ? <PortalSwitcher roles={user.roles} tone="light" /> : null}
+              <LogoutButton />
+            </div>
+          ) : (
+            <nav aria-label="Account" className="flex items-center gap-4 text-sm font-semibold">
+              <Link href="/login">Log in</Link>
+              <Link href="/register" className="btn no-underline">
+                Register
+              </Link>
+            </nav>
+          )}
         </div>
       </header>
     </>
@@ -57,7 +76,6 @@ const defaultTab: Partial<Record<Portal, string>> = { admin: "courses", student:
 const portalLinks: Record<Portal, [string, string][]> = {
   client: [
     ["?tab=seats", "Seats"],
-    ["?tab=buy", "Buy seats"],
     ["?tab=reports", "Reports"],
     ["?tab=payments", "Payments"],
   ],
@@ -122,11 +140,7 @@ export function PortalHeader({
               <Link href="/profile" className="text-white sm:hidden">
                 Profile
               </Link>
-              {roles.length > 1 ? (
-                <Link href="/choose-portal" className="btn ghost no-underline">
-                  Switch portal
-                </Link>
-              ) : null}
+              {roles.length ? <PortalSwitcher roles={roles} current={portal} /> : null}
               <LogoutButton />
             </div>
           </div>
@@ -160,6 +174,43 @@ export function PortalHeader({
         </div>
       </header>
     </>
+  );
+}
+
+const portalOrder: Portal[] = ["admin", "client", "student"];
+const portalHome: Record<Portal, string> = { admin: "/admin", client: "/client", student: "/student" };
+
+/**
+ * One button per portal the person has. The portal they are in has a heavier outline and
+ * is not a link; outside a portal (the profile page) every button links to its portal.
+ */
+function PortalSwitcher({ roles, current, tone = "dark" }: { roles: Role[]; current?: Portal; tone?: "dark" | "light" }) {
+  const portals = portalOrder.filter((portal) => roles.includes(portal));
+  return (
+    <nav aria-label="Portals">
+      <ul className="flex flex-wrap items-center gap-2">
+        {portals.map((portal) =>
+          portal === current ? (
+            <li key={portal}>
+              <span
+                aria-current="page"
+                className="inline-flex items-center rounded-full border-2 border-white bg-white/15 px-4 py-1.5 text-sm font-bold text-white shadow-sm"
+              >
+                {labels[portal]}
+                <span className="sr-only"> portal, open now</span>
+              </span>
+            </li>
+          ) : (
+            <li key={portal}>
+              <Link href={portalHome[portal]} className={`btn ${tone === "dark" ? "ghost" : "secondary"} px-4 py-1.5 text-sm no-underline`}>
+                {labels[portal]}
+                <span className="sr-only"> portal</span>
+              </Link>
+            </li>
+          ),
+        )}
+      </ul>
+    </nav>
   );
 }
 
