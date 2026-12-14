@@ -1530,6 +1530,7 @@ export async function adminHome() {
     admin().from("xero_connections").select("pays_tax, sales_tax_type, tax_rates").eq("id", 1).maybeSingle(),
     admin().from("seat_pools").select("id, hold_until, seats_left, course_id").order("hold_until").limit(50),
   ]);
+  const orderViews = await describeOrders((orders ?? []) as Order[], (courses ?? []) as Course[]);
   const people = (await loadUsers((users ?? []).map((row) => row.id as string))).map((person) => ({
     id: person.id,
     username: person.username,
@@ -1539,13 +1540,92 @@ export async function adminHome() {
   }));
   return {
     courses: courses ?? [],
-    orders: orders ?? [],
+    orders: orderViews,
     refunds: refunds ?? [],
     people,
     settings: config,
     xero: xero ?? null,
     pools: pools ?? [],
   };
+}
+
+export type AdminOrderView = {
+  id: string;
+  /** What kind of order, in words, e.g. "Organisational seat purchase". */
+  kind: string;
+  courseTitle: string;
+  /** Seats or months, e.g. "5 seats" or "3 months". */
+  quantity: string;
+  /** The organisation, for organisation orders. */
+  organisation: string | null;
+  /** The student it was for (individual orders), or the learners extended (organisation extensions). */
+  people: { name: string; email: string }[];
+  createdAt: string;
+  amountCents: number;
+  status: string;
+  provisionStatus: string;
+  invoiceStatus: string;
+  xeroInvoiceId: string | null;
+};
+
+const ORDER_KINDS: Record<string, string> = {
+  individual_enrolment: "Individual enrolment",
+  seat_purchase: "Organisational seat purchase",
+  individual_extension: "Individual extension",
+  org_extension: "Organisational extension",
+};
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+/** Turns orders into rows that say what each was for: the course, the organisation or student, and how many. */
+async function describeOrders(orders: Order[], courses: Course[]): Promise<AdminOrderView[]> {
+  const titles = new Map(courses.map((course) => [course.id, course.title]));
+  const orgIds = [...new Set(orders.map((order) => order.organisation_id).filter((id): id is string => Boolean(id)))];
+  const extensionEnrolments = [...new Set(orders.filter((order) => order.type === "org_extension").flatMap((order) => order.metadata?.enrolmentIds ?? []))];
+  const [{ data: orgs }, { data: enrolments }] = await Promise.all([
+    orgIds.length ? admin().from("organisations").select("id, name").in("id", orgIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    extensionEnrolments.length
+      ? admin().from("enrolments").select("id, user_id").in("id", extensionEnrolments)
+      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+  ]);
+  const orgNames = new Map((orgs ?? []).map((org) => [org.id as string, org.name as string]));
+  const learnerOf = new Map((enrolments ?? []).map((row) => [row.id as string, row.user_id as string]));
+  const users = await loadUsers([...new Set([...orders.map((order) => order.payer_user_id), ...learnerOf.values()])]);
+  const person = (id: string | undefined) => {
+    const found = users.find((user) => user.id === id);
+    return found ? { name: found.name, email: found.email } : { name: "Unknown person", email: "" };
+  };
+  return orders.map((order) => {
+    const months = order.metadata?.months ?? order.quantity;
+    const learners = (order.metadata?.enrolmentIds ?? []).map((id) => learnerOf.get(id)).filter(Boolean) as string[];
+    const quantity =
+      order.type === "seat_purchase"
+        ? plural(order.quantity, "seat")
+        : order.type === "org_extension"
+          ? learners.length
+            ? `${plural(months, "month")} × ${plural(learners.length, "learner")}`
+            : plural(months, "month")
+          : order.type === "individual_extension"
+            ? plural(months, "month")
+            : order.access_months
+              ? `${plural(order.access_months, "month")} access`
+              : "";
+    const isOrg = order.type === "seat_purchase" || order.type === "org_extension";
+    return {
+      id: order.id,
+      kind: ORDER_KINDS[order.type] ?? order.type,
+      courseTitle: titles.get(order.course_id) ?? "Course",
+      quantity,
+      organisation: isOrg ? (orgNames.get(order.organisation_id ?? "") ?? "Not recorded") : null,
+      people: order.type === "org_extension" ? learners.map(person) : isOrg ? [] : [person(order.payer_user_id)],
+      createdAt: (order as Order & { created_at: string }).created_at,
+      amountCents: order.amount_cents,
+      status: order.status,
+      provisionStatus: order.provision_status,
+      invoiceStatus: order.invoice_status,
+      xeroInvoiceId: order.xero_invoice_id,
+    };
+  });
 }
 
 export type AdminRefund = {

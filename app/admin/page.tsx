@@ -8,12 +8,14 @@ import { FreeExtension } from "@/components/admin-seats";
 import { CrudPanel } from "@/components/admin-crud";
 import { InviteUser } from "@/components/admin-invite";
 import { SourcesPanel, sourceRanges } from "@/components/admin-sources";
+import { ConnectionsPanel } from "@/components/admin-connections";
+import { checkConnections } from "@/lib/connections";
 import { crudOverview } from "@/lib/crud";
 import { sourcesReport } from "@/lib/referrals";
-import { adminHome, adminRefunds, adminSeats, adminUserDetail, type AdminRefund, type AdminSeat } from "@/lib/commerce";
+import { adminHome, adminRefunds, adminSeats, adminUserDetail, type AdminOrderView, type AdminRefund, type AdminSeat } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
 import { Completion, LmsBadge, seatDate } from "@/components/seats";
-import { Notice, StatusBadge, TableWrap, humanise } from "@/components/ui";
+import { StatusBadge, TableWrap, humanise } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +26,8 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   if (!user) redirect("/login");
   if (!user.roles.includes("admin")) redirect("/choose-portal");
   const query = await searchParams;
+  // The Settings tab became Connections; its settings moved to the admin section of the profile.
+  if (query.tab === "settings") redirect(query.xero ? "/admin?tab=connections&xero=connected" : "/admin?tab=connections");
   const tab = query.tab ?? "courses";
   const editing = tab === "users" && query.user && uuid.test(query.user) ? query.user : null;
   const day = /^\d{4}-\d{2}-\d{2}$/;
@@ -44,8 +48,8 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       <PortalHeader title="Admin portal" name={user.name} roles={user.roles} portal="admin" active={tab} />
       <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
-        {query.xero ? <Notice tone="success">Xero is connected. VAT follows that organisation.</Notice> : null}
         {tab === "courses" ? <CoursesPanel courses={courses} /> : null}
+        {tab === "connections" ? <ConnectionsPanel initial={await checkConnections()} xeroJustConnected={Boolean(query.xero)} /> : null}
         {tab === "orders" ? (
           <section className="card">
             <h2 className="mb-4 text-xl font-semibold text-navy">Orders</h2>
@@ -53,7 +57,8 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
             <table>
               <thead>
                 <tr>
-                  <th>Type</th>
+                  <th>Order</th>
+                  <th>Date</th>
                   <th className="num">Amount</th>
                   <th>Payment</th>
                   <th>Access</th>
@@ -61,13 +66,27 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                 </tr>
               </thead>
               <tbody>
-                {(data.orders as { id: string; type: string; amount_cents: number; status: string; provision_status: string; invoice_status: string; xero_invoice_id: string | null }[]).map((order) => (
+                {(data.orders as AdminOrderView[]).map((order) => (
                   <tr key={order.id}>
-                    <td>{humanise(order.type)}</td>
-                    <td className="num">{rands(order.amount_cents)}</td>
+                    <td className="min-w-64 !whitespace-normal">
+                      <span className="block font-semibold text-navy">
+                        {order.kind}
+                        {order.quantity ? <span className="font-normal text-ink/75"> · {order.quantity}</span> : null}
+                      </span>
+                      <span className="block">{order.courseTitle}</span>
+                      {order.organisation ? <span className="block text-sm text-ink/75">Organisation: {order.organisation}</span> : null}
+                      {order.people.length ? (
+                        <span className="block text-sm text-ink/75 [overflow-wrap:anywhere]">
+                          {order.kind.startsWith("Organisational") ? "Learners: " : "Student: "}
+                          {order.people.map((person) => (person.email ? `${person.name} (${person.email})` : person.name)).join(", ")}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="whitespace-nowrap">{new Date(order.createdAt).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" })}</td>
+                    <td className="num">{rands(order.amountCents)}</td>
                     <td><StatusBadge status={order.status} prefix="Payment" /></td>
-                    <td><StatusBadge status={order.provision_status} prefix="Access" /></td>
-                    <td>{order.xero_invoice_id ? <span className="font-mono text-sm">{order.xero_invoice_id}</span> : <StatusBadge status={order.invoice_status} prefix="Invoice" />}</td>
+                    <td><StatusBadge status={order.provisionStatus} prefix="Access" /></td>
+                    <td>{order.xeroInvoiceId ? <span className="font-mono text-sm">{order.xeroInvoiceId}</span> : <StatusBadge status={order.invoiceStatus} prefix="Invoice" />}</td>
                   </tr>
                 ))}
               </tbody>
@@ -124,31 +143,6 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                 </tbody>
               </table>
             </TableWrap>
-          </section>
-        ) : null}
-        {tab === "settings" ? (
-          <section className="card grid gap-4">
-            <h2 className="text-xl font-semibold text-navy">Settings</h2>
-            <p>There is no VAT switch. Xero reports whether the organisation is registered. {data.xero ? (data.xero.pays_tax ? "Xero says this organisation is registered for VAT." : "Xero says this organisation is not registered for VAT.") : "Xero is not connected yet."}</p>
-            <a className="btn w-fit no-underline" href="/api/admin/xero">
-              Connect Xero
-            </a>
-            <ActionForm endpoint="/api/admin" body={{ action: "settings" }} label="Save settings">
-              <Field scope="settings" name="seatHoldMonths" label="Seat hold in months" defaultValue={String(data.settings.seat_hold_months)} />
-              <Field scope="settings" name="clearingCode" label="Payfast clearing account code" defaultValue={data.settings.xero_clearing_account_code} />
-              {Array.isArray(data.xero?.tax_rates) && (data.xero?.tax_rates as { name: string; taxType: string }[]).length > 0 ? (
-                <div>
-                  <label htmlFor="salesTaxType">Sales tax rate from Xero</label>
-                  <select id="salesTaxType" name="salesTaxType" defaultValue={data.xero?.sales_tax_type ?? ""}>
-                    {(data.xero?.tax_rates as { name: string; taxType: string }[]).map((rate) => (
-                      <option key={rate.taxType} value={rate.taxType}>
-                        {rate.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : null}
-            </ActionForm>
           </section>
         ) : null}
       </main>

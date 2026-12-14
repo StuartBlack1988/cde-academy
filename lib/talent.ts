@@ -149,6 +149,13 @@ export async function setTalentUserActive(userId: string, active: boolean): Prom
   await call("usersetstatus", { user_id: userId, status: active ? "active" : "inactive" }, "POST");
 }
 
+/** For the admin Connections tab: TalentLMS's own site summary. */
+export async function talentSiteInfo(): Promise<{ domain: string; users: number | null; courses: number | null }> {
+  const info = await call("siteinfo", {}, "GET");
+  const count = (value: unknown) => (value === undefined || value === null || value === "" ? null : Number(value));
+  return { domain: String(info.domain ?? process.env.TALENTLMS_DOMAIN ?? ""), users: count(info.total_users), courses: count(info.total_courses) };
+}
+
 export function talentConfigured(): boolean {
   return configured();
 }

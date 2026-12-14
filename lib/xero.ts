@@ -26,7 +26,10 @@ async function connection(): Promise<Connection> {
   return data as Connection;
 }
 
+let cachedToken: { token: Token; expiresAt: number } | null = null;
+
 async function token(): Promise<Token> {
+  if (cachedToken && cachedToken.expiresAt > Date.now()) return cachedToken.token;
   const row = await connection();
   const response = await fetch("https://identity.xero.com/connect/token", {
     method: "POST",
@@ -38,7 +41,7 @@ async function token(): Promise<Token> {
       client_secret: process.env.XERO_CLIENT_SECRET ?? "",
     }),
   });
-  const json = (await response.json()) as { access_token?: string; refresh_token?: string; error?: string };
+  const json = (await response.json()) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string };
   if (!response.ok || !json.access_token) {
     throw new Error(json.error ?? "Xero token refresh failed");
   }
@@ -51,12 +54,28 @@ async function token(): Promise<Token> {
       })
       .eq("id", 1);
   }
-  return {
+  const fresh = {
     accessToken: json.access_token,
     tenantId: row.tenant_id,
     paysTax: row.pays_tax,
     taxType: row.sales_tax_type,
   };
+  // Access tokens last 30 minutes; keep one for a little less, per server instance.
+  cachedToken = { token: fresh, expiresAt: Date.now() + Math.max(60, (json.expires_in ?? 1800) - 120) * 1000 };
+  return fresh;
+}
+
+/** For the admin Connections tab: checks the stored connection still works by reading the organisation's name. */
+export async function xeroStatus(): Promise<{ organisation: string; paysTax: boolean }> {
+  const auth = await token();
+  const response = await xeroFetch("/Organisation", { method: "GET" }, auth);
+  if (!response.ok) {
+    cachedToken = null;
+    throw new Error(`Xero answered ${response.status}`);
+  }
+  const json = (await response.json()) as { Organisations?: { Name?: string; PaysTax?: boolean }[] };
+  const org = json.Organisations?.[0];
+  return { organisation: org?.Name ?? "Unknown organisation", paysTax: Boolean(org?.PaysTax) };
 }
 
 /** idempotencyKey makes Xero return the first result if the same write is sent again. */
@@ -278,6 +297,7 @@ export async function createCreditNote(input: {
 }
 
 export async function exchangeXeroCode(code: string, redirectUri: string): Promise<void> {
+  cachedToken = null;
   const response = await fetch("https://identity.xero.com/connect/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },

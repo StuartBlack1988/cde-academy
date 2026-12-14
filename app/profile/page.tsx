@@ -7,6 +7,8 @@ import {
   AccountForm,
   DeleteAccount,
   NotificationEmailForm,
+  PlatformAdmins,
+  PlatformSettingsForm,
   RefundFeeForm,
   ReferralSourcesManager,
   OrganisationAdmins,
@@ -17,7 +19,7 @@ import {
 import { Completion, seatDate } from "@/components/seats";
 import { StatusBadge, TableWrap } from "@/components/ui";
 import { viewer } from "@/lib/http";
-import { deletionCheck, loadProfile } from "@/lib/profile";
+import { adminCandidates, deletionCheck, loadPlatformSettings, loadProfile, platformAdmins } from "@/lib/profile";
 import { referralSources } from "@/lib/referrals";
 import { refundAdminFeeCents } from "@/lib/commerce";
 
@@ -47,7 +49,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
   const menu: MenuItem[] = [
     { id: "account", label: "Account", hint: "Name, email and password", icon: <UserIcon className={icon} /> },
     { id: "portals", label: "Portals", hint: "Your roles on this site", icon: <SettingsIcon className={icon} /> },
-    ...(isAdmin ? [{ id: "admin" as const, label: "Admin", hint: "System notifications", icon: <ShieldIcon className={icon} /> }] : []),
+    ...(isAdmin ? [{ id: "admin" as const, label: "Admin", hint: "Admins, settings and notifications", icon: <ShieldIcon className={icon} /> }] : []),
     ...(isClient ? [{ id: "organisation" as const, label: "Organisation", hint: "Details, admins and seats", icon: <UsersIcon className={icon} /> }] : []),
     ...(isStudent ? [{ id: "student" as const, label: "Student", hint: "Registration and courses", icon: <BookIcon className={icon} /> }] : []),
   ];
@@ -122,8 +124,14 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
 
           {active === "admin" ? (
             <>
+              <Panel title="Admins" description="Everyone who can use the Admin portal.">
+                <PlatformAdmins admins={await platformAdmins()} candidates={await adminCandidates()} selfId={user.id} />
+              </Panel>
               <Panel title="System notifications" description="Where the site sends alerts that need an admin's attention.">
                 <NotificationEmailForm email={profile.notificationEmail} />
+              </Panel>
+              <Panel title="Seats, payments and Xero" description="Site-wide settings for organisation seats, Payfast and invoicing.">
+                <PlatformSettingsForm settings={await loadPlatformSettings()} />
               </Panel>
               <Panel title="Refunds" description="The non-refundable part of every self-paid course refund.">
                 <RefundFeeForm cents={await refundAdminFeeCents()} />

@@ -338,6 +338,234 @@ export function NotificationEmailForm({ email }: { email: string }) {
   );
 }
 
+type Candidate = { id: string; name: string; email: string; username: string };
+
+/** The site's admins, plus two ways to add one: pick an existing user, or invite a new email address. */
+export function PlatformAdmins({
+  admins,
+  candidates,
+  selfId,
+}: {
+  admins: { id: string; name: string; email: string; emailConfirmed: boolean }[];
+  candidates: Candidate[];
+  selfId: string;
+}) {
+  const action = useProfileAction();
+  const [mode, setMode] = useState<"existing" | "invite">("existing");
+  const [search, setSearch] = useState("");
+  const [picked, setPicked] = useState<Candidate | null>(null);
+  const term = search.trim().toLowerCase();
+  const matches = term
+    ? candidates.filter((person) => `${person.name} ${person.email} ${person.username}`.toLowerCase().includes(term)).slice(0, 8)
+    : [];
+
+  return (
+    <div className="grid gap-4">
+      <ul className="divide-y divide-line rounded-xl border border-line">
+        {admins.map((person) => (
+          <li key={person.id} className="px-4 py-2.5">
+            <span className="block font-medium text-navy">
+              {person.name}
+              {person.id === selfId ? <span className="font-normal text-ink/70"> (you)</span> : null}
+            </span>
+            <span className="block text-sm [overflow-wrap:anywhere] text-ink/75">
+              {person.email}
+              {person.emailConfirmed ? null : " · invitation not accepted yet"}
+            </span>
+          </li>
+        ))}
+      </ul>
+
+      <div className="grid gap-3 rounded-xl border border-line p-4">
+        <p className="font-semibold text-navy">Add an admin</p>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="How to add the admin">
+          <button type="button" aria-pressed={mode === "existing"} className={mode === "existing" ? "" : "secondary"} onClick={() => { setMode("existing"); action.clear(); }}>
+            Add an existing user
+          </button>
+          <button type="button" aria-pressed={mode === "invite"} className={mode === "invite" ? "" : "secondary"} onClick={() => { setMode("invite"); action.clear(); }}>
+            Invite by email
+          </button>
+        </div>
+
+        {mode === "existing" ? (
+          <form
+            className="grid gap-3"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (picked && (await action.run({ action: "admin-grant", userId: picked.id }))) {
+                setPicked(null);
+                setSearch("");
+              }
+            }}
+          >
+            {picked ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-mist px-4 py-3">
+                <span>
+                  <span className="block font-medium text-navy">{picked.name}</span>
+                  <span className="block text-sm [overflow-wrap:anywhere] text-ink/75">
+                    {picked.email} · {picked.username}
+                  </span>
+                </span>
+                <button type="button" className="secondary px-3 py-1 text-sm" onClick={() => setPicked(null)}>
+                  Change
+                </button>
+              </div>
+            ) : (
+              <div className="grid gap-2">
+                <label htmlFor="admin-search">Find a registered user</label>
+                <input
+                  id="admin-search"
+                  type="search"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Name, email or username"
+                  autoComplete="off"
+                  aria-describedby="admin-search-hint"
+                />
+                <p id="admin-search-hint" className="text-sm text-ink/70">
+                  {candidates.length} registered {candidates.length === 1 ? "user isn't" : "users aren't"} admins yet.
+                </p>
+                {term ? (
+                  matches.length ? (
+                    <ul className="divide-y divide-line rounded-xl border border-line" aria-label="Matching users">
+                      {matches.map((person) => (
+                        <li key={person.id}>
+                          <button
+                            type="button"
+                            className="w-full rounded-none bg-transparent px-4 py-2 text-left text-ink hover:bg-mist"
+                            onClick={() => setPicked(person)}
+                          >
+                            <span className="block font-medium text-navy">{person.name}</span>
+                            <span className="block text-sm font-normal [overflow-wrap:anywhere] text-ink/75">
+                              {person.email} · {person.username}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm" role="status">
+                      Nobody matches. To add someone who isn&apos;t registered,{" "}
+                      <button type="button" className="bg-transparent p-0 font-normal text-navy underline" onClick={() => setMode("invite")}>
+                        invite them by email
+                      </button>
+                      .
+                    </p>
+                  )
+                ) : null}
+              </div>
+            )}
+            <p className="text-sm text-ink/75">They keep their username and password, get the Admin portal added, and are emailed.</p>
+            <Feedback result={action.result} />
+            <div>
+              <button type="submit" disabled={action.busy || !picked} aria-busy={action.busy}>
+                {action.busy ? "Adding…" : picked ? `Make ${picked.name} an admin` : "Make admin"}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <form
+            className="grid gap-3"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const data = new FormData(form);
+              if (await action.run({ action: "admin-invite", name: String(data.get("name") ?? ""), email: String(data.get("email") ?? "") })) form.reset();
+            }}
+          >
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="platform-admin-name">Name</label>
+                <input id="platform-admin-name" name="name" required autoComplete="off" />
+              </div>
+              <div>
+                <label htmlFor="platform-admin-email">Email</label>
+                <input id="platform-admin-email" name="email" type="email" required autoComplete="off" />
+              </div>
+            </div>
+            <p className="text-sm text-ink/75">For someone who isn&apos;t registered yet. They get an email to set a password and log in to the Admin portal.</p>
+            <Feedback result={action.result} />
+            <div>
+              <SaveButton busy={action.busy} label="Send invitation" busyLabel="Sending…" />
+            </div>
+          </form>
+        )}
+      </div>
+      <p className="text-sm text-ink/75">Admins can run the whole site: courses, orders, refunds, users and settings.</p>
+    </div>
+  );
+}
+
+/** Seat hold, Payfast clearing account and Xero, formerly the Admin portal's Settings tab. */
+export function PlatformSettingsForm({ settings }: { settings: import("@/lib/profile").PlatformSettingsView }) {
+  const action = useProfileAction();
+  return (
+    <div className="grid gap-5">
+      <form
+        className="grid gap-4"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          await action.run({
+            action: "platform-settings",
+            seatHoldMonths: Number(data.get("seatHoldMonths")),
+            clearingCode: String(data.get("clearingCode") ?? ""),
+            salesTaxType: settings.taxRates.length ? String(data.get("salesTaxType") ?? "") || undefined : undefined,
+          });
+        }}
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="seat-hold">Seat hold (months)</label>
+            <input id="seat-hold" name="seatHoldMonths" type="number" min={1} max={60} required defaultValue={settings.seatHoldMonths} aria-describedby="seat-hold-hint" />
+            <p id="seat-hold-hint" className="mt-1 text-sm text-ink/70">
+              How long an organisation&apos;s bought seats wait to be accepted before unused ones lapse.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="clearing-code">Payfast clearing account code</label>
+            <input id="clearing-code" name="clearingCode" maxLength={20} defaultValue={settings.clearingCode} autoComplete="off" aria-describedby="clearing-code-hint" />
+            <p id="clearing-code-hint" className="mt-1 text-sm text-ink/70">
+              The Xero account that Payfast payments are recorded against.
+            </p>
+          </div>
+        </div>
+        {settings.taxRates.length ? (
+          <div className="max-w-md">
+            <label htmlFor="sales-tax">Sales tax rate from Xero</label>
+            <select id="sales-tax" name="salesTaxType" defaultValue={settings.salesTaxType}>
+              {settings.taxRates.map((rate) => (
+                <option key={rate.taxType} value={rate.taxType}>
+                  {rate.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+        <Feedback result={action.result} />
+        <div>
+          <SaveButton busy={action.busy} />
+        </div>
+      </form>
+      <div className="grid gap-2 border-t border-line pt-4">
+        <p className="font-semibold text-navy">Xero</p>
+        <p className="text-sm">
+          {settings.xeroConnected
+            ? settings.paysTax
+              ? "Connected. Xero says this organisation is registered for VAT, so prices include VAT."
+              : "Connected. Xero says this organisation is not registered for VAT."
+            : "Not connected yet. Invoices and credit notes go to Xero once it is."}{" "}
+          There is no VAT switch here: it follows Xero.
+        </p>
+        <p className="text-sm">
+          Connect or reconnect Xero, and see whether each outside service is answering, on the Admin portal&apos;s{" "}
+          <a href="/admin?tab=connections">Connections tab</a>.
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export function RefundFeeForm({ cents }: { cents: number }) {
   const action = useProfileAction();
   const [value, setValue] = useState((cents / 100).toFixed(2));

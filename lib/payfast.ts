@@ -44,6 +44,25 @@ export async function validateItnWithPayfast(body: string): Promise<boolean> {
   return text === "VALID";
 }
 
+export function payfastSandbox(): boolean {
+  return payfastProcessUrl().includes("sandbox");
+}
+
+/** For the admin Connections tab: Payfast's signed API ping, which checks the merchant ID and passphrase. */
+export async function payfastPing(): Promise<string> {
+  const merchantId = requiredEnv("PAYFAST_MERCHANT_ID");
+  const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, "+00:00");
+  const headers: PayfastFields = { "merchant-id": merchantId, version: "v1", timestamp };
+  const signature = payfastSignature(headers, process.env.PAYFAST_PASSPHRASE ?? "");
+  const response = await fetch(`${payfastApiUrl()}/ping${payfastSandbox() ? "?testing=true" : ""}`, {
+    headers: { ...headers, signature },
+    cache: "no-store",
+  });
+  const text = (await response.text()).trim();
+  if (!response.ok) throw new Error(`Payfast answered ${response.status}${text ? `: ${text.slice(0, 120)}` : ""}`);
+  return text.replace(/^"|"$/g, "");
+}
+
 export async function refundPayfastPayment(pfPaymentId: string, amountCents: number): Promise<string> {
   const merchantId = requiredEnv("PAYFAST_MERCHANT_ID");
   const passphrase = process.env.PAYFAST_PASSPHRASE ?? "";

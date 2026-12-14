@@ -3,7 +3,7 @@ import { orgMembers, permissionsOnlyHeldBy, revokeEnrolment, userCourses, type E
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, coverageProblem, orgPermissionInfo, type OrgPermission } from "./org-permissions";
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomToken } from "./crypto";
 import { admin } from "./db";
-import { accountDeletedEmail, emailChangedEmail, emailChangeEmail } from "./emails";
+import { accountDeletedEmail, emailChangedEmail, emailChangeEmail, rolesAddedEmail } from "./emails";
 import { sendMail } from "./mailer";
 
 const EMAIL_CHANGE_HOURS = 24;
@@ -300,6 +300,84 @@ async function updateOrganisation(
 }
 
 // ---- Admin ----
+
+/** Everyone with the platform Admin role. */
+export async function platformAdmins(): Promise<{ id: string; name: string; email: string; emailConfirmed: boolean }[]> {
+  const { data: roles } = await admin().from("user_roles").select("user_id").eq("role", "admin");
+  const people = await loadUsers((roles ?? []).map((row) => row.user_id as string));
+  return people
+    .filter((person) => !person.deleted)
+    .map((person) => ({ id: person.id, name: person.name, email: person.email, emailConfirmed: person.emailConfirmed }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export type PlatformSettingsView = {
+  seatHoldMonths: number;
+  clearingCode: string;
+  xeroConnected: boolean;
+  paysTax: boolean;
+  salesTaxType: string;
+  taxRates: { name: string; taxType: string }[];
+};
+
+/** Site-wide settings shown in the admin section of the profile. */
+export async function loadPlatformSettings(): Promise<PlatformSettingsView> {
+  const [{ data: settings }, { data: xero }] = await Promise.all([
+    admin().from("platform_settings").select("seat_hold_months, xero_clearing_account_code").eq("id", 1).maybeSingle(),
+    admin().from("xero_connections").select("pays_tax, sales_tax_type, tax_rates").eq("id", 1).maybeSingle(),
+  ]);
+  return {
+    seatHoldMonths: (settings?.seat_hold_months as number | undefined) ?? 0,
+    clearingCode: (settings?.xero_clearing_account_code as string | null | undefined) ?? "",
+    xeroConnected: Boolean(xero),
+    paysTax: Boolean(xero?.pays_tax),
+    salesTaxType: (xero?.sales_tax_type as string | null | undefined) ?? "",
+    taxRates: Array.isArray(xero?.tax_rates) ? (xero.tax_rates as { name: string; taxType: string }[]) : [],
+  };
+}
+
+export async function savePlatformSettings(
+  user: AppUser,
+  input: { seatHoldMonths: number; clearingCode: string; salesTaxType?: string },
+): Promise<void> {
+  if (!user.roles.includes("admin")) throw new Error("Admins only");
+  if (!Number.isInteger(input.seatHoldMonths) || input.seatHoldMonths < 1 || input.seatHoldMonths > 60) {
+    throw new Error("Enter a seat hold from 1 to 60 months.");
+  }
+  const code = input.clearingCode.trim();
+  if (code && !/^[A-Za-z0-9-]{1,20}$/.test(code)) throw new Error("Enter the Xero account code for Payfast clearing, e.g. 610.");
+  const { error } = await admin().from("platform_settings").update({ seat_hold_months: input.seatHoldMonths, xero_clearing_account_code: code }).eq("id", 1);
+  if (error) throw new Error(error.message);
+  if (input.salesTaxType) await admin().from("xero_connections").update({ sales_tax_type: input.salesTaxType }).eq("id", 1);
+  await admin().from("audit_log").insert({ actor_id: user.id, action: "platform_settings", detail: { seatHoldMonths: input.seatHoldMonths, clearingCode: code, salesTaxType: input.salesTaxType ?? null } });
+}
+
+/** Registered people who aren't admins yet, for the "Add an existing user" picker. */
+export async function adminCandidates(): Promise<{ id: string; name: string; email: string; username: string }[]> {
+  const [{ data: profiles }, { data: admins }] = await Promise.all([
+    admin().from("profiles").select("id").is("deleted_at", null).limit(5000),
+    admin().from("user_roles").select("user_id").eq("role", "admin"),
+  ]);
+  const adminIds = new Set((admins ?? []).map((row) => row.user_id as string));
+  const people = await loadUsers((profiles ?? []).map((row) => row.id as string).filter((id) => !adminIds.has(id)));
+  return people
+    .filter((person) => !person.deleted)
+    .map((person) => ({ id: person.id, name: person.name, email: person.email, username: person.username }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Gives an existing account the Admin role and emails them. */
+export async function grantAdmin(actor: AppUser, userId: string, origin: string): Promise<string> {
+  if (!actor.roles.includes("admin")) throw new Error("Admins only");
+  const person = await loadUser(userId);
+  if (!person || person.deleted) throw new Error("That user was not found.");
+  if (person.roles.includes("admin")) throw new Error(`${person.name} is already an admin.`);
+  const { error } = await admin().from("user_roles").insert({ user_id: person.id, role: "admin" });
+  if (error) throw new Error(error.message);
+  await admin().from("audit_log").insert({ actor_id: actor.id, action: "admin_granted", detail: { userId: person.id } });
+  await sendMail({ to: person.email, ...rolesAddedEmail({ roles: ["admin"], username: person.username, origin }) });
+  return `${person.name} is now an admin and has been emailed.`;
+}
 
 export async function loadNotificationEmail(): Promise<string> {
   const { data } = await admin().from("platform_settings").select("notification_email_ciphertext").eq("id", 1).maybeSingle();

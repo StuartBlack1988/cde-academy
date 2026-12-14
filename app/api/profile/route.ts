@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { handOverPermissions, inviteOrgAdmin, removeOrgAdmin, saveRefundAdminFee, setOrgAdminPermissions } from "@/lib/commerce";
 import { orgPermissionInfo } from "@/lib/org-permissions";
+import { findByEmail, inviteUser } from "@/lib/accounts";
+import { emailHash, normaliseEmail } from "@/lib/crypto";
+import { admin } from "@/lib/db";
 import { jsonError, limit, viewer } from "@/lib/http";
 import { ORG_PERMISSIONS } from "@/lib/org-permissions";
 import { addReferralSource, recordReferral, removeReferralSource } from "@/lib/referrals";
@@ -10,6 +13,8 @@ import {
   addRole,
   cancelEmailChange,
   deleteAccount,
+  grantAdmin,
+  savePlatformSettings,
   removeRole,
   requestEmailChange,
   saveName,
@@ -53,6 +58,18 @@ const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("referral-source-add"), label: z.string().max(60), asksDetail: z.boolean() }),
   z.object({ action: z.literal("referral-source-remove"), id: z.string().uuid() }),
   z.object({ action: z.literal("refund-admin-fee"), cents: z.number().int().min(0).max(10_000_000) }),
+  z.object({
+    action: z.literal("platform-settings"),
+    seatHoldMonths: z.number().int(),
+    clearingCode: z.string().max(20),
+    salesTaxType: z.string().max(60).optional(),
+  }),
+  z.object({ action: z.literal("admin-grant"), userId: z.string().uuid("Choose a user from the list.") }),
+  z.object({
+    action: z.literal("admin-invite"),
+    name: z.string().trim().min(2, "Enter the person's name.").max(200),
+    email: z.string().trim().email("Enter a valid email address."),
+  }),
   z.object({ action: z.literal("org-admin-remove"), userId: z.string().uuid() }),
   z.object({ action: z.literal("notification-email"), email: z.string().max(320) }),
 ]);
@@ -103,6 +120,28 @@ export async function POST(request: Request) {
       case "org-admin-permissions":
         await setOrgAdminPermissions(user, body.userId, body.permissions);
         return NextResponse.json({ message: "Permissions saved." });
+      case "platform-settings":
+        await savePlatformSettings(user, body);
+        return NextResponse.json({ message: "Settings saved." });
+      case "admin-grant":
+        return NextResponse.json({ message: await grantAdmin(user, body.userId, origin) });
+      case "admin-invite": {
+        if (!user.roles.includes("admin")) throw new Error("Admins only");
+        const blocked = limit(request, `admin-invite:${user.id}`, 10);
+        if (blocked) return blocked;
+        // This form is for new people; an address that's already registered is added from the other tab.
+        const existing = await findByEmail(normaliseEmail(body.email));
+        if (existing && !existing.deleted) {
+          throw new Error(
+            existing.roles.includes("admin")
+              ? `${existing.name} is already an admin.`
+              : `${body.email.trim()} is already registered (${existing.name}). Use “Add an existing user” instead.`,
+          );
+        }
+        const result = await inviteUser({ name: body.name, email: body.email, roles: ["admin"] }, origin);
+        await admin().from("audit_log").insert({ actor_id: user.id, action: "admin_invited", detail: { email_hash: emailHash(normaliseEmail(body.email)) } });
+        return NextResponse.json({ message: result.message });
+      }
       case "refund-admin-fee":
         await saveRefundAdminFee(user, body.cents);
         return NextResponse.json({ message: "Refund admin fee saved. New refund calculations use it straight away." });

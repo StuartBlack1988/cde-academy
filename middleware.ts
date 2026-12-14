@@ -93,7 +93,9 @@ export async function middleware(request: NextRequest) {
     login.searchParams.set("next", pathname + request.nextUrl.search);
     return NextResponse.redirect(login);
   }
-  if (user && (!last || now - last > TOUCH_MS)) {
+  // Background refreshes (e.g. the admin Connections tab) don't count as activity, so the idle timeout still applies.
+  const background = request.headers.get("x-cde-background") === "1";
+  if (user && !background && (!last || now - last > TOUCH_MS)) {
     response.cookies.set("cde_active", String(now), {
       httpOnly: true,
       sameSite: "lax",
