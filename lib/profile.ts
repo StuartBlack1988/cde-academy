@@ -11,15 +11,6 @@ const EMAIL_CHANGE_HOURS = 24;
 
 const decryptOrEmpty = (value: unknown) => (typeof value === "string" && value ? decryptString(value) : "");
 
-export type ProfileSeat = {
-  id: string;
-  name: string;
-  email: string;
-  courseTitle: string;
-  status: string;
-  invitedAt: string;
-};
-
 export type OrganisationDetails = {
   id: string;
   name: string;
@@ -27,9 +18,6 @@ export type OrganisationDetails = {
   vatRegistered: boolean;
   vatNumber: string;
   admins: { id: string; name: string; email: string; emailConfirmed: boolean; permissions: OrgPermission[] }[];
-  seats: ProfileSeat[];
-  /** Seats bought and not yet given to anyone, per course, from purchases still on hold. */
-  unassigned: { courseTitle: string; seats: number }[];
 };
 
 /** Everything the profile page shows for the signed-in person, loaded only for the roles they hold. */
@@ -60,34 +48,10 @@ export async function loadProfile(user: AppUser) {
 }
 
 async function organisationDetails(orgId: string): Promise<OrganisationDetails | null> {
-  const [{ data: org }, members, { data: pools }] = await Promise.all([
-    admin().from("organisations").select("*").eq("id", orgId).maybeSingle(),
-    orgMembers(orgId),
-    admin().from("seat_pools").select("id, course_id, seats_left, hold_until").eq("organisation_id", orgId),
-  ]);
+  // Seats are managed in the Organisation portal, not here.
+  const [{ data: org }, members] = await Promise.all([admin().from("organisations").select("*").eq("id", orgId).maybeSingle(), orgMembers(orgId)]);
   if (!org) return null;
-  const poolIds = (pools ?? []).map((pool) => pool.id as string);
-  const courseIds = [...new Set((pools ?? []).map((pool) => pool.course_id as string))];
-  const [admins, { data: seats }, { data: courses }] = await Promise.all([
-    loadUsers(members.map((member) => member.userId)),
-    poolIds.length
-      ? admin()
-          .from("seat_assignments")
-          .select("id, course_id, name_ciphertext, email_ciphertext, status, invited_at")
-          .in("seat_pool_id", poolIds)
-          .in("status", ["invited", "accepted"])
-          .order("invited_at", { ascending: false })
-      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
-    courseIds.length ? admin().from("courses").select("id, title").in("id", courseIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
-  ]);
-  const titles = new Map((courses ?? []).map((course) => [course.id as string, course.title as string]));
-  const now = Date.now();
-  const unassigned = new Map<string, number>();
-  for (const pool of pools ?? []) {
-    if (new Date(pool.hold_until as string).getTime() <= now) continue;
-    const title = titles.get(pool.course_id as string) ?? "Course";
-    unassigned.set(title, (unassigned.get(title) ?? 0) + (pool.seats_left as number));
-  }
+  const admins = await loadUsers(members.map((member) => member.userId));
   return {
     id: org.id as string,
     name: org.name as string,
@@ -101,15 +65,6 @@ async function organisationDetails(orgId: string): Promise<OrganisationDetails |
       emailConfirmed: person.emailConfirmed,
       permissions: members.find((member) => member.userId === person.id)?.permissions ?? [],
     })),
-    seats: (seats ?? []).map((seat) => ({
-      id: seat.id as string,
-      name: decryptOrEmpty(seat.name_ciphertext),
-      email: decryptOrEmpty(seat.email_ciphertext),
-      courseTitle: titles.get(seat.course_id as string) ?? "Course",
-      status: seat.status as string,
-      invitedAt: seat.invited_at as string,
-    })),
-    unassigned: [...unassigned].map(([courseTitle, count]) => ({ courseTitle, seats: count })).sort((a, b) => a.courseTitle.localeCompare(b.courseTitle)),
   };
 }
 

@@ -497,7 +497,7 @@ export async function crudOverview() {
   const now = new Date();
   const today = sastDate(now);
   const job = TALENT_SYNC_JOB;
-  const [{ data: rows }, { data: first }, { data: drift }, { data: courseRows }] = await Promise.all([
+  const [{ data: rows }, { data: first }, { data: courseRows }] = await Promise.all([
     admin()
       .from("crud_runs")
       .select("*")
@@ -506,7 +506,6 @@ export async function crudOverview() {
       .order("started_at", { ascending: false })
       .limit(TAB_RUNS),
     admin().from("crud_runs").select("run_date").eq("job", job).order("run_date").limit(1),
-    admin().from("lms_drift").select("*").is("resolved_at", null).order("last_seen_at", { ascending: false }).limit(200),
     admin().from("courses").select("id, title"),
   ]);
   const titles = new Map((courseRows ?? []).map((row) => [row.id as string, row.title as string]));
@@ -572,8 +571,22 @@ export async function crudOverview() {
     };
   });
 
+  const running = runRows.some((row) => row.status === "running" && !isStale(row.status, row.started_at, now));
+  return { runs, running };
+}
+
+/**
+ * Learners on a TalentLMS course with no enrolment here (found by the nightly sync), for the admin
+ * portal's Seats tab.
+ */
+export async function lmsDrift(): Promise<DriftView[]> {
+  const [{ data: drift }, { data: courseRows }] = await Promise.all([
+    admin().from("lms_drift").select("*").is("resolved_at", null).order("last_seen_at", { ascending: false }).limit(200),
+    admin().from("courses").select("id, title"),
+  ]);
+  const titles = new Map((courseRows ?? []).map((row) => [row.id as string, row.title as string]));
   const driftRows = (drift ?? []) as { id: string; course_id: string; talentlms_user_id: string; name_ciphertext: string | null; first_seen_at: string; last_seen_at: string }[];
-  const driftView: DriftView[] = driftRows.map((row) => ({
+  return driftRows.map((row) => ({
     id: row.id,
     courseTitle: titles.get(row.course_id) ?? "Unknown course",
     talentlmsUserId: row.talentlms_user_id,
@@ -581,9 +594,6 @@ export async function crudOverview() {
     firstSeenAt: row.first_seen_at,
     lastSeenAt: row.last_seen_at,
   }));
-
-  const running = runRows.some((row) => row.status === "running" && !isStale(row.status, row.started_at, now));
-  return { runs, drift: driftView, running };
 }
 
 /**

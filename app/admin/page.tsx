@@ -5,12 +5,12 @@ import { PortalHeader, labels, rands } from "@/components/chrome";
 import { CoursesPanel, type AdminCourse } from "@/components/admin-courses";
 import { ActionForm } from "@/components/pay-form";
 import { FreeExtension } from "@/components/admin-seats";
-import { CrudPanel } from "@/components/admin-crud";
+import { CrudPanel, DriftPanel } from "@/components/admin-crud";
 import { InviteUser } from "@/components/admin-invite";
 import { SourcesPanel, sourceRanges } from "@/components/admin-sources";
 import { ConnectionsPanel } from "@/components/admin-connections";
 import { checkConnections } from "@/lib/connections";
-import { crudOverview } from "@/lib/crud";
+import { crudOverview, lmsDrift } from "@/lib/crud";
 import { sourcesReport } from "@/lib/referrals";
 import { adminHolds, adminHome, adminRefunds, adminSeats, adminUserDetail, type AdminHoldPool, type AdminHoldRequest, type AdminOrderView, type AdminRefund, type AdminSeat } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
@@ -39,10 +39,11 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   const defaultRange = sourceRanges()[2];
   const from = query.from && day.test(query.from) ? query.from : defaultRange.from;
   const to = query.to && day.test(query.to) ? query.to : defaultRange.to;
-  const [data, seats, holds, crud, person, refunds, sources] = await Promise.all([
+  const [data, seats, holds, drift, crud, person, refunds, sources] = await Promise.all([
     adminHome(),
     tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[]),
     tab === "seats" ? adminHolds() : Promise.resolve(null),
+    tab === "seats" ? lmsDrift() : Promise.resolve(null),
     tab === "system" ? crudOverview() : Promise.resolve(null),
     editing ? adminUserDetail(editing) : Promise.resolve(null),
     tab === "refunds" ? adminRefunds() : Promise.resolve([] as AdminRefund[]),
@@ -102,6 +103,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
         ) : null}
         {tab === "seats" && holds ? <HoldsPanel requests={holds.requests} pools={holds.pools} /> : null}
         {tab === "seats" ? <SeatsPanel seats={seats} /> : null}
+        {tab === "seats" && drift ? <DriftPanel drift={drift} /> : null}
         {crud ? <CrudPanel {...crud} openRunId={query.run} /> : null}
         {tab === "refunds" ? <RefundsPanel refunds={refunds} /> : null}
         {tab === "sources" && sources ? <SourcesPanel report={sources} /> : null}

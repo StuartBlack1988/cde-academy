@@ -50,7 +50,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
     { id: "account", label: "Account", hint: "Name, email and password", icon: <UserIcon className={icon} /> },
     { id: "portals", label: "Portals", hint: "Your roles on this site", icon: <SettingsIcon className={icon} /> },
     ...(isAdmin ? [{ id: "admin" as const, label: "Admin", hint: "Admins, settings and notifications", icon: <ShieldIcon className={icon} /> }] : []),
-    ...(isClient ? [{ id: "organisation" as const, label: "Organisation", hint: "Details, admins and seats", icon: <UsersIcon className={icon} /> }] : []),
+    ...(isClient ? [{ id: "organisation" as const, label: "Organisation", hint: "Details and admins", icon: <UsersIcon className={icon} /> }] : []),
     ...(isStudent ? [{ id: "student" as const, label: "Student", hint: "Registration and courses", icon: <BookIcon className={icon} /> }] : []),
   ];
   const current = menu.find((item) => item.id === query.section) ?? menu[0];
@@ -161,10 +161,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
                 <Panel title="Organisation admins" description="Who can manage your organisation, and what each of them can do.">
                   <OrganisationAdmins admins={profile.organisation.admins} selfId={user.id} canManage={canManageOrg} />
                 </Panel>
-                <Panel title="Seats" description="Who your seats are assigned to, and how many are still free.">
-                  <OrganisationSeats organisation={profile.organisation} />
-                </Panel>
-                <PortalLink href="/client" label="Open the Organisation portal" />
+                <PortalLink href="/client" label="Manage seats in the Organisation portal" />
               </>
             ) : (
               <Panel title="Organisation" description="Your account is not linked to an organisation yet.">
@@ -210,86 +207,6 @@ function PortalLink({ href, label }: { href: string; label: string }) {
         {label}
       </Link>
     </p>
-  );
-}
-
-function OrganisationSeats({ organisation }: { organisation: NonNullable<Profile["organisation"]> }) {
-  if (organisation.seats.length === 0 && organisation.unassigned.length === 0) {
-    return <p>You haven&apos;t bought any seats yet.</p>;
-  }
-  const free = organisation.unassigned.reduce((sum, row) => sum + row.seats, 0);
-  const seats = (count: number) => `${count} ${count === 1 ? "seat" : "seats"}`;
-  // Footer row labels read as body text, not as the uppercase column headings.
-  const footHead = "text-sm font-semibold tracking-normal text-navy normal-case";
-  return (
-    <TableWrap label="Seats">
-      <table className="compact">
-        <thead>
-          <tr>
-            <th>Learner</th>
-            <th>Course</th>
-            <th>Status</th>
-            <th>Assigned</th>
-          </tr>
-        </thead>
-        <tbody>
-          {organisation.seats.length === 0 ? (
-            <tr>
-              <td colSpan={4} className="text-ink/70">
-                No seats assigned yet.
-              </td>
-            </tr>
-          ) : (
-            organisation.seats.map((seat) => (
-              <tr key={seat.id}>
-                <td className="min-w-56">
-                  <span className="block font-medium text-navy">{seat.name}</span>
-                  <span className="block text-sm [overflow-wrap:anywhere] text-ink/70">{seat.email}</span>
-                </td>
-                <td>{seat.courseTitle}</td>
-                <td>
-                  <StatusBadge status={seat.status} prefix="Seat" />
-                </td>
-                <td className="whitespace-nowrap">{seatDate(seat.invitedAt)}</td>
-              </tr>
-            ))
-          )}
-        </tbody>
-        <tfoot className="bg-mist/60">
-          {organisation.unassigned.length === 0 ? (
-            <tr>
-              <th scope="row" className={footHead}>
-                Unassigned
-              </th>
-              <td colSpan={3}>No free seats</td>
-            </tr>
-          ) : (
-            organisation.unassigned.map((row) => (
-              <tr key={row.courseTitle}>
-                <th scope="row" className={footHead}>
-                  Unassigned
-                </th>
-                <td>{row.courseTitle}</td>
-                <td colSpan={2} className="font-semibold">
-                  {seats(row.seats)}
-                </td>
-              </tr>
-            ))
-          )}
-          {organisation.unassigned.length > 1 ? (
-            <tr>
-              <th scope="row" className={footHead}>
-                Total unassigned
-              </th>
-              <td />
-              <td colSpan={2} className="font-semibold">
-                {seats(free)}
-              </td>
-            </tr>
-          ) : null}
-        </tfoot>
-      </table>
-    </TableWrap>
   );
 }
 
