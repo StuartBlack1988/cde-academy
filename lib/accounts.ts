@@ -7,7 +7,7 @@ import {
   normaliseEmail,
   randomPassword,
 } from "./crypto";
-import { adminAccessEmail, passwordSetEmail, roleAddedEmail, setPasswordEmail, type SetPasswordReason } from "./emails";
+import { passwordSetEmail, roleAddedEmail, rolesAddedEmail, setPasswordEmail, type SetPasswordReason } from "./emails";
 import { sendMail } from "./mailer";
 
 export type Role = "admin" | "client" | "student";
@@ -194,7 +194,7 @@ export async function sendSetPassword(
   name: string,
   origin: string,
   reason: SetPasswordReason,
-  extras: { organisation?: string; username?: string } = {},
+  extras: { organisation?: string; username?: string; roles?: Role[] } = {},
 ): Promise<string | undefined> {
   const link = await admin().auth.admin.generateLink({
     type: "recovery",
@@ -265,33 +265,57 @@ async function attachOrganisation(userId: string, name: string): Promise<void> {
   });
 }
 
-export async function inviteAdmin(emailAddress: string, name: string, origin: string): Promise<void> {
-  const email = normaliseEmail(emailAddress);
+/**
+ * An admin invites someone with one or more roles. A new person gets an account and a
+ * set-password email; someone who already has an account gets the missing roles and an
+ * email saying so. The Organisation role also creates their organisation.
+ */
+export async function inviteUser(
+  input: { name: string; email: string; roles: Role[]; organisationName?: string },
+  origin: string,
+): Promise<{ message: string }> {
+  const email = normaliseEmail(input.email);
+  const name = input.name.trim();
+  const roles = (["admin", "client", "student"] as Role[]).filter((role) => input.roles.includes(role));
+  if (!name) throw new Error("Add the person's name.");
+  if (roles.length === 0) throw new Error("Choose at least one role.");
+  const organisation = input.organisationName?.trim() || `${name}'s organisation`;
+
   const existing = await findByEmail(email);
   if (existing) {
-    if (!existing.roles.includes("admin")) {
-      await admin().from("user_roles").insert({ user_id: existing.id, role: "admin" });
-    }
-    await sendMail({ to: existing.email, ...adminAccessEmail(origin) });
-    return;
+    const added = roles.filter((role) => !existing.roles.includes(role));
+    if (added.length === 0) throw new Error(`${existing.name} already has ${roles.length > 1 ? "these roles" : "this role"}.`);
+    if (added.includes("client") && !existing.organisationId) await attachOrganisation(existing.id, organisation);
+    const { error } = await admin().from("user_roles").insert(added.map((role) => ({ user_id: existing.id, role })));
+    if (error) throw new Error(error.message);
+    await sendMail({
+      to: existing.email,
+      ...rolesAddedEmail({ roles: added, username: existing.username, organisation: added.includes("client") && !existing.organisationId ? organisation : undefined, origin }),
+    });
+    return { message: `${existing.name} already had an account. The new ${added.length > 1 ? "roles were" : "role was"} added and they were emailed.` };
   }
+
   const created = await admin().auth.admin.createUser({
     email,
     password: randomPassword(),
     email_confirm: false,
   });
-  if (created.error || !created.data.user) throw new Error(created.error?.message ?? "Could not invite the admin");
-  const username = `${email.split("@")[0].replace(/[^a-z0-9._-]/g, "") || "admin"}${created.data.user.id.slice(0, 4)}`;
-  await admin().from("profiles").insert({
-    id: created.data.user.id,
+  if (created.error || !created.data.user) throw new Error(created.error?.message ?? "Could not create the account");
+  const userId = created.data.user.id;
+  const username = `${email.split("@")[0].replace(/[^a-z0-9._-]/g, "") || "user"}${userId.slice(0, 4)}`;
+  const { error: profileError } = await admin().from("profiles").insert({
+    id: userId,
     username,
-    name_ciphertext: encryptString(name.trim()),
+    name_ciphertext: encryptString(name),
     email_ciphertext: encryptString(email),
     email_hash: emailHash(email),
     email_confirmed: false,
   });
-  await admin().from("user_roles").insert({ user_id: created.data.user.id, role: "admin" });
-  await sendSetPassword(email, name.trim(), origin, "admin-invite", { username });
+  if (profileError) throw new Error(profileError.message);
+  await admin().from("user_roles").insert(roles.map((role) => ({ user_id: userId, role })));
+  if (roles.includes("client")) await attachOrganisation(userId, organisation);
+  await sendSetPassword(email, name, origin, "invite", { username, roles, organisation: roles.includes("client") ? organisation : undefined });
+  return { message: `Invitation sent to ${email}.` };
 }
 
 export { attachOrganisation };

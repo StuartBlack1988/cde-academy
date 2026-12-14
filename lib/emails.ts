@@ -156,7 +156,15 @@ const portalNames = { admin: "Admin", client: "Organisation", student: "Student"
 
 // ---- Accounts ----
 
-export type SetPasswordReason = "register" | "reset" | "admin-invite" | "client-admin-invite";
+export type SetPasswordReason = "register" | "reset" | "admin-invite" | "client-admin-invite" | "invite";
+
+type PortalRole = keyof typeof portalNames;
+
+/** "Admin", "Admin and Student", "Admin, Organisation and Student". */
+function portalList(roles: PortalRole[]): string {
+  const names = roles.map((role) => portalNames[role]);
+  return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
 
 export function setPasswordEmail(input: {
   name: string;
@@ -165,8 +173,12 @@ export function setPasswordEmail(input: {
   organisation?: string;
   /** People log in with their username, and invited people never chose one, so always show it. */
   username?: string;
+  /** For "invite": the portals the person was given. */
+  roles?: PortalRole[];
   origin?: string;
 }): Email {
+  const portals = portalList(input.roles ?? []);
+  const plural = (input.roles?.length ?? 0) > 1;
   const copy: Record<SetPasswordReason, { subject: string; heading: string; intro: string }> = {
     register: {
       subject: "Set your CDE Academy password",
@@ -187,6 +199,11 @@ export function setPasswordEmail(input: {
       subject: "You are invited to manage training on CDE Academy",
       heading: "You are an organisation admin",
       intro: `You were added as an organisation admin${input.organisation ? ` for ${input.organisation}` : ""}. Organisation admins buy course seats and invite learners. Set a password to get started.`,
+    },
+    invite: {
+      subject: "You are invited to CDE Academy",
+      heading: "Welcome to CDE Academy",
+      intro: `An administrator added you to CDE Academy with the ${portals} ${plural ? "portals" : "portal"}${input.organisation && input.roles?.includes("client") ? `, for ${input.organisation}` : ""}. Set a password to confirm your email address, then log in${plural ? " and choose a portal" : ""}.`,
     },
   };
   const chosen = copy[input.reason];
@@ -239,13 +256,23 @@ export function roleAddedEmail(input: { role: "client" | "student"; username: st
   });
 }
 
-export function adminAccessEmail(origin?: string): Email {
+/** An administrator gave an existing account more portals. */
+export function rolesAddedEmail(input: { roles: PortalRole[]; username: string; organisation?: string; origin?: string }): Email {
+  const portals = portalList(input.roles);
+  const plural = input.roles.length > 1;
   return layout({
-    subject: "You can open the CDE Academy admin portal",
-    preview: "Your account now has the admin portal.",
-    heading: "You have admin access",
-    origin,
-    blocks: [p("Your account now includes the Admin portal. Log in and choose Admin."), ...loginBlock(origin)],
+    subject: `The ${portals} ${plural ? "portals were" : "portal was"} added to your CDE Academy account`,
+    preview: `Log in as ${input.username} to open ${plural ? "them" : "it"}.`,
+    heading: `${portals} ${plural ? "portals" : "portal"} added`,
+    origin: input.origin,
+    blocks: [
+      p(
+        `An administrator added the ${portals} ${plural ? "portals" : "portal"} to your account${input.organisation && input.roles.includes("client") ? `, for ${input.organisation}` : ""}. Log in with your existing username and choose a portal.`,
+      ),
+      facts(["Username", input.username]),
+      ...loginBlock(input.origin),
+      note(`If you did not expect this, contact ${CONTACT}.`),
+    ],
   });
 }
 

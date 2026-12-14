@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  courseStatus,
   fillMissedDays,
   isRecovery,
   isStale,
@@ -167,6 +168,14 @@ describe("run status", () => {
   });
 });
 
+describe("course status", () => {
+  it("is failed when the course could not be read, partial when some items failed", () => {
+    assert.equal(courseStatus({ fetchFailed: true, failedItems: 0 }), "failed");
+    assert.equal(courseStatus({ fetchFailed: false, failedItems: 2 }), "partial");
+    assert.equal(courseStatus({ fetchFailed: false, failedItems: 0 }), "success");
+  });
+});
+
 describe("run dates", () => {
   it("uses the South African date", () => {
     assert.equal(sastDate(new Date("2026-12-13T21:59:00Z")), "2026-12-13");
@@ -186,6 +195,24 @@ describe("run dates", () => {
         ["2026-12-13", "missed"],
         ["2026-12-12", "failed"],
         ["2026-12-11", "missed"],
+      ],
+    );
+  });
+
+  it("keeps every run of a day, newest first", () => {
+    const rows = [
+      { run_date: "2026-12-14", status: "success", id: "c" },
+      { run_date: "2026-12-14", status: "failed", id: "b" },
+      { run_date: "2026-12-13", status: "partial", id: "a" },
+    ];
+    const days = fillMissedDays(rows, { today: "2026-12-14", days: 3, firstRunDate: "2026-12-12" });
+    assert.deepEqual(
+      days.map((day) => [day.run_date, day.status]),
+      [
+        ["2026-12-14", "success"],
+        ["2026-12-14", "failed"],
+        ["2026-12-13", "partial"],
+        ["2026-12-12", "missed"],
       ],
     );
   });

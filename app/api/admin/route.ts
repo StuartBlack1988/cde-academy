@@ -1,6 +1,6 @@
 import { after, NextResponse } from "next/server";
 import { z } from "zod";
-import { inviteAdmin } from "@/lib/accounts";
+import { inviteUser } from "@/lib/accounts";
 import {
   assertRole,
   createCourse,
@@ -50,7 +50,7 @@ function parseCourse(value: unknown) {
 }
 
 const bodySchema = z.object({
-  action: z.enum(["course", "course-create", "settings", "refund", "months", "hold", "invite-admin", "resend", "crud-run"]),
+  action: z.enum(["course", "course-create", "settings", "refund", "months", "hold", "invite", "resend", "crud-run"]),
   id: z.string().uuid().optional(),
   course: z.unknown().optional(),
   seatHoldMonths: z.number().int().positive().optional(),
@@ -63,6 +63,8 @@ const bodySchema = z.object({
   poolId: z.string().uuid().optional(),
   name: z.string().optional(),
   email: z.string().optional(),
+  roles: z.array(z.enum(["admin", "client", "student"])).max(3).optional(),
+  organisationName: z.string().max(200).optional(),
   assignmentId: z.string().uuid().optional(),
 });
 
@@ -101,9 +103,14 @@ export async function POST(request: Request) {
       await extendHold(body.poolId, body.months);
       return NextResponse.json({ ok: true });
     }
-    if (body.action === "invite-admin" && body.email && body.name) {
-      await inviteAdmin(body.email, body.name, origin);
-      return NextResponse.json({ ok: true });
+    if (body.action === "invite") {
+      const email = z.string().trim().email("Enter a valid email address").safeParse(body.email ?? "");
+      if (!email.success) throw new Error("Enter a valid email address.");
+      const result = await inviteUser(
+        { name: body.name ?? "", email: email.data, roles: body.roles ?? [], organisationName: body.organisationName },
+        origin,
+      );
+      return NextResponse.json({ ok: true, message: result.message });
     }
     if (body.action === "resend" && body.assignmentId) {
       await resendSeatInvite(user, body.assignmentId, origin);

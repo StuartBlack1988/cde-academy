@@ -211,6 +211,30 @@ html {
     border-bottom: 0;
   }
 
+  /* Dense tables (admin Seats, Users and the CRUD run log): one line per row. */
+  table.compact {
+    font-size: 0.875rem;
+  }
+
+  table.compact th, table.compact td {
+    padding: 0.35rem 0.6rem;
+    vertical-align: middle;
+  }
+
+  table.compact th {
+    font-size: 0.72rem;
+  }
+
+  table.compact [data-badge] {
+    padding-block: 0;
+    font-size: 0.78rem;
+  }
+
+  table.compact button, table.compact .btn {
+    padding: 0.2rem 0.65rem;
+    font-size: 0.8rem;
+  }
+
   button:disabled, .btn[aria-disabled="true"] {
     opacity: 0.6;
     cursor: not-allowed;

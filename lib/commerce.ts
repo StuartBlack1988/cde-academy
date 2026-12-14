@@ -1402,6 +1402,98 @@ export async function adminHome() {
   };
 }
 
+/** A course someone is or was enrolled on, for the admin user view and the profile page. */
+export type UserCourse = {
+  enrolmentId: string;
+  courseTitle: string;
+  source: string;
+  organisationName: string;
+  accessStartsAt: string;
+  accessEndsAt: string;
+  lmsAccess: "open" | "revoked";
+  revokeReason: string | null;
+  /** Last synced from TalentLMS. */
+  progress: number;
+  completedAt: string | null;
+  canExtend: boolean;
+};
+
+async function userCourses(userId: string): Promise<UserCourse[]> {
+  const { data } = await admin().from("enrolments").select("*").eq("user_id", userId).order("access_starts_at", { ascending: false });
+  const rows = (data ?? []) as Enrolment[];
+  if (rows.length === 0) return [];
+  const orgIds = [...new Set(rows.map((row) => row.organisation_id).filter((id): id is string => Boolean(id)))];
+  const [courses, { data: orgs }] = await Promise.all([
+    coursesById(rows.map((row) => row.course_id)),
+    orgIds.length ? admin().from("organisations").select("id, name").in("id", orgIds) : Promise.resolve({ data: [] as { id: string; name: string }[] }),
+  ]);
+  const orgName = new Map((orgs ?? []).map((org) => [org.id as string, org.name as string]));
+  return rows.map((row) => ({
+    enrolmentId: row.id,
+    courseTitle: courses.get(row.course_id)?.title ?? "Unknown course",
+    source: row.source,
+    organisationName: row.organisation_id ? (orgName.get(row.organisation_id) ?? "") : "",
+    accessStartsAt: row.access_starts_at,
+    accessEndsAt: row.access_ends_at,
+    lmsAccess: row.lms_access,
+    revokeReason: row.revoke_reason,
+    progress: row.progress_percent,
+    completedAt: row.completed_at,
+    canExtend: canExtend(snapshot(row, false)),
+  }));
+}
+
+/** The admin Users tab's Edit view: who the person is and every course they are or were on. */
+export async function adminUserDetail(userId: string) {
+  const person = await loadUser(userId);
+  if (!person) return null;
+  const [courses, orgName] = await Promise.all([
+    userCourses(person.id),
+    person.organisationId ? organisationName(person.organisationId) : Promise.resolve(undefined),
+  ]);
+  return {
+    user: {
+      id: person.id,
+      name: person.name,
+      username: person.username,
+      email: person.email,
+      emailConfirmed: person.emailConfirmed,
+      roles: person.roles,
+      organisationName: orgName ?? "",
+    },
+    courses,
+  };
+}
+
+/** The signed-in person's own profile, with a section per role they hold. */
+export async function profileOverview(user: AppUser) {
+  const isClient = user.roles.includes("client") && Boolean(user.organisationId);
+  const [courses, organisation] = await Promise.all([
+    user.roles.includes("student") ? userCourses(user.id) : Promise.resolve([] as UserCourse[]),
+    isClient ? organisationProfile(user.organisationId as string) : Promise.resolve(null),
+  ]);
+  return { courses, organisation };
+}
+
+async function organisationProfile(orgId: string) {
+  const [{ data: org }, { data: members }, { data: pools }] = await Promise.all([
+    admin().from("organisations").select("*").eq("id", orgId).maybeSingle(),
+    admin().from("organisation_members").select("user_id").eq("organisation_id", orgId),
+    admin().from("seat_pools").select("seats_purchased, seats_left, hold_until").eq("organisation_id", orgId),
+  ]);
+  if (!org) return null;
+  const admins = await loadUsers((members ?? []).map((row) => row.user_id as string));
+  const now = Date.now();
+  const live = (pools ?? []).filter((pool) => new Date(pool.hold_until as string).getTime() > now);
+  return {
+    name: org.name as string,
+    billingEmail: org.billing_email_ciphertext ? decryptString(org.billing_email_ciphertext as string) : "",
+    admins: admins.map((person) => ({ id: person.id, name: person.name, username: person.username })),
+    seatsPurchased: (pools ?? []).reduce((sum, pool) => sum + (pool.seats_purchased as number), 0),
+    seatsLeft: live.reduce((sum, pool) => sum + (pool.seats_left as number), 0),
+  };
+}
+
 export type AdminSeat = {
   id: string;
   name: string;

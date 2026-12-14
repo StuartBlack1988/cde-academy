@@ -1,4 +1,4 @@
-// The rules of the nightly TalentLMS sync and the CRUD run log, kept free of database
+// The rules of the nightly TalentLMS sync and the sync run log, kept free of database
 // and network calls so they can be unit-tested (tests/lms-sync.test.ts).
 
 export const TALENT_SYNC_JOB = "talentlms_sync";
@@ -168,24 +168,44 @@ export function addDays(date: string, days: number): string {
 }
 
 /**
- * The last `days` days of a job, newest first, with a "missed" placeholder for each past
- * day that has no run. Days before the job's first run and today (still due) are not filled.
+ * The last `days` days of a job, newest first: every run of each day (newest first, as
+ * given), and a "missed" placeholder for each past day with no run at all. Days before
+ * the job's first run and today (still due) are not filled.
  */
 export function fillMissedDays<T extends { run_date: string }>(
   rows: T[],
   input: { today: string; days: number; firstRunDate: string | null },
 ): (T | { run_date: string; status: "missed"; placeholder: true })[] {
-  const byDate = new Map(rows.map((row) => [row.run_date, row]));
+  const byDate = new Map<string, T[]>();
+  for (const row of rows) byDate.set(row.run_date, [...(byDate.get(row.run_date) ?? []), row]);
   const out: (T | { run_date: string; status: "missed"; placeholder: true })[] = [];
   for (let offset = 0; offset < input.days; offset++) {
     const date = addDays(input.today, -offset);
-    const row = byDate.get(date);
-    if (row) out.push(row);
+    const dayRows = byDate.get(date);
+    if (dayRows) out.push(...dayRows);
     else if (offset > 0 && input.firstRunDate && date >= input.firstRunDate) {
       out.push({ run_date: date, status: "missed", placeholder: true });
     }
   }
   return out;
+}
+
+/** How one course went in a sync run, kept on the run so its details can list every course. */
+export type CourseResult = {
+  courseId: string;
+  title: string;
+  status: "success" | "partial" | "failed";
+  /** Enrolments compared with TalentLMS. */
+  checked: number;
+  failed: number;
+  /** Why the course failed or the first item that failed, in words an admin can act on. */
+  error: string | null;
+};
+
+/** A course's status from what happened to it: unreadable is failed, some item failures partial. */
+export function courseStatus(input: { fetchFailed: boolean; failedItems: number }): CourseResult["status"] {
+  if (input.fetchFailed) return "failed";
+  return input.failedItems > 0 ? "partial" : "success";
 }
 
 export function formatDuration(ms: number): string {

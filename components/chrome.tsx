@@ -105,15 +105,23 @@ export function PortalHeader({
           <div className="flex flex-wrap items-center justify-between gap-3 py-4">
             <Logo onDark />
             <div className="flex flex-wrap items-center gap-3 text-sm">
-              <span className="hidden items-center gap-2 sm:flex">
+              <Link
+                href="/profile"
+                className="hidden items-center gap-2 rounded-full pr-2 text-white no-underline hover:bg-white/10 sm:flex"
+                title="Open your profile"
+              >
                 <span
                   aria-hidden="true"
                   className="grid h-8 w-8 place-items-center rounded-full bg-white/15 text-xs font-semibold ring-1 ring-white/30"
                 >
                   {initials(name)}
                 </span>
-                <span className="font-medium">{name}</span>
-              </span>
+                <span className="font-medium underline-offset-4 hover:underline">{name}</span>
+                <span className="sr-only">, your profile</span>
+              </Link>
+              <Link href="/profile" className="text-white sm:hidden">
+                Profile
+              </Link>
               {roles.length > 1 ? (
                 <Link href="/choose-portal" className="btn ghost no-underline">
                   Switch portal

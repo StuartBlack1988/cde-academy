@@ -1,6 +1,6 @@
 // Background "CRUD" jobs that pull data in from other systems, and their run log.
-// Each job writes one crud_runs row per day (SAST); retries that day update the same
-// row. Failures email every admin with a link to the admin portal's CRUD tab.
+// Every run writes its own crud_runs row, with the date (SAST) it belongs to and how
+// each course went. Failures email every admin with a link to the admin portal's CRUD tab.
 //
 // The rules (what to change, when a run counts as failed) are in lib/lms-sync.ts.
 
@@ -12,6 +12,8 @@ import { admin } from "./db";
 import { crudFailureEmail, crudRecoveredEmail, type CrudCounts } from "./emails";
 import {
   STALE_RUN_MS,
+  addDays,
+  courseStatus,
   TALENT_SYNC_JOB,
   fillMissedDays,
   isRecovery,
@@ -22,6 +24,7 @@ import {
   planSync,
   runStatus,
   sastDate,
+  type CourseResult,
   type LocalEnrolment,
   type SyncAction,
 } from "./lms-sync";
@@ -43,7 +46,7 @@ type CourseRow = { id: string; title: string; talentlms_course_id: string };
 
 // ---- Run log ----
 
-/** Opens (or reopens) today's row for the job. Throws if that run is already going. */
+/** Opens a new run row for the job. Throws if a run of that job is already going. */
 export async function startRun(job: string, trigger: CrudTrigger, now = new Date()): Promise<RunHandle> {
   const runDate = sastDate(now);
   const { data, error } = await admin().rpc("crud_run_start", {
@@ -58,21 +61,24 @@ export async function startRun(job: string, trigger: CrudTrigger, now = new Date
   return { id: row.run_id, job, runDate, attempt: row.attempt, previousStatus: row.previous_status };
 }
 
-async function recordItem(run: RunHandle, item: { entity: string; entityId: string | null; action: string; message: string }) {
+type FailedItem = { entity: string; entityId: string | null; courseId?: string | null; action: string; message: string };
+
+async function recordItem(run: RunHandle, item: FailedItem) {
   await admin().from("crud_run_items").insert({
     run_id: run.id,
     attempt: run.attempt,
     entity: item.entity,
     entity_id: item.entityId,
+    course_id: item.courseId ?? null,
     action: item.action,
     message: item.message.slice(0, 1000),
   });
 }
 
-async function finishRun(run: RunHandle, status: "success" | "partial" | "failed", counts: Counts, error: string | null) {
+async function finishRun(run: RunHandle, status: "success" | "partial" | "failed", counts: Counts, error: string | null, courseResults: CourseResult[]) {
   const { error: writeError } = await admin()
     .from("crud_runs")
-    .update({ status, finished_at: new Date().toISOString(), error, ...counts })
+    .update({ status, finished_at: new Date().toISOString(), error, course_results: courseResults, ...counts })
     .eq("id", run.id);
   if (writeError) console.error("Could not save the CRUD run result", { run: run.id, error: writeError.message });
 }
@@ -80,7 +86,7 @@ async function finishRun(run: RunHandle, status: "success" | "partial" | "failed
 // ---- TalentLMS sync ----
 
 /**
- * Starts today's TalentLMS sync row and then runs the sync. Use `startRun` +
+ * Starts a TalentLMS sync run row and then runs the sync. Use `startRun` +
  * `completeTalentSync` separately to answer an admin before the sync finishes.
  */
 export async function runTalentSync(trigger: CrudTrigger, origin?: string): Promise<{ runId: string; status: string }> {
@@ -93,9 +99,10 @@ export async function completeTalentSync(run: RunHandle, origin?: string): Promi
   const counts: Counts = { checked: 0, created: 0, updated: 0, deleted: 0, flagged: 0, failed_items: 0 };
   let status: "success" | "partial" | "failed" = "failed";
   let reason: string | null = null;
+  const courseResults: CourseResult[] = [];
   try {
     if (!talentConfigured()) throw new Error("TalentLMS is not configured: TALENTLMS_DOMAIN and TALENTLMS_API_KEY must both be set.");
-    const result = await withQueueLock((renew) => syncAllCourses(run, counts, renew));
+    const result = await withQueueLock((renew) => syncAllCourses(run, counts, renew, courseResults));
     status = runStatus({ fatal: false, failedItems: counts.failed_items, courses: result.courses, coursesFailed: result.coursesFailed });
     if (status === "failed") reason = `Every course failed. First error: ${result.firstError ?? "unknown"}`;
     else if (status === "partial") reason = `${counts.failed_items} of ${counts.checked + counts.failed_items} items failed. First error: ${result.firstError ?? "unknown"}`;
@@ -104,12 +111,12 @@ export async function completeTalentSync(run: RunHandle, origin?: string): Promi
     reason = messageOf(error);
     await recordItem(run, { entity: "job", entityId: null, action: "run", message: reason }).catch(() => undefined);
   }
-  await finishRun(run, status, counts, reason);
+  await finishRun(run, status, counts, reason, courseResults);
   await notifyAdmins(run.id, origin, run.previousStatus).catch((error) => console.error("CRUD alert failed", error));
   return { runId: run.id, status };
 }
 
-async function syncAllCourses(run: RunHandle, counts: Counts, renew: () => Promise<void>) {
+async function syncAllCourses(run: RunHandle, counts: Counts, renew: () => Promise<void>, results: CourseResult[]) {
   const [{ data: courseRows }, { data: openRows }] = await Promise.all([
     admin().from("courses").select("id, title, talentlms_course_id"),
     admin().from("enrolments").select("course_id").eq("lms_access", "open"),
@@ -118,25 +125,28 @@ async function syncAllCourses(run: RunHandle, counts: Counts, renew: () => Promi
   const courses = ((courseRows ?? []) as CourseRow[]).filter((course) => course.talentlms_course_id || withOpen.has(course.id));
   let coursesFailed = 0;
   let firstError: string | null = null;
-  const fail = async (item: { entity: string; entityId: string | null; action: string; message: string }) => {
+  const fail = async (item: FailedItem) => {
     counts.failed_items++;
     firstError ??= item.message;
     await recordItem(run, item);
+  };
+  const courseFailed = async (course: CourseRow, why: string) => {
+    coursesFailed++;
+    results.push({ courseId: course.id, title: course.title, status: "failed", checked: 0, failed: 1, error: why });
+    await fail({ entity: "course", entityId: course.id, courseId: course.id, action: "fetch", message: `${course.title}: ${why}` });
   };
 
   for (const course of courses) {
     await renew();
     if (!course.talentlms_course_id) {
-      coursesFailed++;
-      await fail({ entity: "course", entityId: course.id, action: "fetch", message: `${course.title}: has open enrolments but no TalentLMS course id. Add it on the Courses tab.` });
+      await courseFailed(course, "has open enrolments but no TalentLMS course id. Add it on the Courses tab.");
       continue;
     }
     let roster;
     try {
       roster = parseRoster(await talentCourseUsers(course.talentlms_course_id));
     } catch (error) {
-      coursesFailed++;
-      await fail({ entity: "course", entityId: course.id, action: "fetch", message: `${course.title}: could not read the course from TalentLMS (${messageOf(error)})` });
+      await courseFailed(course, `could not read the course from TalentLMS (${messageOf(error)})`);
       continue;
     }
     const { data } = await admin().from("enrolments").select("*").eq("course_id", course.id).not("talentlms_user_id", "is", null);
@@ -146,18 +156,32 @@ async function syncAllCourses(run: RunHandle, counts: Counts, renew: () => Promi
     counts.checked += enrolments.length;
 
     const flagged: string[] = [];
+    let failedHere = 0;
+    let firstHere: string | null = null;
     for (const action of plan.actions) {
       try {
         await applyAction(action, course, byId, counts, flagged);
       } catch (error) {
+        const why = `${actionLabel(action)} failed (${messageOf(error)})`;
+        failedHere++;
+        firstHere ??= why;
         await fail({
           entity: action.kind === "flag" ? "talentlms_user" : "enrolment",
           entityId: action.kind === "flag" ? action.talentlmsUserId : action.enrolmentId,
+          courseId: course.id,
           action: action.kind,
-          message: `${course.title}: ${actionLabel(action)} failed (${messageOf(error)})`,
+          message: `${course.title}: ${why}`,
         });
       }
     }
+    results.push({
+      courseId: course.id,
+      title: course.title,
+      status: courseStatus({ fetchFailed: false, failedItems: failedHere }),
+      checked: enrolments.length,
+      failed: failedHere,
+      error: firstHere,
+    });
     counts.flagged += flagged.length;
     await resolveDrift(course.id, flagged);
     await stampSynced(plan.seen);
@@ -296,7 +320,7 @@ export async function previewTalentSync() {
 export async function checkCrudHealth(origin?: string, now = new Date()): Promise<void> {
   const job = TALENT_SYNC_JOB;
   const today = sastDate(now);
-  const { data: rows } = await admin().from("crud_runs").select("*").eq("job", job).order("run_date", { ascending: false }).limit(10);
+  const { data: rows } = await admin().from("crud_runs").select("*").eq("job", job).order("started_at", { ascending: false }).limit(20);
   const runs = (rows ?? []) as RunRow[];
 
   for (const run of runs) {
@@ -311,23 +335,18 @@ export async function checkCrudHealth(origin?: string, now = new Date()): Promis
 
   const hasEarlier = runs.some((run) => run.run_date < today);
   if (!runs.some((run) => run.run_date === today) && hasEarlier) {
-    await admin()
-      .from("crud_runs")
-      .upsert(
-        {
-          job,
-          run_date: today,
-          status: "missed",
-          trigger: "monitor",
-          started_at: now.toISOString(),
-          finished_at: now.toISOString(),
-          error: "No run was recorded for last night. The scheduled job did not start (check Vercel → Cron Jobs).",
-        },
-        { onConflict: "job,run_date", ignoreDuplicates: true },
-      );
+    await admin().from("crud_runs").insert({
+      job,
+      run_date: today,
+      status: "missed",
+      trigger: "monitor",
+      started_at: now.toISOString(),
+      finished_at: now.toISOString(),
+      error: "No run was recorded for last night. The scheduled job did not start (check Vercel → Cron Jobs).",
+    });
   }
 
-  // Today's and yesterday's rows that still need an alert, e.g. one marked timed out above.
+  // Today's and yesterday's runs that still need an alert, e.g. one marked timed out above.
   const { data: pending } = await admin()
     .from("crud_runs")
     .select("id, status")
@@ -359,6 +378,7 @@ type RunRow = {
   error: string | null;
   alerted_at: string | null;
   alert_error: string | null;
+  course_results: CourseResult[] | null;
 };
 
 function crudUrl(runId: string, origin?: string): string | null {
@@ -433,6 +453,19 @@ async function notifyAdmins(runId: string, origin: string | undefined, previousS
 
 // ---- Admin portal, CRUD tab ----
 
+export type CrudItemView = { entity: string; label: string; action: string; message: string; at: string };
+
+/** One course in a run's details, with why it failed (if it did). */
+export type RunCourseView = {
+  courseId: string | null;
+  title: string;
+  status: string;
+  checked: number | null;
+  failed: number;
+  error: string | null;
+  items: CrudItemView[];
+};
+
 export type CrudRunView = {
   id: string | null;
   job: string;
@@ -440,6 +473,7 @@ export type CrudRunView = {
   runDate: string;
   status: string;
   trigger: string | null;
+  /** Which run of its day this was: 1 for the first. */
   attempts: number;
   startedAt: string | null;
   durationMs: number | null;
@@ -447,24 +481,51 @@ export type CrudRunView = {
   error: string | null;
   alertError: string | null;
   alertedAt: string | null;
+  courses: RunCourseView[];
+  /** Failures that belong to no course, e.g. the whole run could not start. */
+  otherFailures: CrudItemView[];
 };
-
-export type CrudItemView = { entity: string; label: string; action: string; message: string; at: string };
 
 export type DriftView = { id: string; courseTitle: string; talentlmsUserId: string; name: string; firstSeenAt: string; lastSeenAt: string };
 
 const TAB_DAYS = 30;
+const TAB_RUNS = 200;
 
-export async function crudOverview(selectedRunId?: string) {
+type ItemRow = { run_id: string; entity: string; entity_id: string | null; course_id: string | null; action: string; message: string; created_at: string };
+
+export async function crudOverview() {
   const now = new Date();
   const today = sastDate(now);
   const job = TALENT_SYNC_JOB;
-  const [{ data: rows }, { data: first }, { data: drift }] = await Promise.all([
-    admin().from("crud_runs").select("*").eq("job", job).order("run_date", { ascending: false }).limit(TAB_DAYS),
+  const [{ data: rows }, { data: first }, { data: drift }, { data: courseRows }] = await Promise.all([
+    admin()
+      .from("crud_runs")
+      .select("*")
+      .eq("job", job)
+      .gte("run_date", addDays(today, -(TAB_DAYS - 1)))
+      .order("started_at", { ascending: false })
+      .limit(TAB_RUNS),
     admin().from("crud_runs").select("run_date").eq("job", job).order("run_date").limit(1),
     admin().from("lms_drift").select("*").is("resolved_at", null).order("last_seen_at", { ascending: false }).limit(200),
+    admin().from("courses").select("id, title"),
   ]);
-  const runs = fillMissedDays((rows ?? []) as RunRow[], {
+  const titles = new Map((courseRows ?? []).map((row) => [row.id as string, row.title as string]));
+  const runRows = (rows ?? []) as RunRow[];
+
+  const runIds = runRows.map((row) => row.id);
+  const { data: itemRows } = runIds.length
+    ? await admin().from("crud_run_items").select("*").in("run_id", runIds).order("created_at").limit(5000)
+    : { data: [] };
+  const items = (itemRows ?? []) as ItemRow[];
+  const described = await describeItems(items);
+  const itemsByRun = new Map<string, { row: ItemRow; view: CrudItemView; courseId: string | null }[]>();
+  items.forEach((row, index) => {
+    const list = itemsByRun.get(row.run_id) ?? [];
+    list.push({ row, view: described.views[index], courseId: row.course_id ?? described.courseOf[index] });
+    itemsByRun.set(row.run_id, list);
+  });
+
+  const runs = fillMissedDays(runRows, {
     today,
     days: TAB_DAYS,
     firstRunDate: (first?.[0]?.run_date as string | undefined) ?? null,
@@ -484,9 +545,12 @@ export async function crudOverview(selectedRunId?: string) {
         error: "No run was recorded for this day.",
         alertError: null,
         alertedAt: null,
+        courses: [],
+        otherFailures: [],
       };
     }
     const stale = isStale(row.status, row.started_at, now);
+    const runItems = itemsByRun.get(row.id) ?? [];
     return {
       id: row.id,
       job: row.job,
@@ -504,26 +568,11 @@ export async function crudOverview(selectedRunId?: string) {
       error: stale ? "Timed out: the run stopped before it finished (most likely the hosting time limit)." : row.error,
       alertError: row.alert_error,
       alertedAt: row.alerted_at,
+      ...groupByCourse(row.course_results ?? [], runItems, titles),
     };
   });
 
-  const selected = runs.find((run) => run.id && run.id === selectedRunId) ?? null;
-  let items: CrudItemView[] = [];
-  if (selected?.id) {
-    const { data } = await admin()
-      .from("crud_run_items")
-      .select("*")
-      .eq("run_id", selected.id)
-      .eq("attempt", selected.attempts)
-      .order("created_at")
-      .limit(500);
-    items = await describeItems((data ?? []) as { entity: string; entity_id: string | null; action: string; message: string; created_at: string }[]);
-  }
-
   const driftRows = (drift ?? []) as { id: string; course_id: string; talentlms_user_id: string; name_ciphertext: string | null; first_seen_at: string; last_seen_at: string }[];
-  const courseIds = [...new Set(driftRows.map((row) => row.course_id))];
-  const { data: courseRows } = courseIds.length ? await admin().from("courses").select("id, title").in("id", courseIds) : { data: [] };
-  const titles = new Map((courseRows ?? []).map((row) => [row.id as string, row.title as string]));
   const driftView: DriftView[] = driftRows.map((row) => ({
     id: row.id,
     courseTitle: titles.get(row.course_id) ?? "Unknown course",
@@ -533,18 +582,71 @@ export async function crudOverview(selectedRunId?: string) {
     lastSeenAt: row.last_seen_at,
   }));
 
-  const running = (rows ?? []).some((row) => row.run_date === today && row.status === "running" && !isStale(row.status as string, row.started_at as string, now));
-  return { runs, selected, items, drift: driftView, running };
+  const running = runRows.some((row) => row.status === "running" && !isStale(row.status, row.started_at, now));
+  return { runs, drift: driftView, running };
 }
 
-/** Puts a learner's name next to enrolment failures, for the admin only (never stored in the log). */
-async function describeItems(rows: { entity: string; entity_id: string | null; action: string; message: string; created_at: string }[]): Promise<CrudItemView[]> {
-  const enrolmentIds = rows.filter((row) => row.entity === "enrolment" && row.entity_id).map((row) => row.entity_id as string);
-  const { data: enrolments } = enrolmentIds.length ? await admin().from("enrolments").select("id, user_id").in("id", enrolmentIds) : { data: [] };
+/**
+ * Every course the run looked at (from course_results) with its failures. Runs from
+ * before course_results was kept list only the courses that had failures.
+ */
+function groupByCourse(
+  results: CourseResult[],
+  items: { row: ItemRow; view: CrudItemView; courseId: string | null }[],
+  titles: Map<string, string>,
+): { courses: RunCourseView[]; otherFailures: CrudItemView[] } {
+  const courses: RunCourseView[] = results.map((result) => ({
+    courseId: result.courseId,
+    title: result.title,
+    status: result.status,
+    checked: result.checked,
+    failed: result.failed,
+    error: result.error,
+    items: [],
+  }));
+  const byId = new Map(courses.map((course) => [course.courseId, course]));
+  const otherFailures: CrudItemView[] = [];
+  for (const { row, view, courseId } of items) {
+    if (!courseId) {
+      otherFailures.push(view);
+      continue;
+    }
+    let course = byId.get(courseId);
+    if (!course) {
+      course = { courseId, title: titles.get(courseId) ?? "Unknown course", status: "failed", checked: null, failed: 0, error: null, items: [] };
+      byId.set(courseId, course);
+      courses.push(course);
+    }
+    if (!results.length) {
+      course.failed++;
+      course.error ??= stripCoursePrefix(row.message, course.title);
+      if (row.entity !== "course") course.status = "partial";
+    }
+    // A course that could not be read has one failure, already shown as the course's reason.
+    if (row.entity !== "course") course.items.push({ ...view, message: stripCoursePrefix(view.message, course.title) });
+  }
+  // Failed courses first, then partial, then the rest, each by title.
+  const rank: Record<string, number> = { failed: 0, partial: 1 };
+  courses.sort((a, b) => (rank[a.status] ?? 2) - (rank[b.status] ?? 2) || a.title.localeCompare(b.title));
+  return { courses, otherFailures };
+}
+
+function stripCoursePrefix(message: string, title: string): string {
+  return message.startsWith(`${title}: `) ? message.slice(title.length + 2) : message;
+}
+
+/**
+ * Puts a learner's name next to enrolment failures, for the admin only (never stored in
+ * the log), and works out the course of older failures that were saved without one.
+ */
+async function describeItems(rows: ItemRow[]): Promise<{ views: CrudItemView[]; courseOf: (string | null)[] }> {
+  const enrolmentIds = [...new Set(rows.filter((row) => row.entity === "enrolment" && row.entity_id).map((row) => row.entity_id as string))];
+  const { data: enrolments } = enrolmentIds.length ? await admin().from("enrolments").select("id, user_id, course_id").in("id", enrolmentIds) : { data: [] };
   const users = await loadUsers((enrolments ?? []).map((row) => row.user_id as string));
-  const userByEnrolment = new Map((enrolments ?? []).map((row) => [row.id as string, users.find((user) => user.id === row.user_id)]));
-  return rows.map((row) => {
-    const user = row.entity === "enrolment" && row.entity_id ? userByEnrolment.get(row.entity_id) : undefined;
+  const enrolmentById = new Map((enrolments ?? []).map((row) => [row.id as string, row]));
+  const views = rows.map((row) => {
+    const enrolment = row.entity === "enrolment" && row.entity_id ? enrolmentById.get(row.entity_id) : undefined;
+    const user = enrolment ? users.find((person) => person.id === enrolment.user_id) : undefined;
     const label =
       row.entity === "enrolment"
         ? user
@@ -557,6 +659,13 @@ async function describeItems(rows: { entity: string; entity_id: string | null; a
             : "Whole run";
     return { entity: row.entity, label, action: row.action, message: row.message, at: row.created_at };
   });
+  const courseOf = rows.map((row) => {
+    if (row.course_id) return row.course_id;
+    if (row.entity === "course") return row.entity_id;
+    if (row.entity === "enrolment" && row.entity_id) return (enrolmentById.get(row.entity_id)?.course_id as string | undefined) ?? null;
+    return null;
+  });
+  return { views, courseOf };
 }
 
 function safeDecrypt(value: string): string {

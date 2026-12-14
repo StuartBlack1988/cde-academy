@@ -1,27 +1,33 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { PortalHeader, labels, rands } from "@/components/chrome";
 import { CoursesPanel, type AdminCourse } from "@/components/admin-courses";
 import { ActionForm } from "@/components/pay-form";
-import { SeatExtension } from "@/components/admin-seats";
+import { FreeExtension } from "@/components/admin-seats";
 import { CrudPanel } from "@/components/admin-crud";
+import { InviteUser } from "@/components/admin-invite";
 import { crudOverview } from "@/lib/crud";
-import { adminHome, adminSeats, type AdminSeat } from "@/lib/commerce";
+import { adminHome, adminSeats, adminUserDetail, type AdminSeat } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
-import { LmsBadge, ProgressCell, seatDate } from "@/components/seats";
+import { Completion, LmsBadge, seatDate } from "@/components/seats";
 import { Notice, StatusBadge, TableWrap, humanise } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; xero?: string; run?: string }> }) {
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; xero?: string; run?: string; user?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
   if (!user.roles.includes("admin")) redirect("/choose-portal");
   const query = await searchParams;
   const tab = query.tab ?? "courses";
-  const [data, seats, crud] = await Promise.all([
+  const editing = tab === "users" && query.user && uuid.test(query.user) ? query.user : null;
+  const [data, seats, crud, person] = await Promise.all([
     adminHome(),
     tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[]),
-    tab === "crud" ? crudOverview(query.run) : Promise.resolve(null),
+    tab === "crud" ? crudOverview() : Promise.resolve(null),
+    editing ? adminUserDetail(editing) : Promise.resolve(null),
   ]);
   const courses = data.courses as AdminCourse[];
   return (
@@ -57,11 +63,6 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
               </tbody>
             </table>
             </TableWrap>
-            <h3 className="mt-6 font-semibold">Free months</h3>
-            <ActionForm endpoint="/api/admin" body={{ action: "months" }} label="Add free months" resetOnSuccess>
-              <Field scope="free" name="enrolmentId" label="Enrolment id" />
-              <Field scope="free" name="months" label="Months" defaultValue="1" />
-            </ActionForm>
             <h3 className="mt-6 font-semibold">Extend a seat hold</h3>
             {(data.pools as { id: string; hold_until: string; seats_left: number }[]).map((pool) => (
               <p key={pool.id}>
@@ -75,7 +76,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
           </section>
         ) : null}
         {tab === "seats" ? <SeatsPanel seats={seats} /> : null}
-        {crud ? <CrudPanel {...crud} /> : null}
+        {crud ? <CrudPanel {...crud} openRunId={query.run} /> : null}
         {tab === "refunds" ? (
           <section className="card grid gap-4">
             <h2 className="text-xl font-semibold text-navy">Refund requests</h2>
@@ -97,33 +98,41 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
             ))}
           </section>
         ) : null}
-        {tab === "users" ? (
+        {tab === "users" && editing ? <UserEdit detail={person} /> : null}
+        {tab === "users" && !editing ? (
           <section className="card grid gap-4">
-            <h2 className="text-xl font-semibold text-navy">Users</h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-xl font-semibold text-navy">Users</h2>
+              <InviteUser />
+            </div>
             <TableWrap label="Users">
-            <table>
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Username</th>
-                  <th>Roles</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.people.map((person) => (
-                  <tr key={person.id}>
-                    <td>{person.name}</td>
-                    <td>{person.username}</td>
-                    <td>{person.roles.map((role) => labels[role] ?? humanise(role)).join(", ")}</td>
+              <table className="compact">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Username</th>
+                    <th>User type</th>
+                    <th>Email</th>
+                    <th className="text-right">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {data.people.map((person) => (
+                    <tr key={person.id}>
+                      <td>{person.name}</td>
+                      <td>{person.username}</td>
+                      <td>{person.roles.map((role) => labels[role] ?? humanise(role)).join(", ")}</td>
+                      <td className="break-all">{person.email}</td>
+                      <td className="text-right">
+                        <Link href={`?tab=users&user=${person.id}`} className="btn secondary no-underline">
+                          Edit<span className="sr-only"> {person.name}</span>
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </TableWrap>
-            <ActionForm endpoint="/api/admin" body={{ action: "invite-admin" }} label="Invite an admin" resetOnSuccess>
-              <Field scope="invite" name="name" label="Name" autoComplete="off" />
-              <Field scope="invite" name="email" label="Email" type="email" autoComplete="off" />
-            </ActionForm>
           </section>
         ) : null}
         {tab === "settings" ? (
@@ -162,55 +171,56 @@ function SeatsPanel({ seats }: { seats: AdminSeat[] }) {
       <div>
         <h2 className="text-xl font-semibold text-navy">Seats</h2>
         <p className="text-sm text-ink/75">
-          Every seat an organisation has assigned, newest first. Active means the learner is active and enrolled on the course in TalentLMS right now.
+          Every seat an organisation has assigned, newest first. TalentLMS Active means the learner is active and enrolled on the course in TalentLMS
+          right now. Point at a learner for their email address.
         </p>
       </div>
       {seats.length === 0 ? (
         <p>No seats have been assigned yet.</p>
       ) : (
         <TableWrap label="Seats">
-          <table>
+          <table className="compact">
             <thead>
               <tr>
                 <th>Learner</th>
+                <th>Organisation</th>
                 <th>Course</th>
                 <th>Seat</th>
                 <th className="num">Progress</th>
                 <th>TalentLMS</th>
                 <th>Access ends</th>
-                <th><span className="sr-only">Actions</span></th>
+                <th className="text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
               {seats.map((seat) => (
                 <tr key={seat.id}>
-                  <td>
-                    <div className="font-semibold text-navy">{seat.name}</div>
-                    <div className="text-sm text-ink/75">{seat.email}</div>
+                  <td className="max-w-44 truncate font-medium text-navy" title={seat.email}>
+                    {seat.name}
+                    <span className="sr-only">, {seat.email}</span>
                   </td>
-                  <td>
-                    <div>{seat.courseTitle}</div>
-                    {seat.organisationName ? <div className="text-sm text-ink/75">{seat.organisationName}</div> : null}
+                  <td className="max-w-40 truncate" title={seat.organisationName}>
+                    {seat.organisationName || <span className="text-ink/60">—</span>}
                   </td>
-                  <td>
+                  <td className="max-w-48 truncate" title={seat.courseTitle}>
+                    {seat.courseTitle}
+                  </td>
+                  <td title={`Invited ${seatDate(seat.invitedAt)}`}>
                     <StatusBadge status={seat.seatStatus} prefix="Seat" />
-                    <div className="mt-1 whitespace-nowrap text-xs text-ink/70">Invited {seatDate(seat.invitedAt)}</div>
                   </td>
-                  <td className="num">
-                    <ProgressCell percent={seat.progress} />
-                  </td>
+                  <td className="num">{seat.progress === null ? <span className="text-ink/60">—</span> : `${seat.progress}%`}</td>
                   <td>
                     <LmsBadge status={seat.lms} />
                   </td>
                   <td className="whitespace-nowrap">
                     {seat.accessEndsAt ? seatDate(seat.accessEndsAt) : <span className="text-ink/60">—</span>}
-                    {seat.revokeReason ? <div className="mt-1"><StatusBadge status={seat.revokeReason} prefix="Ended because" /></div> : null}
+                    {seat.revokeReason ? <span className="text-ink/70"> · {revokeLabel(seat.revokeReason)}</span> : null}
                   </td>
                   <td className="text-right">
                     {seat.enrolmentId && seat.canExtend ? (
-                      <SeatExtension enrolmentId={seat.enrolmentId} learner={seat.name} />
+                      <FreeExtension enrolmentId={seat.enrolmentId} learner={seat.name} course={seat.courseTitle} />
                     ) : (
-                      <span className="text-sm text-ink/60">{seat.enrolmentId ? "Refunded" : "Not taken up"}</span>
+                      <span className="text-ink/60">{seat.enrolmentId ? "Refunded" : "Not taken up"}</span>
                     )}
                   </td>
                 </tr>
@@ -219,6 +229,102 @@ function SeatsPanel({ seats }: { seats: AdminSeat[] }) {
           </table>
         </TableWrap>
       )}
+    </section>
+  );
+}
+
+const revokeLabels: Record<string, string> = { time_ended: "time ended", completed: "completed", refunded: "refunded" };
+
+function revokeLabel(reason: string): string {
+  return revokeLabels[reason] ?? humanise(reason).toLowerCase();
+}
+
+function UserEdit({ detail }: { detail: Awaited<ReturnType<typeof adminUserDetail>> }) {
+  if (!detail) {
+    return (
+      <section className="card grid gap-3">
+        <p>That user was not found.</p>
+        <Link href="?tab=users">Back to users</Link>
+      </section>
+    );
+  }
+  const { user, courses } = detail;
+  return (
+    <section className="card grid gap-5" aria-labelledby="user-heading">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-sm">
+            <Link href="?tab=users">← Users</Link>
+          </p>
+          <h2 id="user-heading" className="mt-1 text-xl font-semibold text-navy">
+            {user.name}
+          </h2>
+        </div>
+      </div>
+      <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
+        <dt className="text-ink/70">Username</dt>
+        <dd>{user.username}</dd>
+        <dt className="text-ink/70">Email</dt>
+        <dd className="break-all">
+          {user.email}
+          {user.emailConfirmed ? null : <span className="text-ink/70"> (not confirmed yet)</span>}
+        </dd>
+        <dt className="text-ink/70">User type</dt>
+        <dd>{user.roles.map((role) => labels[role] ?? humanise(role)).join(", ") || "—"}</dd>
+        {user.organisationName ? (
+          <>
+            <dt className="text-ink/70">Organisation</dt>
+            <dd>{user.organisationName}</dd>
+          </>
+        ) : null}
+      </dl>
+      <div className="grid gap-3">
+        <h3 className="font-semibold text-navy">Courses</h3>
+        {courses.length === 0 ? (
+          <p className="text-sm">{user.name} has never been enrolled on a course.</p>
+        ) : (
+          <TableWrap label={`Courses for ${user.name}`}>
+            <table className="compact">
+              <thead>
+                <tr>
+                  <th>Course</th>
+                  <th>Through</th>
+                  <th>Completion</th>
+                  <th>Access</th>
+                  <th>Access ends</th>
+                  <th className="text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {courses.map((course) => (
+                    <tr key={course.enrolmentId}>
+                      <td className="font-medium text-navy">{course.courseTitle}</td>
+                      <td>{course.source === "org_seat" ? course.organisationName || "Organisation seat" : "Bought individually"}</td>
+                      <td>
+                        <Completion course={course} />
+                      </td>
+                      <td>
+                        <StatusBadge status={course.lmsAccess === "open" ? "open" : (course.revokeReason ?? "revoked")} prefix="Access" />
+                      </td>
+                      <td className="whitespace-nowrap">{seatDate(course.accessEndsAt)}</td>
+                      <td className="text-right">
+                        {course.canExtend ? (
+                          <FreeExtension enrolmentId={course.enrolmentId} learner={user.name} course={course.courseTitle} />
+                        ) : (
+                          <span className="text-ink/60">Refunded, cannot extend</span>
+                        )}
+                      </td>
+                    </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+        )}
+        <p className="text-sm text-ink/75">
+          +3 months adds three months of free access. A running course is extended from its end date, one that has ended from today, and the
+          learner&apos;s TalentLMS access reopens.
+        </p>
+      </div>
     </section>
   );
 }

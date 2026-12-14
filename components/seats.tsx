@@ -2,6 +2,9 @@
 
 import { Badge } from "./ui";
 
+/** What Completion needs from a course row (see UserCourse in lib/commerce.ts). */
+type CourseCompletion = { completedAt: string | null; progress: number };
+
 export type LmsStatus = "active" | "inactive" | "unknown";
 
 /** TalentLMS state: active means the learner is active and enrolled on the course in TalentLMS. */
@@ -36,4 +39,23 @@ export function ProgressCell({ percent }: { percent: number | null }) {
 
 export function seatDate(value: string): string {
   return new Date(value).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" });
+}
+
+/** A course's completion: completed (with the date), in progress (with the percentage) or not started. */
+export function Completion({ course }: { course: CourseCompletion }) {
+  if (course.completedAt) {
+    return (
+      <span className="whitespace-nowrap">
+        <Badge tone="success">Completed</Badge> <span className="text-ink/70">{seatDate(course.completedAt)}</span>
+      </span>
+    );
+  }
+  if (course.progress > 0) {
+    return (
+      <span className="whitespace-nowrap">
+        <Badge tone="info">In progress</Badge> <span className="text-ink/70">{course.progress}%</span>
+      </span>
+    );
+  }
+  return <Badge tone="neutral">Not started</Badge>;
 }
