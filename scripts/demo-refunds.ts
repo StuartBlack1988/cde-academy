@@ -3,8 +3,8 @@
 //   node --env-file=.env.local --experimental-strip-types scripts/demo-refunds.ts --remove  # delete them
 //
 // A refund request needs an enrolment, and each person can hold one enrolment per
-// course, so the script gives existing accounts a dummy enrolment on courses they are
-// not on yet. Everything hangs off orders tagged metadata.demo_refunds = true, so
+// course, so the script gives the test accounts (usernames starting test-) a dummy
+// enrolment on courses they are not on yet. Real accounts are never touched. Everything hangs off orders tagged metadata.demo_refunds = true, so
 // --remove finds it all. Running it again first removes the earlier dummy refunds. It
 // uses its own tag so scripts/demo-orders.ts and demo-seats.ts never delete these.
 //
@@ -66,10 +66,14 @@ async function main() {
     await db.from("courses").select("id, title, individual_price_cents, access_months, refund_percent").order("title"),
     "courses",
   ) as Course[];
-  const profiles = check(await db.from("profiles").select("id, username").order("username"), "profiles") as { id: string; username: string }[];
+  // Only the accounts from scripts/test-accounts.ts: real people must never get dummy courses or refunds.
+  const profiles = check(
+    await db.from("profiles").select("id, username").like("username", "test-%").order("username"),
+    "profiles",
+  ) as { id: string; username: string }[];
   const taken = check(await db.from("enrolments").select("user_id, course_id"), "enrolments") as { user_id: string; course_id: string }[];
   if (courses.length === 0 || profiles.length === 0) {
-    throw new Error("Need at least one course and one user. Run create-admin or scripts/test-accounts.ts first.");
+    throw new Error("Need at least one course and the test accounts. Run scripts/test-accounts.ts first.");
   }
 
   // Person and course pairs with no enrolment yet, spread across people first.
