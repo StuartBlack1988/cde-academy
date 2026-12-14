@@ -4,6 +4,7 @@ import { PortalHeader, PublicFooter } from "@/components/chrome";
 import { BookIcon, SettingsIcon, ShieldIcon, UserIcon, UsersIcon } from "@/components/icons";
 import {
   AccountForm,
+  DeleteAccount,
   NotificationEmailForm,
   OrganisationAdmins,
   OrganisationForm,
@@ -13,7 +14,7 @@ import {
 import { Completion, seatDate } from "@/components/seats";
 import { StatusBadge, TableWrap } from "@/components/ui";
 import { viewer } from "@/lib/http";
-import { loadProfile } from "@/lib/profile";
+import { deletionCheck, loadProfile } from "@/lib/profile";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +35,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
   const profile = await loadProfile(user);
   const isAdmin = user.roles.includes("admin");
   const isClient = user.roles.includes("client");
+  const canManageOrg = user.orgPermissions.includes("org_settings");
   const isStudent = user.roles.includes("student");
 
   const icon = "h-5 w-5 shrink-0";
@@ -100,6 +102,9 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
                   </Link>
                 </p>
               </Panel>
+              <Panel title="Delete account" description="Close your CDE Academy account for good.">
+                <DeleteAccount {...(await deletionCheck(user))} />
+              </Panel>
             </>
           ) : null}
 
@@ -127,10 +132,11 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
                     billingEmail={profile.organisation.billingEmail}
                     vatRegistered={profile.organisation.vatRegistered}
                     vatNumber={profile.organisation.vatNumber}
+                    canEdit={canManageOrg}
                   />
                 </Panel>
-                <Panel title="Organisation admins" description="People who can buy seats, invite learners and see reports.">
-                  <OrganisationAdmins admins={profile.organisation.admins} selfId={user.id} />
+                <Panel title="Organisation admins" description="Who can manage your organisation, and what each of them can do.">
+                  <OrganisationAdmins admins={profile.organisation.admins} selfId={user.id} canManage={canManageOrg} />
                 </Panel>
                 <Panel title="Seats" description="Who your seats are assigned to, and how many are still free.">
                   <OrganisationSeats organisation={profile.organisation} />

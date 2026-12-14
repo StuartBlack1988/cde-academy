@@ -1,7 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useId, useState, useTransition } from "react";
+import { useId, useRef, useState, useTransition } from "react";
+import { DEFAULT_NEW_ADMIN_PERMISSIONS, ORG_PERMISSIONS, orgPermissionInfo, type OrgPermission } from "@/lib/org-permissions";
+import type { DeletionCheck } from "@/lib/profile";
+import { TableWrap } from "./ui";
 
 type Result = { ok: boolean; message: string };
 
@@ -58,7 +61,19 @@ function SaveButton({ busy, label = "Save changes", busyLabel = "Saving…" }: {
 }
 
 /** A labelled on/off switch, announced as a switch to screen readers. */
-function Toggle({ checked, onChange, label, hint }: { checked: boolean; onChange: (next: boolean) => void; label: string; hint?: string }) {
+function Toggle({
+  checked,
+  onChange,
+  label,
+  hint,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+  hint?: string;
+  disabled?: boolean;
+}) {
   const id = useId();
   return (
     <div className="flex items-start justify-between gap-4">
@@ -73,6 +88,7 @@ function Toggle({ checked, onChange, label, hint }: { checked: boolean; onChange
         role="switch"
         aria-checked={checked}
         aria-labelledby={`${id}-label`}
+        disabled={disabled}
         onClick={() => onChange(!checked)}
         className={`relative h-7 w-12 shrink-0 rounded-full p-0 transition-colors ${checked ? "bg-navy" : "bg-ink/25 hover:bg-ink/35"}`}
       >
@@ -324,7 +340,20 @@ export function NotificationEmailForm({ email }: { email: string }) {
 
 // ---- Organisation ----
 
-export function OrganisationForm({ name, billingEmail, vatRegistered, vatNumber }: { name: string; billingEmail: string; vatRegistered: boolean; vatNumber: string }) {
+export function OrganisationForm({
+  name,
+  billingEmail,
+  vatRegistered,
+  vatNumber,
+  canEdit,
+}: {
+  name: string;
+  billingEmail: string;
+  vatRegistered: boolean;
+  vatNumber: string;
+  /** Only admins with Organisation settings can change these. */
+  canEdit: boolean;
+}) {
   const action = useProfileAction();
   const [vat, setVat] = useState(vatRegistered);
   return (
@@ -342,6 +371,8 @@ export function OrganisationForm({ name, billingEmail, vatRegistered, vatNumber 
         });
       }}
     >
+      {canEdit ? null : <ReadOnlyNote />}
+      <fieldset disabled={!canEdit} className="grid gap-4">
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
           <label htmlFor="org-name">Organisation name</label>
@@ -358,7 +389,7 @@ export function OrganisationForm({ name, billingEmail, vatRegistered, vatNumber 
         </div>
       </div>
       <div className="grid gap-3 rounded-xl border border-line p-4">
-        <Toggle checked={vat} onChange={setVat} label="VAT registered" hint="Turn this on if your organisation is registered for VAT." />
+        <Toggle checked={vat} onChange={setVat} disabled={!canEdit} label="VAT registered" hint="Turn this on if your organisation is registered for VAT." />
         {vat ? (
           <div className="max-w-xs">
             <label htmlFor="org-vat">
@@ -371,84 +402,298 @@ export function OrganisationForm({ name, billingEmail, vatRegistered, vatNumber 
           </div>
         ) : null}
       </div>
+      </fieldset>
       <Feedback result={action.result} />
-      <div>
-        <SaveButton busy={action.busy} />
-      </div>
+      {canEdit ? (
+        <div>
+          <SaveButton busy={action.busy} />
+        </div>
+      ) : null}
     </form>
   );
 }
 
-export function OrganisationAdmins({ admins, selfId }: { admins: { id: string; name: string; email: string; emailConfirmed: boolean }[]; selfId: string }) {
-  const action = useProfileAction();
-  const [adding, setAdding] = useState(false);
+function ReadOnlyNote() {
   return (
-    <div className="grid gap-3">
-      <ul className="divide-y divide-line rounded-xl border border-line">
-        {admins.map((person) => (
-          <li key={person.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-            <div className="min-w-0">
-              <p className="font-medium text-navy">
-                {person.name}
-                {person.id === selfId ? <span className="font-normal text-ink/70"> (you)</span> : null}
-              </p>
-              <p className="text-sm break-all text-ink/75">
-                {person.email}
-                {person.emailConfirmed ? null : " · invitation not accepted yet"}
-              </p>
+    <p className="rounded-xl bg-mist px-4 py-3 text-sm">
+      Only an organisation admin with the <strong>Organisation settings</strong> permission can change this.
+    </p>
+  );
+}
+
+type OrgAdmin = { id: string; name: string; email: string; emailConfirmed: boolean; permissions: OrgPermission[] };
+
+/** Ticks for each organisation permission, as a list (used when adding an admin). */
+function PermissionChecks({
+  idPrefix,
+  value,
+  onChange,
+  disabled,
+  legend,
+}: {
+  idPrefix: string;
+  value: OrgPermission[];
+  onChange: (next: OrgPermission[]) => void;
+  disabled?: boolean;
+  legend: string;
+}) {
+  return (
+    <fieldset className="grid gap-2" disabled={disabled}>
+      <legend className="sr-only">{legend}</legend>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {ORG_PERMISSIONS.map((permission) => {
+          const id = `${idPrefix}-${permission}`;
+          return (
+            <div key={permission} className="flex items-start gap-2">
+              <input
+                id={id}
+                type="checkbox"
+                className="mt-1 h-4 w-4 shrink-0"
+                checked={value.includes(permission)}
+                onChange={(event) => onChange(event.target.checked ? [...value, permission] : value.filter((item) => item !== permission))}
+                aria-describedby={`${id}-hint`}
+              />
+              <label htmlFor={id} className="m-0 font-normal">
+                <span className="block text-sm font-semibold">{orgPermissionInfo[permission].label}</span>
+                <span id={`${id}-hint`} className="block text-sm text-ink/70">
+                  {orgPermissionInfo[permission].hint}
+                </span>
+              </label>
             </div>
-            {person.id !== selfId && admins.length > 1 ? (
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+}
+
+/** One admin's table row: who they are, a tick per permission, and Save / Remove for those who manage the organisation. */
+function OrgAdminRow({ person, selfId, canManage, canRemove }: { person: OrgAdmin; selfId: string; canManage: boolean; canRemove: boolean }) {
+  const action = useProfileAction();
+  const [permissions, setPermissions] = useState<OrgPermission[]>(person.permissions);
+  const saved = [...person.permissions].sort().join();
+  const changed = [...permissions].sort().join() !== saved;
+  const isSelf = person.id === selfId;
+  return (
+    <tr>
+      <th scope="row" className="min-w-48 font-normal normal-case">
+        <span className="block font-medium text-navy">
+          {person.name}
+          {isSelf ? <span className="font-normal text-ink/70"> (you)</span> : null}
+        </span>
+        <span className="block text-sm [overflow-wrap:anywhere] text-ink/75">{person.email}</span>
+        {person.emailConfirmed ? null : <span className="block text-xs text-ink/70">Invitation not accepted yet</span>}
+      </th>
+      {ORG_PERMISSIONS.map((permission) => {
+        const has = permissions.includes(permission);
+        const label = `${orgPermissionInfo[permission].label} for ${person.name}`;
+        return (
+          <td key={permission} className="text-center">
+            {canManage ? (
+              <input
+                type="checkbox"
+                className="h-4 w-4"
+                aria-label={label}
+                checked={has}
+                disabled={action.busy}
+                onChange={(event) => setPermissions(event.target.checked ? [...permissions, permission] : permissions.filter((item) => item !== permission))}
+              />
+            ) : (
+              <span aria-label={`${label}: ${has ? "yes" : "no"}`} role="img" className={has ? "font-bold text-emerald-700" : "text-ink/40"}>
+                {has ? "✓" : "—"}
+              </span>
+            )}
+          </td>
+        );
+      })}
+      {canManage ? (
+        <td>
+          <div className="grid justify-items-end gap-1.5">
+            {changed ? (
+              <div className="flex flex-wrap justify-end gap-1.5">
+                <button
+                  type="button"
+                  className="px-3 py-1 text-sm"
+                  disabled={action.busy}
+                  aria-busy={action.busy}
+                  onClick={() => {
+                    if (isSelf && person.permissions.includes("org_settings") && !permissions.includes("org_settings")) {
+                      if (!window.confirm("Remove your own Organisation settings permission? You won't be able to change admins or organisation details afterwards.")) return;
+                    }
+                    action.run({ action: "org-admin-permissions", userId: person.id, permissions });
+                  }}
+                >
+                  {action.busy ? "Saving…" : "Save"}
+                  <span className="sr-only"> permissions for {person.name}</span>
+                </button>
+                <button type="button" className="secondary px-3 py-1 text-sm" onClick={() => setPermissions(person.permissions)}>
+                  Undo<span className="sr-only"> changes for {person.name}</span>
+                </button>
+              </div>
+            ) : null}
+            {canRemove && !isSelf ? (
               <button
                 type="button"
                 className="secondary px-3 py-1 text-sm"
                 disabled={action.busy}
                 onClick={() => {
-                  if (window.confirm(`Remove ${person.name} as an organisation admin?`)) action.run({ action: "org-admin-remove", userId: person.id });
+                  if (window.confirm(`Remove ${person.name} as an organisation admin? They lose access to the Organisation portal.`)) {
+                    action.run({ action: "org-admin-remove", userId: person.id });
+                  }
                 }}
               >
                 Remove<span className="sr-only"> {person.name}</span>
               </button>
             ) : null}
-          </li>
-        ))}
-      </ul>
-      {adding ? (
-        <form
-          className="grid gap-3 rounded-xl border border-line p-4"
-          onSubmit={async (event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            const ok = await action.run({ action: "org-admin-invite", name: String(data.get("name") ?? ""), email: String(data.get("email") ?? "") });
-            if (ok) setAdding(false);
-          }}
-        >
-          <p className="font-semibold text-navy">Add an organisation admin</p>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor="org-admin-name">Name</label>
-              <input id="org-admin-name" name="name" required autoComplete="off" />
-            </div>
-            <div>
-              <label htmlFor="org-admin-email">Email</label>
-              <input id="org-admin-email" name="email" type="email" required autoComplete="off" />
-            </div>
+            <Feedback result={action.result} />
           </div>
-          <p className="text-sm text-ink/75">They can buy seats, invite learners and see reports. New people get an email to set a password.</p>
-          <div className="flex gap-2">
-            <SaveButton busy={action.busy} label="Add admin" busyLabel="Adding…" />
-            <button type="button" className="secondary" onClick={() => setAdding(false)}>
-              Cancel
+        </td>
+      ) : null}
+    </tr>
+  );
+}
+
+/** Invite a new organisation admin with chosen permissions. */
+function AddOrgAdminForm({ initial, onDone, onCancel, title = "Add an organisation admin" }: { initial: OrgPermission[]; onDone?: () => void; onCancel?: () => void; title?: string }) {
+  const action = useProfileAction();
+  const [permissions, setPermissions] = useState<OrgPermission[]>(initial);
+  const prefix = useId();
+  return (
+    <form
+      className="grid gap-3 rounded-xl border border-line bg-white p-4"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        const ok = await action.run({ action: "org-admin-invite", name: String(data.get("name") ?? ""), email: String(data.get("email") ?? ""), permissions });
+        if (ok) {
+          form.reset();
+          onDone?.();
+        }
+      }}
+    >
+      <p className="font-semibold text-navy">{title}</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label htmlFor={`${prefix}-name`}>Name</label>
+          <input id={`${prefix}-name`} name="name" required autoComplete="off" />
+        </div>
+        <div>
+          <label htmlFor={`${prefix}-email`}>Email</label>
+          <input id={`${prefix}-email`} name="email" type="email" required autoComplete="off" />
+        </div>
+      </div>
+      <p className="text-sm font-semibold">What they can do</p>
+      <PermissionChecks idPrefix={`${prefix}-perm`} legend="Permissions for the new admin" value={permissions} onChange={setPermissions} />
+      <p className="text-sm text-ink/75">New people get an email to set a password. Their permissions can be changed later.</p>
+      <Feedback result={action.result} />
+      <div className="flex gap-2">
+        <SaveButton busy={action.busy} label="Invite admin" busyLabel="Inviting…" />
+        {onCancel ? (
+          <button type="button" className="secondary" onClick={onCancel}>
+            Cancel
+          </button>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
+export function OrganisationAdmins({ admins, selfId, canManage }: { admins: OrgAdmin[]; selfId: string; canManage: boolean }) {
+  const [adding, setAdding] = useState(false);
+  return (
+    <div className="grid gap-3">
+      {canManage ? null : <ReadOnlyNote />}
+      <TableWrap label="Organisation admins">
+        <table className="compact">
+          <thead>
+            <tr>
+              <th scope="col">Admin</th>
+              {ORG_PERMISSIONS.map((permission) => (
+                <th key={permission} scope="col" className="w-24 text-center leading-tight !whitespace-normal" title={orgPermissionInfo[permission].hint}>
+                  {orgPermissionInfo[permission].label}
+                </th>
+              ))}
+              {canManage ? (
+                <th scope="col" className="text-right">
+                  <span className="sr-only">Actions</span>
+                </th>
+              ) : null}
+            </tr>
+          </thead>
+          <tbody>
+            {admins.map((person) => (
+              <OrgAdminRow key={person.id} person={person} selfId={selfId} canManage={canManage} canRemove={admins.length > 1} />
+            ))}
+          </tbody>
+        </table>
+      </TableWrap>
+      <dl className="grid gap-1 text-sm text-ink/75 sm:grid-cols-2">
+        {ORG_PERMISSIONS.map((permission) => (
+          <div key={permission}>
+            <dt className="inline font-semibold">{orgPermissionInfo[permission].label}: </dt>
+            <dd className="inline">{orgPermissionInfo[permission].hint}</dd>
+          </div>
+        ))}
+      </dl>
+      {canManage ? (
+        adding ? (
+          <AddOrgAdminForm initial={DEFAULT_NEW_ADMIN_PERMISSIONS} onDone={() => setAdding(false)} onCancel={() => setAdding(false)} />
+        ) : (
+          <div>
+            <button type="button" className="secondary" onClick={() => setAdding(true)}>
+              Add an admin
             </button>
           </div>
-        </form>
+        )
+      ) : null}
+    </div>
+  );
+}
+
+/** Before deleting: pass the permissions only you hold to a current admin, or invite a new one. */
+function HandOver({ handoff }: { handoff: NonNullable<DeletionCheck["handoff"]> }) {
+  const action = useProfileAction();
+  const [choice, setChoice] = useState(handoff.candidates[0]?.id ?? "");
+  const [inviting, setInviting] = useState(handoff.candidates.length === 0);
+  const labels = handoff.permissions.map((permission) => orgPermissionInfo[permission].label).join(", ");
+  return (
+    <div className="grid gap-3 rounded-xl border border-line bg-mist p-4">
+      <p className="font-semibold text-navy">{handoff.required ? "Hand over your organisation first" : "Hand over your organisation (optional)"}</p>
+      <p className="text-sm">
+        Someone needs to take over: <strong>{labels}</strong>.
+      </p>
+      {handoff.candidates.length ? (
+        <div className="grid gap-2">
+          <label htmlFor="handover-admin">Give these to a current admin</label>
+          <div className="flex flex-wrap items-center gap-2">
+            <select id="handover-admin" className="max-w-sm" value={choice} onChange={(event) => setChoice(event.target.value)}>
+              {handoff.candidates.map((person) => (
+                <option key={person.id} value={person.id}>
+                  {person.name} ({person.email})
+                </option>
+              ))}
+            </select>
+            <button type="button" disabled={action.busy || !choice} aria-busy={action.busy} onClick={() => action.run({ action: "org-handover", userId: choice })}>
+              {action.busy ? "Handing over…" : "Hand over"}
+            </button>
+          </div>
+          <Feedback result={action.result} />
+        </div>
+      ) : null}
+      {inviting ? (
+        <AddOrgAdminForm
+          title={handoff.candidates.length ? "Or invite a new admin to take over" : "Invite an admin to take over"}
+          initial={[...new Set<OrgPermission>([...DEFAULT_NEW_ADMIN_PERMISSIONS, ...handoff.permissions])]}
+          onCancel={handoff.candidates.length ? () => setInviting(false) : undefined}
+        />
       ) : (
         <div>
-          <button type="button" className="secondary" onClick={() => setAdding(true)}>
-            Add an admin
+          <button type="button" className="secondary" onClick={() => setInviting(true)}>
+            Invite a new admin instead
           </button>
         </div>
       )}
-      <Feedback result={action.result} />
     </div>
   );
 }
@@ -490,5 +735,112 @@ export function RegistrationForm({ hpcsaNumber, nursingNumber }: { hpcsaNumber: 
         <SaveButton busy={action.busy} />
       </div>
     </form>
+  );
+}
+
+// ---- Deleting the account ----
+
+/** The Delete account panel: the consequences, or why it can't be done, then a typed confirmation. */
+export function DeleteAccount({ blocked, warnings, handoff }: DeletionCheck) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const headingId = useId();
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const consequences = (
+    <ul className="grid list-disc gap-1.5 pl-5 text-sm">
+      {warnings.map((warning) => (
+        <li key={warning}>{warning}</li>
+      ))}
+    </ul>
+  );
+
+  async function remove() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete-account", confirmation: typed }),
+      });
+      const json = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) {
+        setError(json.error ?? "Your account could not be deleted. Please try again.");
+        setBusy(false);
+        return;
+      }
+      window.location.assign("/?account=deleted");
+    } catch {
+      setError("Could not reach the server. Check your connection and try again.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="grid gap-4">
+      <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-red-950">
+        <p className="font-semibold">Deleting your account is permanent and can&apos;t be undone.</p>
+        <div className="mt-2">{consequences}</div>
+      </div>
+      {blocked ? (
+        <p className="rounded-xl border border-line bg-mist px-4 py-3 font-medium text-navy" role="note">
+          {blocked}
+        </p>
+      ) : null}
+      {handoff ? <HandOver handoff={handoff} /> : null}
+      <div>
+        <button
+          type="button"
+          className="danger"
+          disabled={Boolean(blocked)}
+          onClick={() => {
+            setTyped("");
+            setError("");
+            dialog.current?.showModal();
+          }}
+        >
+          Delete my account
+        </button>
+      </div>
+      <dialog
+        ref={dialog}
+        aria-labelledby={headingId}
+        className="m-auto w-full max-w-md rounded-2xl border border-line p-0 shadow-xl backdrop:bg-navy/40"
+      >
+        <form
+          className="grid gap-4 p-6"
+          onSubmit={(event) => {
+            event.preventDefault();
+            remove();
+          }}
+        >
+          <h2 id={headingId} className="text-xl font-semibold text-navy">
+            Delete your account?
+          </h2>
+          <p className="font-medium">Once it is deleted you can no longer log in or use CDE Academy with this account.</p>
+          {consequences}
+          <div>
+            <label htmlFor="delete-confirm">
+              Type <strong>DELETE</strong> to confirm
+            </label>
+            <input id="delete-confirm" value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" spellCheck={false} />
+          </div>
+          <div aria-live="polite" className="empty:hidden">
+            {error ? <p className="field-error">{error}</p> : null}
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" className="secondary" onClick={() => dialog.current?.close()}>
+              Keep my account
+            </button>
+            <button type="submit" className="danger" disabled={busy || typed.trim().toUpperCase() !== "DELETE"} aria-busy={busy}>
+              {busy ? "Deleting…" : "Delete account"}
+            </button>
+          </div>
+        </form>
+      </dialog>
+    </div>
   );
 }

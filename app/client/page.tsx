@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { PortalHeader, rands } from "@/components/chrome";
 import { ActionForm } from "@/components/pay-form";
@@ -19,12 +20,20 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
   if (!user) redirect("/login");
   if (!user.roles.includes("client")) redirect("/choose-portal");
   const query = await searchParams;
-  const tab: Tab = (TABS as readonly string[]).includes(query.tab ?? "") ? (query.tab as Tab) : "seats";
+  const can = {
+    buy: user.orgPermissions.includes("buy_seats"),
+    invite: user.orgPermissions.includes("invite_learners"),
+    reports: user.orgPermissions.includes("view_reports"),
+    settings: user.orgPermissions.includes("org_settings"),
+  };
+  const hiddenTabs = can.reports ? [] : ["reports"];
+  const asked: Tab = (TABS as readonly string[]).includes(query.tab ?? "") ? (query.tab as Tab) : "seats";
+  const tab: Tab = asked === "reports" && !can.reports ? "seats" : asked;
   if (tab === "reports") {
     const report = await clientReport(user);
     return (
       <>
-        <PortalHeader title="Organisation portal" name={user.name} roles={user.roles} portal="client" active={tab} />
+        <PortalHeader title="Organisation portal" name={user.name} roles={user.roles} portal="client" active={tab} hiddenTabs={hiddenTabs} />
         <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8">
           <ProgressReportView report={report} />
         </main>
@@ -34,7 +43,7 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
   const data = await clientPortal(user);
   return (
     <>
-      <PortalHeader title="Organisation portal" name={data.name} roles={data.roles} portal="client" active={tab} />
+      <PortalHeader title="Organisation portal" name={data.name} roles={data.roles} portal="client" active={tab} hiddenTabs={hiddenTabs} />
       <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8">
         {tab === "seats" ? (
         <section aria-labelledby="seat-summary-heading" className="card grid gap-4">
@@ -42,10 +51,12 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
             <h2 id="seat-summary-heading" className="text-xl font-semibold text-navy">
               Your seats
             </h2>
-            <div className="flex flex-wrap gap-2">
-              <InviteStudents targets={data.inviteTargets} />
-              <BuySeats courses={data.courses} openFor={query.buy} />
-            </div>
+            {can.invite || can.buy ? (
+              <div className="flex flex-wrap gap-2">
+                {can.invite ? <InviteStudents targets={data.inviteTargets} /> : null}
+                {can.buy ? <BuySeats courses={data.courses} openFor={query.buy} /> : null}
+              </div>
+            ) : null}
           </div>
           <dl className="grid gap-3 sm:grid-cols-3">
             <SeatStat label="Purchased" value={data.seatSummary.purchased} />
@@ -114,7 +125,7 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
                       </td>
                       <td>
                         <div className="grid justify-items-end gap-2">
-                          {person.enrolmentId && person.status === "accepted" && person.canExtend ? (
+                          {can.buy && person.enrolmentId && person.status === "accepted" && person.canExtend ? (
                             <ExtendPay
                               id={person.enrolmentId}
                               learner={person.name}
@@ -124,7 +135,7 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
                               defaultMonths={person.additionalMonths}
                             />
                           ) : null}
-                          {person.status === "invited" ? (
+                          {can.invite && person.status === "invited" ? (
                             <div className="flex flex-wrap justify-end gap-2">
                               <ActionForm endpoint="/api/client" body={{ action: "resend", assignmentId: person.id }} label="Resend" pendingLabel="Sending…" variant="secondary" compact />
                               <ActionForm endpoint="/api/client" body={{ action: "cancel", assignmentId: person.id }} label="Cancel invite" confirmText="Cancel this invite and free the seat?" variant="secondary" compact />
@@ -143,12 +154,18 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
         {tab === "payments" ? (
         <section id="payments" className="card grid gap-3">
           <h2 className="text-xl font-semibold text-navy">Payments and admins</h2>
-          <ActionForm endpoint="/api/client" body={{ action: "billing" }} label="Save billing email">
-            <div>
-              <label htmlFor="email">Billing email</label>
-              <input id="email" name="email" type="email" defaultValue={data.organisation.billingEmail} required />
-            </div>
-          </ActionForm>
+          {can.settings ? (
+            <ActionForm endpoint="/api/client" body={{ action: "billing" }} label="Save billing email">
+              <div>
+                <label htmlFor="email">Billing email</label>
+                <input id="email" name="email" type="email" defaultValue={data.organisation.billingEmail} required />
+              </div>
+            </ActionForm>
+          ) : (
+            <p>
+              Billing email: <strong>{data.organisation.billingEmail || "not set"}</strong>
+            </p>
+          )}
           <ul>
             {data.orders.map((order) => (
               <li key={order.id}>
@@ -160,26 +177,17 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
           <h3 className="font-semibold">Organisation admins</h3>
           <ul>
             {data.admins.map((admin) => (
-              <li key={admin.id} className="flex items-center justify-between gap-3 py-1">
-                <span>
-                  {admin.name} ({admin.username})
-                </span>
-                {admin.id !== user.id ? (
-                  <ActionForm endpoint="/api/client" body={{ action: "admin-remove", userId: admin.id }} label="Remove" pendingLabel="Removing…" confirmText={`Remove ${admin.name} as an organisation admin?`} danger compact />
-                ) : null}
+              <li key={admin.id} className="py-1">
+                {admin.name} ({admin.username}){admin.id === user.id ? " · you" : ""}
               </li>
             ))}
           </ul>
-          <ActionForm endpoint="/api/client" body={{ action: "admin-invite" }} label="Invite an organisation admin" pendingLabel="Sending…" resetOnSuccess>
-            <div>
-              <label htmlFor="admin-name">Name</label>
-              <input id="admin-name" name="name" required />
-            </div>
-            <div>
-              <label htmlFor="admin-email">Email</label>
-              <input id="admin-email" name="email" type="email" required />
-            </div>
-          </ActionForm>
+          <p>
+            <Link href="/profile?section=organisation">
+              {can.settings ? "Add admins and set what each can do" : "See each admin's permissions"}
+            </Link>{" "}
+            on your profile.
+          </p>
         </section>
         ) : null}
       </main>

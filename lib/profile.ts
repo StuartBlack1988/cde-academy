@@ -1,8 +1,9 @@
-import { attachOrganisation, loadUser, loadUsers, type AppUser, type Role } from "./accounts";
-import { userCourses, type UserCourse } from "./commerce";
+import { assertOrgPermission, attachOrganisation, loadUser, loadUsers, type AppUser, type Role } from "./accounts";
+import { orgMembers, permissionsOnlyHeldBy, revokeEnrolment, userCourses, type Enrolment, type UserCourse } from "./commerce";
+import { DEFAULT_NEW_ADMIN_PERMISSIONS, orgPermissionInfo, settingsHolderProblem, type OrgPermission } from "./org-permissions";
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomToken } from "./crypto";
 import { admin } from "./db";
-import { emailChangedEmail, emailChangeEmail } from "./emails";
+import { accountDeletedEmail, emailChangedEmail, emailChangeEmail } from "./emails";
 import { sendMail } from "./mailer";
 
 const EMAIL_CHANGE_HOURS = 24;
@@ -24,7 +25,7 @@ export type OrganisationDetails = {
   billingEmail: string;
   vatRegistered: boolean;
   vatNumber: string;
-  admins: { id: string; name: string; email: string; emailConfirmed: boolean }[];
+  admins: { id: string; name: string; email: string; emailConfirmed: boolean; permissions: OrgPermission[] }[];
   seats: ProfileSeat[];
   /** Seats bought and not yet given to anyone, per course, from purchases still on hold. */
   unassigned: { courseTitle: string; seats: number }[];
@@ -58,16 +59,16 @@ export async function loadProfile(user: AppUser) {
 }
 
 async function organisationDetails(orgId: string): Promise<OrganisationDetails | null> {
-  const [{ data: org }, { data: members }, { data: pools }] = await Promise.all([
+  const [{ data: org }, members, { data: pools }] = await Promise.all([
     admin().from("organisations").select("*").eq("id", orgId).maybeSingle(),
-    admin().from("organisation_members").select("user_id").eq("organisation_id", orgId),
+    orgMembers(orgId),
     admin().from("seat_pools").select("id, course_id, seats_left, hold_until").eq("organisation_id", orgId),
   ]);
   if (!org) return null;
   const poolIds = (pools ?? []).map((pool) => pool.id as string);
   const courseIds = [...new Set((pools ?? []).map((pool) => pool.course_id as string))];
   const [admins, { data: seats }, { data: courses }] = await Promise.all([
-    loadUsers((members ?? []).map((row) => row.user_id as string)),
+    loadUsers(members.map((member) => member.userId)),
     poolIds.length
       ? admin()
           .from("seat_assignments")
@@ -92,7 +93,13 @@ async function organisationDetails(orgId: string): Promise<OrganisationDetails |
     billingEmail: decryptOrEmpty(org.billing_email_ciphertext),
     vatRegistered: Boolean(org.vat_registered),
     vatNumber: (org.vat_number as string | null) ?? "",
-    admins: admins.map((person) => ({ id: person.id, name: person.name, email: person.email, emailConfirmed: person.emailConfirmed })),
+    admins: admins.map((person) => ({
+      id: person.id,
+      name: person.name,
+      email: person.email,
+      emailConfirmed: person.emailConfirmed,
+      permissions: members.find((member) => member.userId === person.id)?.permissions ?? [],
+    })),
     seats: (seats ?? []).map((seat) => ({
       id: seat.id as string,
       name: decryptOrEmpty(seat.name_ciphertext),
@@ -217,10 +224,12 @@ export async function removeRole(user: AppUser, role: Role): Promise<string> {
   if (!user.roles.includes(role)) throw new Error("You do not have this portal.");
   if (user.roles.length < 2) throw new Error("Your account needs at least one portal.");
   if (role === "client" && user.organisationId) {
-    const { data: members } = await admin().from("organisation_members").select("user_id").eq("organisation_id", user.organisationId);
-    if ((members ?? []).length < 2) {
+    const members = await orgMembers(user.organisationId);
+    if (members.length < 2) {
       throw new Error("You are your organisation's only admin. Add another admin before you leave.");
     }
+    const problem = settingsHolderProblem(members, { userId: user.id, permissions: null });
+    if (problem) throw new Error("Give another admin Organisation settings before you leave.");
     await admin().from("organisation_members").delete().eq("user_id", user.id);
   }
   const { error } = await admin().from("user_roles").delete().eq("user_id", user.id).eq("role", role);
@@ -256,8 +265,8 @@ export async function saveOrganisation(
   user: AppUser,
   input: { name: string; billingEmail: string; vatRegistered: boolean; vatNumber: string },
 ): Promise<void> {
-  if (!user.roles.includes("client") || !user.organisationId) throw new Error("Organisation portal only");
-  await updateOrganisation(user.organisationId, input);
+  assertOrgPermission(user, "org_settings");
+  await updateOrganisation(user.organisationId as string, input);
 }
 
 async function updateOrganisation(
@@ -313,4 +322,127 @@ export async function systemNotificationRecipients(): Promise<string[]> {
   const { data: roles } = await admin().from("user_roles").select("user_id").eq("role", "admin");
   const admins = await loadUsers((roles ?? []).map((row) => row.user_id as string));
   return admins.map((person) => person.email);
+}
+
+// ---- Deleting an account ----
+
+export type DeletionCheck = {
+  /** Why the account can't be deleted right now, or null if it can. */
+  blocked: string | null;
+  /** Consequences to show before the person confirms. */
+  warnings: string[];
+  /**
+   * Organisation permissions to pass on before leaving: to one of the other admins, or to
+   * a newly invited one. Null when there is nothing to hand over.
+   */
+  handoff: { permissions: OrgPermission[]; candidates: { id: string; name: string; email: string }[]; required: boolean } | null;
+};
+
+/** People in the organisation who are still learning or have an open seat invite. */
+async function activeOrgStudents(orgId: string): Promise<number> {
+  const [{ count: learning }, { data: pools }] = await Promise.all([
+    admin().from("enrolments").select("id", { count: "exact", head: true }).eq("organisation_id", orgId).eq("lms_access", "open"),
+    admin().from("seat_pools").select("id").eq("organisation_id", orgId),
+  ]);
+  const poolIds = (pools ?? []).map((pool) => pool.id as string);
+  const { count: invited } = poolIds.length
+    ? await admin().from("seat_assignments").select("id", { count: "exact", head: true }).in("seat_pool_id", poolIds).eq("status", "invited")
+    : { count: 0 };
+  return (learning ?? 0) + (invited ?? 0);
+}
+
+/** Works out whether the person may delete their account, and what they lose if they do. */
+export async function deletionCheck(user: AppUser): Promise<DeletionCheck> {
+  const warnings = [
+    "You will be logged out and can't log in again. Your username and email can't be used to get this account back.",
+    "Your name, email and registration numbers are removed. Payment, invoice and refund records are kept, as the law requires.",
+  ];
+  let blocked: string | null = null;
+  let handoff: DeletionCheck["handoff"] = null;
+
+  if (user.roles.includes("admin")) {
+    const { count } = await admin().from("user_roles").select("user_id", { count: "exact", head: true }).eq("role", "admin");
+    if ((count ?? 0) < 2) return { blocked: "You are the only platform administrator. Make someone else an administrator first.", warnings, handoff };
+    warnings.push("You lose admin access to CDE Academy.");
+  }
+
+  if (user.roles.includes("client") && user.organisationId) {
+    const [members, active] = await Promise.all([orgMembers(user.organisationId), activeOrgStudents(user.organisationId)]);
+    const others = members.filter((member) => member.userId !== user.id);
+    const mine = members.find((member) => member.userId === user.id)?.permissions ?? [];
+    if (others.length === 0) {
+      // Nobody else to hand over to: invite someone, or (with no active students) leave the organisation unmanaged.
+      handoff = { permissions: mine.length ? mine : [...DEFAULT_NEW_ADMIN_PERMISSIONS, "org_settings"], candidates: [], required: active > 0 };
+      if (active > 0) {
+        blocked = `Your organisation has ${active} active ${active === 1 ? "student" : "students"}, and you are its only admin. Invite another organisation admin to take over first.`;
+      } else {
+        warnings.push("You are the organisation's only admin, so nobody will be able to manage its seats, reports or payments after this, unless you invite another admin first.");
+      }
+    } else {
+      const unique = permissionsOnlyHeldBy(members, user.id);
+      if (unique.length) {
+        const people = await loadUsers(others.map((member) => member.userId));
+        handoff = { permissions: unique, candidates: people.map((person) => ({ id: person.id, name: person.name, email: person.email })), required: true };
+        blocked = `You are the only organisation admin with ${listPermissions(unique)}. Hand ${unique.length === 1 ? "it" : "them"} over to another admin before deleting your account.`;
+      }
+      warnings.push(
+        `You are removed as an organisation admin. The organisation's other ${others.length === 1 ? "admin keeps" : `${others.length} admins keep`} managing its seats.`,
+      );
+    }
+  }
+
+  if (user.roles.includes("student")) {
+    const { count } = await admin().from("enrolments").select("id", { count: "exact", head: true }).eq("user_id", user.id).eq("lms_access", "open");
+    if (count) {
+      warnings.push(
+        `Your access to ${count === 1 ? "your course" : `your ${count} courses`} ends now, and it is not refunded. If you want a refund, ask for it before deleting your account.`,
+      );
+    }
+  }
+  return { blocked, warnings, handoff };
+}
+
+function listPermissions(permissions: OrgPermission[]): string {
+  const names = permissions.map((permission) => `“${orgPermissionInfo[permission].label}”`);
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
+ * Deletes the signed-in person's account. The profile row stays because orders, invoices
+ * and refunds point at it, but everything personal is wiped and the login is closed for good.
+ */
+export async function deleteAccount(user: AppUser, confirmation: string, origin: string): Promise<void> {
+  if (confirmation.trim().toUpperCase() !== "DELETE") throw new Error("Type DELETE to confirm.");
+  const check = await deletionCheck(user);
+  if (check.blocked) throw new Error(check.blocked);
+
+  const { data: open } = await admin().from("enrolments").select("*").eq("user_id", user.id).eq("lms_access", "open");
+  for (const enrolment of (open ?? []) as Enrolment[]) await revokeEnrolment(enrolment, "account_deleted");
+
+  const placeholder = `deleted-${user.id}@deleted.invalid`;
+  await admin().from("organisation_members").delete().eq("user_id", user.id);
+  await admin().from("user_roles").delete().eq("user_id", user.id);
+  const { error } = await admin()
+    .from("profiles")
+    .update({
+      username: `deleted-${user.id.slice(0, 8)}`,
+      name_ciphertext: encryptString("Deleted account"),
+      email_ciphertext: encryptString(placeholder),
+      email_hash: emailHash(placeholder),
+      email_confirmed: false,
+      hpcsa_number_ciphertext: null,
+      nursing_number_ciphertext: null,
+      pending_email_ciphertext: null,
+      pending_email_hash: null,
+      pending_email_token_hash: null,
+      pending_email_expires_at: null,
+      deleted_at: new Date().toISOString(),
+    })
+    .eq("id", user.id);
+  if (error) throw new Error(error.message);
+  // Close the login: a new email nobody owns, and a ban so existing sessions can't refresh.
+  const auth = await admin().auth.admin.updateUserById(user.id, { email: placeholder, ban_duration: "876000h" });
+  if (auth.error) throw new Error(auth.error.message);
+  await admin().from("audit_log").insert({ actor_id: user.id, action: "account_deleted", detail: { roles: user.roles } });
+  await sendMail({ to: user.email, ...accountDeletedEmail({ name: user.name, origin }) }).catch(() => undefined);
 }

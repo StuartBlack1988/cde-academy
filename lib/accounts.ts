@@ -9,6 +9,7 @@ import {
 } from "./crypto";
 import { passwordSetEmail, roleAddedEmail, rolesAddedEmail, setPasswordEmail, type SetPasswordReason } from "./emails";
 import { sendMail } from "./mailer";
+import { cleanPermissions, ORG_PERMISSIONS, orgPermissionInfo, type OrgPermission } from "./org-permissions";
 
 export type Role = "admin" | "client" | "student";
 
@@ -20,6 +21,10 @@ export type AppUser = {
   emailConfirmed: boolean;
   roles: Role[];
   organisationId: string | null;
+  /** What this person may do in their organisation; empty when they are not an organisation admin. */
+  orgPermissions: OrgPermission[];
+  /** The person deleted their account: the row stays for records but nobody can sign in as them. */
+  deleted: boolean;
 };
 
 type ProfileRow = {
@@ -29,16 +34,19 @@ type ProfileRow = {
   email_ciphertext: string;
   email_hash: string;
   email_confirmed: boolean;
+  deleted_at?: string | null;
 };
+
+type MemberRow = { organisation_id: unknown; permissions?: unknown };
 
 export async function loadUser(id: string): Promise<AppUser | null> {
   const [{ data: profile }, { data: roles }, { data: member }] = await Promise.all([
     admin().from("profiles").select("*").eq("id", id).maybeSingle(),
     admin().from("user_roles").select("role").eq("user_id", id),
-    admin().from("organisation_members").select("organisation_id").eq("user_id", id).maybeSingle(),
+    admin().from("organisation_members").select("organisation_id, permissions").eq("user_id", id).maybeSingle(),
   ]);
   if (!profile) return null;
-  return toAppUser(profile as ProfileRow, roles ?? [], (member?.organisation_id as string | undefined) ?? null);
+  return toAppUser(profile as ProfileRow, roles ?? [], member as MemberRow | null);
 }
 
 /** Loads many users in three queries, in the order of `ids`, skipping any without a profile. */
@@ -48,7 +56,7 @@ export async function loadUsers(ids: string[]): Promise<AppUser[]> {
   const [{ data: profiles }, { data: roles }, { data: members }] = await Promise.all([
     admin().from("profiles").select("*").in("id", unique),
     admin().from("user_roles").select("user_id, role").in("user_id", unique),
-    admin().from("organisation_members").select("user_id, organisation_id").in("user_id", unique),
+    admin().from("organisation_members").select("user_id, organisation_id, permissions").in("user_id", unique),
   ]);
   const byId = new Map(((profiles ?? []) as ProfileRow[]).map((row) => [row.id, row]));
   const users: AppUser[] = [];
@@ -59,7 +67,7 @@ export async function loadUsers(ids: string[]): Promise<AppUser[]> {
       toAppUser(
         profile,
         (roles ?? []).filter((row) => row.user_id === id),
-        ((members ?? []).find((row) => row.user_id === id)?.organisation_id as string | undefined) ?? null,
+        ((members ?? []).find((row) => row.user_id === id) as MemberRow | undefined) ?? null,
       ),
     );
   }
@@ -69,12 +77,13 @@ export async function loadUsers(ids: string[]): Promise<AppUser[]> {
 async function hydrate(profile: ProfileRow): Promise<AppUser> {
   const [{ data: roles }, { data: member }] = await Promise.all([
     admin().from("user_roles").select("role").eq("user_id", profile.id),
-    admin().from("organisation_members").select("organisation_id").eq("user_id", profile.id).maybeSingle(),
+    admin().from("organisation_members").select("organisation_id, permissions").eq("user_id", profile.id).maybeSingle(),
   ]);
-  return toAppUser(profile, roles ?? [], (member?.organisation_id as string | undefined) ?? null);
+  return toAppUser(profile, roles ?? [], member as MemberRow | null);
 }
 
-function toAppUser(profile: ProfileRow, roles: { role: unknown }[], organisationId: string | null): AppUser {
+function toAppUser(profile: ProfileRow, roles: { role: unknown }[], member: MemberRow | null): AppUser {
+  const organisationId = (member?.organisation_id as string | undefined) ?? null;
   return {
     id: profile.id,
     username: profile.username,
@@ -83,6 +92,8 @@ function toAppUser(profile: ProfileRow, roles: { role: unknown }[], organisation
     emailConfirmed: profile.email_confirmed,
     roles: roles.map((row) => row.role as Role),
     organisationId,
+    orgPermissions: organisationId && Array.isArray(member?.permissions) ? cleanPermissions(member.permissions) : [],
+    deleted: Boolean(profile.deleted_at),
   };
 }
 
@@ -259,9 +270,11 @@ async function attachOrganisation(userId: string, name: string): Promise<void> {
   if (existing) throw new Error("This account already administers an organisation.");
   const { data: org, error } = await admin().from("organisations").insert({ name }).select("id").single();
   if (error || !org) throw new Error(error?.message ?? "Could not create the organisation");
+  // Whoever sets the organisation up can do everything, including managing other admins.
   await admin().from("organisation_members").insert({
     user_id: userId,
     organisation_id: org.id,
+    permissions: [...ORG_PERMISSIONS],
   });
 }
 
@@ -319,3 +332,11 @@ export async function inviteUser(
 }
 
 export { attachOrganisation };
+
+/** Throws unless the person is an organisation admin with this permission. */
+export function assertOrgPermission(user: AppUser, permission: OrgPermission): void {
+  if (!user.roles.includes("client") || !user.organisationId) throw new Error("Organisation portal only");
+  if (!user.orgPermissions.includes(permission)) {
+    throw new Error(`You don't have the "${orgPermissionInfo[permission].label}" permission. Ask an organisation admin with Organisation settings to turn it on.`);
+  }
+}

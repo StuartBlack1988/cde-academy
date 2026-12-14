@@ -1,5 +1,10 @@
 export type LmsAccess = "open" | "revoked";
-export type RevokeReason = "time_ended" | "completed" | "refunded" | null;
+export type RevokeReason = "time_ended" | "completed" | "refunded" | "account_deleted" | null;
+
+/** Reasons access can never come back from: a refund, or the learner deleting their account. */
+export function isFinalRevoke(reason: RevokeReason): boolean {
+  return reason === "refunded" || reason === "account_deleted";
+}
 
 export type AccessSnapshot = {
   lmsAccess: LmsAccess;
@@ -25,7 +30,7 @@ export function nextAccessEnd(currentEnd: Date, months: number, now: Date): Date
 }
 
 export function decideAccess(snapshot: AccessSnapshot, now: Date): AccessDecision {
-  if (snapshot.revokeReason === "refunded") return "refuse";
+  if (isFinalRevoke(snapshot.revokeReason)) return "refuse";
   if (snapshot.completedAt && !snapshot.extensionWindowOpen) return "revoke_completed";
   if (snapshot.accessEndsAt.getTime() <= now.getTime()) return "revoke_time";
   if (snapshot.lmsAccess === "revoked") return "refuse";
@@ -33,7 +38,7 @@ export function decideAccess(snapshot: AccessSnapshot, now: Date): AccessDecisio
 }
 
 export function canExtend(snapshot: AccessSnapshot): boolean {
-  return snapshot.revokeReason !== "refunded";
+  return !isFinalRevoke(snapshot.revokeReason);
 }
 
 export type EnrolBlock = "ok" | "enrolled" | "invited";

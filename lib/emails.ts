@@ -316,6 +316,20 @@ export function emailChangedEmail(input: { newEmail: string; origin?: string }):
   });
 }
 
+export function accountDeletedEmail(input: { name: string; origin?: string }): Email {
+  return layout({
+    subject: "Your CDE Academy account was deleted",
+    preview: "Your account has been closed and you can no longer log in.",
+    heading: "Your account was deleted",
+    origin: input.origin,
+    blocks: [
+      p(`Hi ${input.name}, your CDE Academy account has been deleted as you asked. You can no longer log in, and any course access you had has ended.`),
+      p("We keep the payment and invoice records the law requires. Your name, email and registration numbers have been removed from your account."),
+      note(`If you did not ask for this, contact us straight away at ${CONTACT}.`),
+    ],
+  });
+}
+
 // ---- Payments and refunds ----
 
 const orderTypeLabels: Record<string, string> = {

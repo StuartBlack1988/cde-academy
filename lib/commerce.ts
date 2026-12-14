@@ -1,6 +1,8 @@
 import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd, type AccessSnapshot } from "./access";
 import { after } from "next/server";
-import { loadUser, loadUsers, type AppUser, type Role } from "./accounts";
+import { assertOrgPermission, loadUser, loadUsers, type AppUser, type Role } from "./accounts";
+import { DEFAULT_NEW_ADMIN_PERMISSIONS, cleanPermissions, permissionsOnlyHeldBy, settingsHolderProblem, type OrgPermission } from "./org-permissions";
+export { permissionsOnlyHeldBy };
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomPassword, randomToken } from "./crypto";
 import { admin } from "./db";
 import {
@@ -94,7 +96,7 @@ export type Enrolment = {
   lms_enrolled_at: string | null;
   lms_time_spent_seconds: number | null;
   lms_access: "open" | "revoked";
-  revoke_reason: "time_ended" | "completed" | "refunded" | null;
+  revoke_reason: "time_ended" | "completed" | "refunded" | "account_deleted" | null;
   /** The first time the student opened the course in TalentLMS; refunds count use from here. */
   first_opened_at: string | null;
 };
@@ -177,7 +179,8 @@ export async function createCheckout(
   if (input.kind === "individual") {
     await assertCanEnrol(user.id, null, course.id);
   } else if (input.kind === "seats") {
-    if (!user.roles.includes("client") || !user.organisationId) throw new Error("Only an organisation admin can buy seats");
+    assertOrgPermission(user, "buy_seats");
+    if (!user.organisationId) throw new Error("Only an organisation admin can buy seats");
     quantity = input.quantity;
     if (quantity < 1) throw new Error("Choose at least one seat");
     unit = course.seat_price_cents;
@@ -193,6 +196,7 @@ export async function createCheckout(
     metadata.enrolmentIds = [enrolment.id];
     metadata.months = months;
   } else {
+    assertOrgPermission(user, "buy_seats");
     if (!user.organisationId) throw new Error("Only an organisation admin can extend learners");
     const ids = input.enrolmentIds ?? [];
     if (ids.length === 0) throw new Error("Choose at least one learner");
@@ -608,7 +612,7 @@ export async function openCourse(user: AppUser, enrolmentId: string, origin: str
   return url;
 }
 
-export async function revokeEnrolment(enrolment: Enrolment, reason: "time_ended" | "completed" | "refunded"): Promise<void> {
+export async function revokeEnrolment(enrolment: Enrolment, reason: "time_ended" | "completed" | "refunded" | "account_deleted"): Promise<void> {
   await admin()
     .from("enrolments")
     .update({
@@ -1110,7 +1114,8 @@ export async function clientPortal(user: AppUser) {
  * time left including extensions, and when the progress was last read from TalentLMS.
  */
 export async function clientReport(user: AppUser): Promise<ProgressReport> {
-  if (!user.organisationId || !user.roles.includes("client")) throw new Error("Organisation portal only");
+  assertOrgPermission(user, "view_reports");
+  if (!user.organisationId) throw new Error("Organisation portal only");
   const orgId = user.organisationId;
   const [{ data: org }, { data: pools }] = await Promise.all([
     admin().from("organisations").select("name").eq("id", orgId).single(),
@@ -1172,6 +1177,7 @@ export async function clientReport(user: AppUser): Promise<ProgressReport> {
 }
 
 export async function inviteLearner(user: AppUser, input: { poolId: string; name: string; email: string }, origin: string) {
+  assertOrgPermission(user, "invite_learners");
   if (!user.organisationId) throw new Error("Organisation portal only");
   const { data: pool } = await admin().from("seat_pools").select("*").eq("id", input.poolId).eq("organisation_id", user.organisationId).maybeSingle();
   if (!pool) throw new Error("Seat pool not found");
@@ -1285,6 +1291,7 @@ async function loadByEmail(email: string): Promise<AppUser | null> {
 }
 
 export async function cancelInvite(user: AppUser, assignmentId: string): Promise<void> {
+  assertOrgPermission(user, "invite_learners");
   if (!user.organisationId) throw new Error("Organisation portal only");
   const seat = await seatInOrg(assignmentId, user.organisationId);
   const notOpen = "Only an invite that has not been accepted can be cancelled";
@@ -1383,8 +1390,14 @@ export async function acceptSeat(input: {
   return { email, lmsReady };
 }
 
-export async function inviteOrgAdmin(actor: AppUser, input: { name: string; email: string }, origin: string) {
+export async function inviteOrgAdmin(
+  actor: AppUser,
+  input: { name: string; email: string; permissions?: OrgPermission[] },
+  origin: string,
+) {
+  assertOrgPermission(actor, "org_settings");
   if (!actor.organisationId) throw new Error("Organisation portal only");
+  const permissions = input.permissions ? cleanPermissions(input.permissions) : DEFAULT_NEW_ADMIN_PERMISSIONS;
   const email = normaliseEmail(input.email);
   const existing = await loadByEmail(email);
   if (existing?.organisationId && existing.organisationId !== actor.organisationId) {
@@ -1395,7 +1408,7 @@ export async function inviteOrgAdmin(actor: AppUser, input: { name: string; emai
       await admin().from("user_roles").insert({ user_id: existing.id, role: "client" });
     }
     if (!existing.organisationId) {
-      await admin().from("organisation_members").insert({ user_id: existing.id, organisation_id: actor.organisationId });
+      await admin().from("organisation_members").insert({ user_id: existing.id, organisation_id: actor.organisationId, permissions });
     }
     await sendMail({
       to: existing.email,
@@ -1415,7 +1428,7 @@ export async function inviteOrgAdmin(actor: AppUser, input: { name: string; emai
     email_confirmed: false,
   });
   await admin().from("user_roles").insert({ user_id: created.data.user.id, role: "client" });
-  await admin().from("organisation_members").insert({ user_id: created.data.user.id, organisation_id: actor.organisationId });
+  await admin().from("organisation_members").insert({ user_id: created.data.user.id, organisation_id: actor.organisationId, permissions });
   const { sendSetPassword } = await import("./accounts");
   await sendSetPassword(email, input.name.trim(), origin, "client-admin-invite", {
     username,
@@ -1429,17 +1442,57 @@ async function organisationName(id: string): Promise<string | undefined> {
 }
 
 export async function removeOrgAdmin(actor: AppUser, userId: string): Promise<void> {
+  assertOrgPermission(actor, "org_settings");
   if (!actor.organisationId) throw new Error("Organisation portal only");
   if (userId === actor.id) throw new Error("You cannot remove yourself");
-  const { data: members } = await admin().from("organisation_members").select("user_id").eq("organisation_id", actor.organisationId);
-  if ((members ?? []).length < 2) throw new Error("An organisation needs at least one admin");
+  const members = await orgMembers(actor.organisationId);
+  if (members.length < 2) throw new Error("An organisation needs at least one admin");
+  const problem = settingsHolderProblem(members, { userId, permissions: null });
+  if (problem) throw new Error(problem);
   const { data: member } = await admin().from("organisation_members").select("user_id").eq("user_id", userId).eq("organisation_id", actor.organisationId).maybeSingle();
   if (!member) throw new Error("That person is not an admin here");
   await admin().from("organisation_members").delete().eq("user_id", userId);
   await admin().from("user_roles").delete().eq("user_id", userId).eq("role", "client");
 }
 
+/** The organisation's admins and what each may do. */
+export async function orgMembers(orgId: string): Promise<{ userId: string; permissions: OrgPermission[] }[]> {
+  const { data } = await admin().from("organisation_members").select("user_id, permissions").eq("organisation_id", orgId);
+  return (data ?? []).map((row) => ({ userId: row.user_id as string, permissions: cleanPermissions((row.permissions as string[]) ?? []) }));
+}
+
+/** Turns an organisation admin's permissions on or off. Needs Organisation settings, and someone must keep it. */
+export async function setOrgAdminPermissions(actor: AppUser, userId: string, permissions: OrgPermission[]): Promise<void> {
+  assertOrgPermission(actor, "org_settings");
+  const orgId = actor.organisationId as string;
+  const members = await orgMembers(orgId);
+  if (!members.some((member) => member.userId === userId)) throw new Error("That person is not an admin here");
+  const next = cleanPermissions(permissions);
+  const problem = settingsHolderProblem(members, { userId, permissions: next });
+  if (problem) throw new Error(problem);
+  const { error } = await admin().from("organisation_members").update({ permissions: next }).eq("user_id", userId).eq("organisation_id", orgId);
+  if (error) throw new Error(error.message);
+  await admin().from("audit_log").insert({ actor_id: actor.id, action: "org_permissions", detail: { userId, permissions: next } });
+}
+
+/** Before leaving, gives another admin every permission that only the actor holds. */
+export async function handOverPermissions(actor: AppUser, userId: string): Promise<OrgPermission[]> {
+  assertOrgPermission(actor, "org_settings");
+  if (userId === actor.id) throw new Error("Choose another admin.");
+  const orgId = actor.organisationId as string;
+  const members = await orgMembers(orgId);
+  const target = members.find((member) => member.userId === userId);
+  if (!target) throw new Error("That person is not an admin here");
+  const given = permissionsOnlyHeldBy(members, actor.id);
+  const next = cleanPermissions([...target.permissions, ...given]);
+  const { error } = await admin().from("organisation_members").update({ permissions: next }).eq("user_id", userId).eq("organisation_id", orgId);
+  if (error) throw new Error(error.message);
+  await admin().from("audit_log").insert({ actor_id: actor.id, action: "org_permissions_handover", detail: { userId, given } });
+  return given;
+}
+
 export async function saveBillingEmail(user: AppUser, email: string): Promise<void> {
+  assertOrgPermission(user, "org_settings");
   if (!user.organisationId) throw new Error("Organisation portal only");
   const normal = normaliseEmail(email);
   await admin()

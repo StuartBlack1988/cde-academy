@@ -11,7 +11,9 @@ export const viewer = cache(async (): Promise<AppUser | null> => {
   const supabase = await authClient();
   const { data } = await supabase.auth.getUser();
   if (!data.user) return null;
-  return loadUser(data.user.id);
+  const user = await loadUser(data.user.id);
+  // A deleted account's session is never treated as signed in.
+  return user && !user.deleted ? user : null;
 });
 
 export function jsonError(error: unknown, status = 400) {

@@ -10,6 +10,7 @@ import {
   resendSeatInvite,
   saveBillingEmail,
 } from "@/lib/commerce";
+import { assertOrgPermission } from "@/lib/accounts";
 import { jsonError, viewer } from "@/lib/http";
 
 const bodySchema = z.object({
@@ -47,6 +48,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
     if (body.action === "resend" && body.assignmentId) {
+      assertOrgPermission(user, "invite_learners");
       await resendSeatInvite(user, body.assignmentId, origin);
       return NextResponse.json({ ok: true });
     }

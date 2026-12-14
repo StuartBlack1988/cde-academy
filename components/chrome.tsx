@@ -104,6 +104,7 @@ export function PortalHeader({
   roles,
   portal,
   active,
+  hiddenTabs = [],
   eyebrow = "CDE Academy",
 }: {
   title: string;
@@ -112,9 +113,11 @@ export function PortalHeader({
   portal?: Portal;
   /** The current tab of a tabbed portal, e.g. "orders"; highlighted and marked aria-current. */
   active?: string;
+  /** Tabs this person may not use, e.g. "reports" for an organisation admin without that permission. */
+  hiddenTabs?: string[];
   eyebrow?: string;
 }) {
-  const links = portal ? portalLinks[portal] : [];
+  const links = (portal ? portalLinks[portal] : []).filter(([href]) => !hiddenTabs.some((tab) => href === `?tab=${tab}`));
   return (
     <>
       <header className="hero-bg on-dark relative overflow-hidden text-white">

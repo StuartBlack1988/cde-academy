@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { addMonths, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd } from "../lib/access.ts";
+import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd } from "../lib/access.ts";
+import { cleanPermissions, permissionsOnlyHeldBy, settingsHolderProblem } from "../lib/org-permissions.ts";
 import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds } from "../lib/refund-math.ts";
 import { payfastSignature } from "../lib/payfast.ts";
 
@@ -188,5 +189,50 @@ describe("refund retries", () => {
     assert.deepEqual(readSentRefunds(null), { sent: [], legacyComplete: false });
     const saved = [{ pfPaymentId: "seat-order", amountCents: 50000, refundId: "r1" }];
     assert.deepEqual(readSentRefunds(saved), { sent: saved, legacyComplete: false });
+  });
+});
+
+describe("organisation permissions", () => {
+  const members = [
+    { userId: "a", permissions: ["buy_seats", "org_settings"] },
+    { userId: "b", permissions: ["view_reports"] },
+  ];
+
+  it("keeps known permissions only, in a fixed order", () => {
+    assert.deepEqual(cleanPermissions(["org_settings", "nope", "buy_seats", "buy_seats"]), ["buy_seats", "org_settings"]);
+  });
+
+  it("refuses to take Organisation settings from its last holder", () => {
+    assert.ok(settingsHolderProblem(members, { userId: "a", permissions: ["buy_seats"] }));
+    assert.ok(settingsHolderProblem(members, { userId: "a", permissions: null }));
+  });
+
+  it("lists what only the leaving settings holder can do", () => {
+    const team = [
+      { userId: "a", permissions: ["buy_seats", "view_reports", "org_settings"] as const },
+      { userId: "b", permissions: ["view_reports"] as const },
+    ].map((member) => ({ ...member, permissions: [...member.permissions] }));
+    assert.deepEqual(permissionsOnlyHeldBy(team, "a"), ["buy_seats", "org_settings"]);
+    assert.deepEqual(permissionsOnlyHeldBy(team, "b"), []);
+  });
+
+  it("allows it once someone else holds it", () => {
+    assert.equal(settingsHolderProblem(members, { userId: "b", permissions: ["org_settings"] }), null);
+    const both = [...members, { userId: "c", permissions: ["org_settings"] }];
+    assert.equal(settingsHolderProblem(both, { userId: "a", permissions: null }), null);
+  });
+});
+
+describe("deleted accounts", () => {
+  it("never reopens or extends access closed by an account deletion", () => {
+    const snapshot = {
+      lmsAccess: "revoked" as const,
+      revokeReason: "account_deleted" as const,
+      completedAt: null,
+      accessEndsAt: new Date("2099-01-01"),
+      extensionWindowOpen: false,
+    };
+    assert.equal(decideAccess(snapshot, new Date("2026-01-01")), "refuse");
+    assert.equal(canExtend(snapshot), false);
   });
 });

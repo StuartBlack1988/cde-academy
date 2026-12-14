@@ -10,7 +10,8 @@ export const dynamic = "force-dynamic";
 
 type Course = Awaited<ReturnType<typeof listPublishedCourses>>[number];
 
-export default async function HomePage() {
+export default async function HomePage({ searchParams }: { searchParams: Promise<{ account?: string }> }) {
+  const { account } = await searchParams;
   const courses = isSupabaseConfigured() ? await listPublishedCourses().catch(() => []) : [];
   const featured = courses[0];
   const courseHref = featured ? `/courses/${featured.slug}` : "/register";
@@ -21,6 +22,11 @@ export default async function HomePage() {
   return (
     <>
       <SiteHeader />
+      {account === "deleted" ? (
+        <p role="status" className="bg-mist px-4 py-3 text-center font-medium text-navy">
+          Your account has been deleted. We&apos;ve emailed you a confirmation.
+        </p>
+      ) : null}
       <main id="main">
         <Hero course={featured} href={courseHref} moduleCount={modules.length} />
 

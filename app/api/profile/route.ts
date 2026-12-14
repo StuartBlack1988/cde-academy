@@ -1,10 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { inviteOrgAdmin, removeOrgAdmin } from "@/lib/commerce";
+import { handOverPermissions, inviteOrgAdmin, removeOrgAdmin, setOrgAdminPermissions } from "@/lib/commerce";
+import { orgPermissionInfo } from "@/lib/org-permissions";
 import { jsonError, limit, viewer } from "@/lib/http";
+import { ORG_PERMISSIONS } from "@/lib/org-permissions";
+import { authClient } from "@/lib/supabase/server";
 import {
   addRole,
   cancelEmailChange,
+  deleteAccount,
   removeRole,
   requestEmailChange,
   saveName,
@@ -14,6 +18,7 @@ import {
 } from "@/lib/profile";
 
 const role = z.enum(["admin", "client", "student"]);
+const permissions = z.array(z.enum(ORG_PERMISSIONS)).max(ORG_PERMISSIONS.length);
 
 const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("name"), name: z.string().max(200) }),
@@ -34,7 +39,15 @@ const bodySchema = z.discriminatedUnion("action", [
     vatRegistered: z.boolean(),
     vatNumber: z.string().max(60),
   }),
-  z.object({ action: z.literal("org-admin-invite"), name: z.string().trim().min(2, "Enter the person's name.").max(200), email: z.string().trim().email("Enter a valid email address.") }),
+  z.object({
+    action: z.literal("org-admin-invite"),
+    name: z.string().trim().min(2, "Enter the person's name.").max(200),
+    email: z.string().trim().email("Enter a valid email address."),
+    permissions: permissions.optional(),
+  }),
+  z.object({ action: z.literal("org-admin-permissions"), userId: z.string().uuid(), permissions }),
+  z.object({ action: z.literal("delete-account"), confirmation: z.string().max(20) }),
+  z.object({ action: z.literal("org-handover"), userId: z.string().uuid() }),
   z.object({ action: z.literal("org-admin-remove"), userId: z.string().uuid() }),
   z.object({ action: z.literal("notification-email"), email: z.string().max(320) }),
 ]);
@@ -75,13 +88,32 @@ export async function POST(request: Request) {
         if (!user.roles.includes("client")) throw new Error("Organisation portal only");
         const blocked = limit(request, `org-admin-invite:${user.id}`, 10);
         if (blocked) return blocked;
-        await inviteOrgAdmin(user, { name: body.name, email: body.email }, origin);
+        await inviteOrgAdmin(user, { name: body.name, email: body.email, permissions: body.permissions }, origin);
         return NextResponse.json({ message: `${body.name} was added as an organisation admin and emailed.` });
       }
       case "org-admin-remove":
         if (!user.roles.includes("client")) throw new Error("Organisation portal only");
         await removeOrgAdmin(user, body.userId);
         return NextResponse.json({ message: "Admin removed." });
+      case "org-admin-permissions":
+        await setOrgAdminPermissions(user, body.userId, body.permissions);
+        return NextResponse.json({ message: "Permissions saved." });
+      case "org-handover": {
+        const given = await handOverPermissions(user, body.userId);
+        return NextResponse.json({
+          message: given.length ? `Handed over: ${given.map((permission) => orgPermissionInfo[permission].label).join(", ")}.` : "They already had everything they need.",
+        });
+      }
+      case "delete-account": {
+        const blocked = limit(request, `delete-account:${user.id}`, 5);
+        if (blocked) return blocked;
+        await deleteAccount(user, body.confirmation, origin);
+        const supabase = await authClient();
+        await supabase.auth.signOut();
+        const response = NextResponse.json({ message: "Your account was deleted." });
+        response.cookies.delete("cde_active");
+        return response;
+      }
       case "notification-email":
         await saveNotificationEmail(user, body.email);
         return NextResponse.json({ message: body.email.trim() ? "Notification email saved." : "Notifications will go to every admin." });
