@@ -34,7 +34,6 @@ const courseSchema = z.object({
   extensionPriceCents: z.number().int().nonnegative(),
   accessMonths: z.number().int().positive().max(120),
   additionalMonths: z.number().int().min(1).max(24),
-  refundAdminFeeCents: z.number().int().nonnegative(),
   cpdPoints: z.number().int().nonnegative().max(1000),
   talentlmsCourseId: z.string().trim().max(100),
   published: z.boolean(),

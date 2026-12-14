@@ -25,6 +25,8 @@ export type AppUser = {
   orgPermissions: OrgPermission[];
   /** The person deleted their account: the row stays for records but nobody can sign in as them. */
   deleted: boolean;
+  /** They answered (or skipped) "How did you hear about us?", so it isn't asked again. */
+  referralAnswered: boolean;
 };
 
 type ProfileRow = {
@@ -35,6 +37,7 @@ type ProfileRow = {
   email_hash: string;
   email_confirmed: boolean;
   deleted_at?: string | null;
+  referral_answered_at?: string | null;
 };
 
 type MemberRow = { organisation_id: unknown; permissions?: unknown };
@@ -94,6 +97,7 @@ function toAppUser(profile: ProfileRow, roles: { role: unknown }[], member: Memb
     organisationId,
     orgPermissions: organisationId && Array.isArray(member?.permissions) ? cleanPermissions(member.permissions) : [],
     deleted: Boolean(profile.deleted_at),
+    referralAnswered: Boolean(profile.referral_answered_at),
   };
 }
 
@@ -138,6 +142,8 @@ export async function registerAccount(input: {
   username: string;
   password?: string;
   organisationName?: string;
+  referralSourceId?: string;
+  referralDetail?: string;
   origin: string;
 }): Promise<{ message: string; devLink?: string }> {
   const email = normaliseEmail(input.email);
@@ -192,6 +198,11 @@ export async function registerAccount(input: {
   await admin().from("user_roles").insert({ user_id: userId, role: input.role });
   if (input.role === "client") {
     await attachOrganisation(userId, input.organisationName?.trim() || `${input.name}'s organisation`);
+  }
+  if (input.referralSourceId) {
+    const { recordReferral } = await import("./referrals");
+    // An answer that is no longer offered just means they're asked again after logging in.
+    await recordReferral(userId, { sourceId: input.referralSourceId, detail: input.referralDetail }).catch(() => undefined);
   }
   const devLink = await sendSetPassword(email, input.name.trim(), input.origin, "register", { username });
   return {

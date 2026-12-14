@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { ReferralGate } from "@/components/referral-gate";
 import { PortalHeader, months, rands } from "@/components/chrome";
 import { ActionForm, PayButton } from "@/components/pay-form";
 import { RefundRequest } from "@/components/refund-request";
@@ -24,6 +25,7 @@ export default async function StudentPage({ searchParams }: { searchParams: Prom
   return (
     <>
       <PortalHeader title="Student portal" name={data.name} roles={data.roles} portal="student" active={tab} />
+      <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
         {query.notice ? <Notice>{query.notice}</Notice> : null}
         {query.paid ? <Notice tone="success">Payment received. If the course is still being prepared, refresh in a moment.</Notice> : null}

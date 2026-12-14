@@ -10,6 +10,8 @@ const bodySchema = z.object({
   username: z.string().min(3).max(40),
   password: z.string().optional(),
   organisationName: z.string().optional(),
+  referralSourceId: z.string().uuid().optional(),
+  referralDetail: z.string().max(200).optional(),
 });
 
 export async function POST(request: Request) {

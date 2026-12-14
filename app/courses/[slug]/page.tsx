@@ -5,7 +5,7 @@ import { SiteHeader } from "@/components/site-header";
 import { ArrowRightIcon, BookIcon, CheckIcon, ClockIcon, QuoteIcon, ShieldIcon, UsersIcon } from "@/components/icons";
 import { PayButton } from "@/components/pay-form";
 import { Notice, SectionIntro, initials } from "@/components/ui";
-import { getPublishedCourse } from "@/lib/commerce";
+import { getPublishedCourse, refundAdminFeeCents } from "@/lib/commerce";
 import { isSupabaseConfigured } from "@/lib/db";
 import { viewer } from "@/lib/http";
 import { pricesIncludeVat } from "@/lib/xero";
@@ -28,7 +28,7 @@ export default async function CoursePage({
   const course = await getPublishedCourse(slug);
   if (!course) notFound();
   const user = await viewer();
-  const paysTax = await pricesIncludeVat();
+  const [paysTax, refundFee] = await Promise.all([pricesIncludeVat(), refundAdminFeeCents()]);
   const modules = course.landing.modules ?? [];
   const testimonials = course.landing.testimonials ?? [];
 
@@ -175,7 +175,7 @@ export default async function CoursePage({
                   <Included>{months(course.accessMonths)} to work through every module</Included>
                   <Included>Need more time? Extend for {rands(course.extensionPriceCents)} per month</Included>
                   <Included>
-                    Refundable until you finish, less {course.refundAdminFeeCents ? `a ${rands(course.refundAdminFeeCents)} admin fee and ` : ""}
+                    Refundable until you finish, less {refundFee ? `a ${rands(refundFee)} admin fee and ` : ""}
                     {rands(course.extensionPriceCents)} per month used. <Link href="/terms#refunds">Refund policy</Link>
                   </Included>
                 </ul>

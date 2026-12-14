@@ -15,7 +15,6 @@ export type AdminCourse = {
   extension_price_cents: number;
   access_months: number;
   additional_months: number;
-  refund_admin_fee_cents: number;
   cpd_points: number;
   talentlms_course_id: string;
   published: boolean;
@@ -33,7 +32,6 @@ type Draft = {
   extensionPrice: string;
   accessMonths: string;
   additionalMonths: string;
-  refundAdminFee: string;
   cpdPoints: string;
   talentlmsCourseId: string;
   published: boolean;
@@ -50,7 +48,6 @@ const emptyDraft: Draft = {
   extensionPrice: "",
   accessMonths: "12",
   additionalMonths: "1",
-  refundAdminFee: "0.00",
   cpdPoints: "0",
   talentlmsCourseId: "",
   published: false,
@@ -68,7 +65,6 @@ function toDraft(course: AdminCourse): Draft {
     extensionPrice: centsToRands(course.extension_price_cents),
     accessMonths: String(course.access_months),
     additionalMonths: String(course.additional_months ?? 1),
-    refundAdminFee: centsToRands(course.refund_admin_fee_cents ?? 0),
     cpdPoints: String(course.cpd_points),
     talentlmsCourseId: course.talentlms_course_id,
     published: course.published,
@@ -131,7 +127,6 @@ function validate(draft: Draft): { errors: Errors; course?: Record<string, unkno
     extensionPriceCents: money("extensionPrice", "extension price"),
     accessMonths: whole("accessMonths", "Access months", 1, 120),
     additionalMonths: whole("additionalMonths", "Additional months", 1, 24),
-    refundAdminFeeCents: money("refundAdminFee", "refund admin fee"),
     cpdPoints: whole("cpdPoints", "CPD points", 0, 1000),
     talentlmsCourseId: draft.talentlmsCourseId.trim(),
     published: draft.published,
@@ -171,7 +166,6 @@ export function CoursesPanel({ courses }: { courses: AdminCourse[] }) {
                 <th className="num">Seat</th>
                 <th className="num">Extension / month</th>
                 <th className="num">Access</th>
-                <th className="num">Refund fee</th>
                 <th>TalentLMS</th>
                 <th><span className="sr-only">Actions</span></th>
               </tr>
@@ -188,7 +182,6 @@ export function CoursesPanel({ courses }: { courses: AdminCourse[] }) {
                   <td className="num">{rands(course.seat_price_cents)}</td>
                   <td className="num">{rands(course.extension_price_cents)}</td>
                   <td className="num whitespace-nowrap">{course.access_months} mo</td>
-                  <td className="num whitespace-nowrap">R{centsToRands(course.refund_admin_fee_cents ?? 0)}</td>
                   <td>{course.talentlms_course_id ? <span className="font-mono text-sm">{course.talentlms_course_id}</span> : <Badge tone="warning">Not linked</Badge>}</td>
                   <td className="text-right">
                     <button
@@ -412,24 +405,14 @@ function CourseDialog({ course, onClose }: { course: AdminCourse | null; onClose
               {fieldError("additionalMonths")}
             </div>
             <div>
-              <label htmlFor="course-refundAdminFee">Refund admin fee (R)</label>
-              <input
-                {...field("refundAdminFee")}
-                inputMode="decimal"
-                value={draft.refundAdminFee}
-                onChange={(e) => set("refundAdminFee", e.target.value)}
-                aria-describedby={`course-refundAdminFee-hint${errors.refundAdminFee ? " course-refundAdminFee-error" : ""}`}
-              />
-              <p id="course-refundAdminFee-hint" className="mt-1 text-sm text-ink/70">
-                Never refunded. A refund is what the student paid, less this fee and the extension price for each month (or part month) since they first opened the course.
-              </p>
-              {fieldError("refundAdminFee")}
-            </div>
-            <div>
               <label htmlFor="course-cpdPoints">CPD points</label>
               <input {...field("cpdPoints")} inputMode="numeric" value={draft.cpdPoints} onChange={(e) => set("cpdPoints", e.target.value)} />
               {fieldError("cpdPoints")}
             </div>
+            <p className="text-sm text-ink/70 sm:col-span-2">
+              Refunds keep the extension price for each month used, plus the refund admin fee. That fee applies to every course; set it in{" "}
+              <a href="/profile?section=admin">your profile&apos;s admin section</a>.
+            </p>
           </fieldset>
 
           <fieldset className="grid gap-4">

@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { handOverPermissions, inviteOrgAdmin, removeOrgAdmin, setOrgAdminPermissions } from "@/lib/commerce";
+import { handOverPermissions, inviteOrgAdmin, removeOrgAdmin, saveRefundAdminFee, setOrgAdminPermissions } from "@/lib/commerce";
 import { orgPermissionInfo } from "@/lib/org-permissions";
 import { jsonError, limit, viewer } from "@/lib/http";
 import { ORG_PERMISSIONS } from "@/lib/org-permissions";
+import { addReferralSource, recordReferral, removeReferralSource } from "@/lib/referrals";
 import { authClient } from "@/lib/supabase/server";
 import {
   addRole,
@@ -48,6 +49,10 @@ const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("org-admin-permissions"), userId: z.string().uuid(), permissions }),
   z.object({ action: z.literal("delete-account"), confirmation: z.string().max(20) }),
   z.object({ action: z.literal("org-handover"), userId: z.string().uuid() }),
+  z.object({ action: z.literal("referral"), sourceId: z.string().uuid().nullable(), detail: z.string().max(200).optional() }),
+  z.object({ action: z.literal("referral-source-add"), label: z.string().max(60), asksDetail: z.boolean() }),
+  z.object({ action: z.literal("referral-source-remove"), id: z.string().uuid() }),
+  z.object({ action: z.literal("refund-admin-fee"), cents: z.number().int().min(0).max(10_000_000) }),
   z.object({ action: z.literal("org-admin-remove"), userId: z.string().uuid() }),
   z.object({ action: z.literal("notification-email"), email: z.string().max(320) }),
 ]);
@@ -98,6 +103,18 @@ export async function POST(request: Request) {
       case "org-admin-permissions":
         await setOrgAdminPermissions(user, body.userId, body.permissions);
         return NextResponse.json({ message: "Permissions saved." });
+      case "refund-admin-fee":
+        await saveRefundAdminFee(user, body.cents);
+        return NextResponse.json({ message: "Refund admin fee saved. New refund calculations use it straight away." });
+      case "referral":
+        await recordReferral(user.id, { sourceId: body.sourceId, detail: body.detail });
+        return NextResponse.json({ message: body.sourceId ? "Thanks for letting us know." : "No problem." });
+      case "referral-source-add":
+        await addReferralSource(user, { label: body.label, asksDetail: body.asksDetail });
+        return NextResponse.json({ message: `“${body.label.trim()}” added.` });
+      case "referral-source-remove":
+        await removeReferralSource(user, body.id);
+        return NextResponse.json({ message: "Answer removed. Earlier responses keep it in the Sources report." });
       case "org-handover": {
         const given = await handOverPermissions(user, body.userId);
         return NextResponse.json({

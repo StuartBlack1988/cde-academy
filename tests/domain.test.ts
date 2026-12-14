@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd } from "../lib/access.ts";
-import { cleanPermissions, permissionsOnlyHeldBy, settingsHolderProblem } from "../lib/org-permissions.ts";
+import { cleanPermissions, coverageProblem, permissionsOnlyHeldBy } from "../lib/org-permissions.ts";
 import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds } from "../lib/refund-math.ts";
 import { payfastSignature } from "../lib/payfast.ts";
 
@@ -193,33 +193,40 @@ describe("refund retries", () => {
 });
 
 describe("organisation permissions", () => {
-  const members = [
-    { userId: "a", permissions: ["buy_seats", "org_settings"] },
-    { userId: "b", permissions: ["view_reports"] },
-  ];
+  const all = ["buy_seats", "invite_learners", "view_reports", "org_settings"] as const;
 
   it("keeps known permissions only, in a fixed order", () => {
     assert.deepEqual(cleanPermissions(["org_settings", "nope", "buy_seats", "buy_seats"]), ["buy_seats", "org_settings"]);
   });
 
-  it("refuses to take Organisation settings from its last holder", () => {
-    assert.ok(settingsHolderProblem(members, { userId: "a", permissions: ["buy_seats"] }));
-    assert.ok(settingsHolderProblem(members, { userId: "a", permissions: null }));
+  it("makes a lone admin keep every permission", () => {
+    const solo = [{ userId: "a", permissions: [...all] }];
+    assert.ok(coverageProblem(solo, { userId: "a", permissions: ["buy_seats", "invite_learners", "view_reports"] }));
+    assert.equal(coverageProblem(solo, { userId: "a", permissions: [...all] }), null);
   });
 
-  it("lists what only the leaving settings holder can do", () => {
+  it("lets two admins split the permissions, as long as each one is held", () => {
+    const pair = [
+      { userId: "a", permissions: [...all] },
+      { userId: "b", permissions: [...all] },
+    ];
+    assert.equal(coverageProblem(pair, { userId: "a", permissions: ["buy_seats", "org_settings"] }), null);
+    const split = [
+      { userId: "a", permissions: ["buy_seats", "org_settings"] },
+      { userId: "b", permissions: ["invite_learners", "view_reports"] },
+    ];
+    assert.ok(coverageProblem(split, { userId: "b", permissions: ["invite_learners"] }), "nobody would see reports");
+    assert.ok(coverageProblem(split, { userId: "a", permissions: null }), "removing a leaves buying uncovered");
+    assert.equal(coverageProblem(split, { userId: "b", permissions: [...all] }), null);
+  });
+
+  it("lists what only the leaving admin holds", () => {
     const team = [
-      { userId: "a", permissions: ["buy_seats", "view_reports", "org_settings"] as const },
-      { userId: "b", permissions: ["view_reports"] as const },
-    ].map((member) => ({ ...member, permissions: [...member.permissions] }));
+      { userId: "a", permissions: ["buy_seats", "view_reports", "org_settings"] as typeof all[number][] },
+      { userId: "b", permissions: ["view_reports", "invite_learners"] as typeof all[number][] },
+    ];
     assert.deepEqual(permissionsOnlyHeldBy(team, "a"), ["buy_seats", "org_settings"]);
-    assert.deepEqual(permissionsOnlyHeldBy(team, "b"), []);
-  });
-
-  it("allows it once someone else holds it", () => {
-    assert.equal(settingsHolderProblem(members, { userId: "b", permissions: ["org_settings"] }), null);
-    const both = [...members, { userId: "c", permissions: ["org_settings"] }];
-    assert.equal(settingsHolderProblem(both, { userId: "a", permissions: null }), null);
+    assert.deepEqual(permissionsOnlyHeldBy(team, "b"), ["invite_learners"]);
   });
 });
 

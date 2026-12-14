@@ -1,6 +1,6 @@
 import { assertOrgPermission, attachOrganisation, loadUser, loadUsers, type AppUser, type Role } from "./accounts";
 import { orgMembers, permissionsOnlyHeldBy, revokeEnrolment, userCourses, type Enrolment, type UserCourse } from "./commerce";
-import { DEFAULT_NEW_ADMIN_PERMISSIONS, orgPermissionInfo, settingsHolderProblem, type OrgPermission } from "./org-permissions";
+import { DEFAULT_NEW_ADMIN_PERMISSIONS, coverageProblem, orgPermissionInfo, type OrgPermission } from "./org-permissions";
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomToken } from "./crypto";
 import { admin } from "./db";
 import { accountDeletedEmail, emailChangedEmail, emailChangeEmail } from "./emails";
@@ -228,8 +228,10 @@ export async function removeRole(user: AppUser, role: Role): Promise<string> {
     if (members.length < 2) {
       throw new Error("You are your organisation's only admin. Add another admin before you leave.");
     }
-    const problem = settingsHolderProblem(members, { userId: user.id, permissions: null });
-    if (problem) throw new Error("Give another admin Organisation settings before you leave.");
+    const unique = permissionsOnlyHeldBy(members, user.id);
+    if (coverageProblem(members, { userId: user.id, permissions: null })) {
+      throw new Error(`You are the only admin with ${listPermissions(unique)}. Give ${unique.length === 1 ? "it" : "them"} to another admin before you leave.`);
+    }
     await admin().from("organisation_members").delete().eq("user_id", user.id);
   }
   const { error } = await admin().from("user_roles").delete().eq("user_id", user.id).eq("role", role);
@@ -380,10 +382,13 @@ export async function deletionCheck(user: AppUser): Promise<DeletionCheck> {
       }
     } else {
       const unique = permissionsOnlyHeldBy(members, user.id);
-      if (unique.length) {
+      if (unique.length && mine.includes("org_settings")) {
         const people = await loadUsers(others.map((member) => member.userId));
         handoff = { permissions: unique, candidates: people.map((person) => ({ id: person.id, name: person.name, email: person.email })), required: true };
         blocked = `You are the only organisation admin with ${listPermissions(unique)}. Hand ${unique.length === 1 ? "it" : "them"} over to another admin before deleting your account.`;
+      } else if (unique.length) {
+        // Without Organisation settings they can't hand permissions over themselves.
+        blocked = `You are the only organisation admin with ${listPermissions(unique)}. Ask an admin with “Organisation settings” to give ${unique.length === 1 ? "it" : "them"} to someone else before deleting your account.`;
       }
       warnings.push(
         `You are removed as an organisation admin. The organisation's other ${others.length === 1 ? "admin keeps" : `${others.length} admins keep`} managing its seats.`,

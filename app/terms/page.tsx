@@ -2,8 +2,21 @@ import Link from "next/link";
 import { PublicFooter } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
 import { PageHero } from "@/components/ui";
+import { refundAdminFeeCents } from "@/lib/commerce";
+import { isSupabaseConfigured } from "@/lib/db";
+import { refundQuote } from "@/lib/refund-math";
 
-export default function TermsPage() {
+// Rendered on each visit, so the refund admin fee below is always the one set in the admin profile.
+export const dynamic = "force-dynamic";
+
+const money = (cents: number) =>
+  `R${(cents / 100).toLocaleString("en-ZA", { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
+
+export default async function TermsPage() {
+  const fee = isSupabaseConfigured() ? await refundAdminFeeCents().catch(() => 0) : 0;
+  // A worked example using the current fee.
+  const example = { paidCents: 782000, monthPriceCents: 150000, monthsUsed: 2 };
+  const refund = refundQuote({ ...example, adminFeeCents: fee }).refundableCents;
   return (
     <>
       <SiteHeader />
@@ -44,7 +57,15 @@ export default function TermsPage() {
               <p>Your refund is worked out from what you have used:</p>
               <ul className="grid list-disc gap-2 pl-6">
                 <li>We start from what you paid for the course and any extensions you bought for it.</li>
-                <li>We keep the course&apos;s admin fee, which is not refundable. The fee is shown on the course page.</li>
+                <li>
+                  {fee ? (
+                    <>
+                      We keep an admin fee of <strong>{money(fee)}</strong>, which is not refundable.
+                    </>
+                  ) : (
+                    <>There is currently no admin fee. If one is introduced, it is shown here and on each course page, and it is not refundable.</>
+                  )}
+                </li>
                 <li>
                   We keep the course&apos;s monthly extension price for each month you have used it. Use is counted from the first time you open the
                   course, and part of a month counts as a full month. If you have never opened the course, no months are charged.
@@ -52,8 +73,10 @@ export default function TermsPage() {
                 <li>The rest is refunded to you.</li>
               </ul>
               <p className="rounded-xl bg-mist px-4 py-3 text-base">
-                For example: you paid R7&nbsp;820, the admin fee is R500 and the extension price is R1&nbsp;500 a month. You first opened the
-                course 5 weeks ago, which counts as 2 months. Your refund is R7&nbsp;820 − R500 − (2 × R1&nbsp;500) = R4&nbsp;320.
+                For example: you paid {money(example.paidCents)}
+                {fee ? `, the admin fee is ${money(fee)}` : ""} and the extension price is {money(example.monthPriceCents)} a month. You first
+                opened the course 5 weeks ago, which counts as {example.monthsUsed} months. Your refund is {money(example.paidCents)}
+                {fee ? ` − ${money(fee)}` : ""} − ({example.monthsUsed} × {money(example.monthPriceCents)}) = {money(refund)}.
               </p>
               <p>
                 When you ask, the Student portal shows the amount worked out at that moment before you confirm. An administrator reviews each

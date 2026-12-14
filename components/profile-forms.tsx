@@ -338,6 +338,43 @@ export function NotificationEmailForm({ email }: { email: string }) {
   );
 }
 
+export function RefundFeeForm({ cents }: { cents: number }) {
+  const action = useProfileAction();
+  const [value, setValue] = useState((cents / 100).toFixed(2));
+  const rands = Number(value.replace(/[\s,]/g, ""));
+  const valid = value.trim() !== "" && Number.isFinite(rands) && rands >= 0 && rands <= 100000;
+  return (
+    <form
+      className="grid gap-3"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (valid) await action.run({ action: "refund-admin-fee", cents: Math.round(rands * 100) });
+      }}
+    >
+      <div className="max-w-xs">
+        <label htmlFor="refund-fee">Refund admin fee (R)</label>
+        <input
+          id="refund-fee"
+          inputMode="decimal"
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          aria-invalid={valid ? undefined : true}
+          aria-describedby="refund-fee-hint"
+        />
+        <p id="refund-fee-hint" className="mt-1 text-sm text-ink/70">
+          Kept from every refund, for all courses. A refund is what the student paid, less this fee and the course&apos;s extension price for each
+          month (or part month) since they first opened it. Use 0 for no fee.
+        </p>
+        {valid ? null : <p className="field-error mt-1 text-sm">Enter an amount from R0 to R100 000.</p>}
+      </div>
+      <Feedback result={action.result} />
+      <div>
+        <SaveButton busy={action.busy} />
+      </div>
+    </form>
+  );
+}
+
 // ---- Organisation ----
 
 export function OrganisationForm({
@@ -468,7 +505,20 @@ function PermissionChecks({
 }
 
 /** One admin's table row: who they are, a tick per permission, and Save / Remove for those who manage the organisation. */
-function OrgAdminRow({ person, selfId, canManage, canRemove }: { person: OrgAdmin; selfId: string; canManage: boolean; canRemove: boolean }) {
+function OrgAdminRow({
+  person,
+  selfId,
+  canManage,
+  canRemove,
+  onlyHolderOf,
+}: {
+  person: OrgAdmin;
+  selfId: string;
+  canManage: boolean;
+  canRemove: boolean;
+  /** Permissions nobody else has: they stay ticked until another admin is given them. */
+  onlyHolderOf: OrgPermission[];
+}) {
   const action = useProfileAction();
   const [permissions, setPermissions] = useState<OrgPermission[]>(person.permissions);
   const saved = [...person.permissions].sort().join();
@@ -486,6 +536,7 @@ function OrgAdminRow({ person, selfId, canManage, canRemove }: { person: OrgAdmi
       </th>
       {ORG_PERMISSIONS.map((permission) => {
         const has = permissions.includes(permission);
+        const locked = has && onlyHolderOf.includes(permission);
         const label = `${orgPermissionInfo[permission].label} for ${person.name}`;
         return (
           <td key={permission} className="text-center">
@@ -493,9 +544,10 @@ function OrgAdminRow({ person, selfId, canManage, canRemove }: { person: OrgAdmi
               <input
                 type="checkbox"
                 className="h-4 w-4"
-                aria-label={label}
+                aria-label={locked ? `${label} (the only admin with it, so it stays on)` : label}
+                title={locked ? "The only admin with this permission. Give it to another admin before turning it off here." : undefined}
                 checked={has}
-                disabled={action.busy}
+                disabled={action.busy || locked}
                 onChange={(event) => setPermissions(event.target.checked ? [...permissions, permission] : permissions.filter((item) => item !== permission))}
               />
             ) : (
@@ -531,7 +583,10 @@ function OrgAdminRow({ person, selfId, canManage, canRemove }: { person: OrgAdmi
                 </button>
               </div>
             ) : null}
-            {canRemove && !isSelf ? (
+            {canRemove && !isSelf && onlyHolderOf.length > 0 ? (
+              <p className="w-32 text-right text-xs leading-snug text-ink/70">Can&apos;t remove: only admin with a permission</p>
+            ) : null}
+            {canRemove && !isSelf && onlyHolderOf.length === 0 ? (
               <button
                 type="button"
                 className="secondary px-3 py-1 text-sm"
@@ -601,9 +656,16 @@ function AddOrgAdminForm({ initial, onDone, onCancel, title = "Add an organisati
 
 export function OrganisationAdmins({ admins, selfId, canManage }: { admins: OrgAdmin[]; selfId: string; canManage: boolean }) {
   const [adding, setAdding] = useState(false);
+  const onlyHolderOf = (id: string) =>
+    ORG_PERMISSIONS.filter((permission) => admins.every((other) => other.id === id || !other.permissions.includes(permission)));
   return (
     <div className="grid gap-3">
       {canManage ? null : <ReadOnlyNote />}
+      <p className="text-sm text-ink/75">
+        {admins.length === 1
+          ? "As your organisation's only admin, you keep every permission. Add another admin to share them out."
+          : "Every permission must stay with at least one admin, so a tick that only one admin has can't be turned off until someone else has it."}
+      </p>
       <TableWrap label="Organisation admins">
         <table className="compact">
           <thead>
@@ -623,7 +685,14 @@ export function OrganisationAdmins({ admins, selfId, canManage }: { admins: OrgA
           </thead>
           <tbody>
             {admins.map((person) => (
-              <OrgAdminRow key={person.id} person={person} selfId={selfId} canManage={canManage} canRemove={admins.length > 1} />
+              <OrgAdminRow
+                key={person.id}
+                person={person}
+                selfId={selfId}
+                canManage={canManage}
+                canRemove={admins.length > 1}
+                onlyHolderOf={onlyHolderOf(person.id)}
+              />
             ))}
           </tbody>
         </table>
@@ -694,6 +763,63 @@ function HandOver({ handoff }: { handoff: NonNullable<DeletionCheck["handoff"]> 
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+// ---- Admin: "How did you hear about us?" answers ----
+
+export function ReferralSourcesManager({ sources }: { sources: { id: string; label: string; asksDetail: boolean }[] }) {
+  const action = useProfileAction();
+  const [asksDetail, setAsksDetail] = useState(false);
+  return (
+    <div className="grid gap-4">
+      <ul className="divide-y divide-line rounded-xl border border-line">
+        {sources.map((source) => (
+          <li key={source.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+            <span>
+              <span className="font-medium text-navy">{source.label}</span>
+              {source.asksDetail ? <span className="block text-sm text-ink/70">Asks them to tell us more</span> : null}
+            </span>
+            {sources.length > 1 ? (
+              <button
+                type="button"
+                className="secondary px-3 py-1 text-sm"
+                disabled={action.busy}
+                onClick={() => {
+                  if (window.confirm(`Stop offering “${source.label}”? People who already chose it keep it in the Sources report.`)) {
+                    action.run({ action: "referral-source-remove", id: source.id });
+                  }
+                }}
+              >
+                Remove<span className="sr-only"> {source.label}</span>
+              </button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      <form
+        className="grid gap-3 rounded-xl border border-line p-4"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const label = String(new FormData(form).get("label") ?? "");
+          if (await action.run({ action: "referral-source-add", label, asksDetail })) {
+            form.reset();
+            setAsksDetail(false);
+          }
+        }}
+      >
+        <div className="max-w-md">
+          <label htmlFor="referral-new">Add an answer</label>
+          <input id="referral-new" name="label" required maxLength={60} placeholder="e.g. LinkedIn" autoComplete="off" />
+        </div>
+        <Toggle checked={asksDetail} onChange={setAsksDetail} label="Ask them to tell us more" hint="Shows an optional text box when this answer is chosen, like Other." />
+        <Feedback result={action.result} />
+        <div>
+          <SaveButton busy={action.busy} label="Add answer" busyLabel="Adding…" />
+        </div>
+      </form>
     </div>
   );
 }

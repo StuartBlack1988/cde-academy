@@ -1,12 +1,15 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { ReferralGate } from "@/components/referral-gate";
 import { PortalHeader, labels, rands } from "@/components/chrome";
 import { CoursesPanel, type AdminCourse } from "@/components/admin-courses";
 import { ActionForm } from "@/components/pay-form";
 import { FreeExtension } from "@/components/admin-seats";
 import { CrudPanel } from "@/components/admin-crud";
 import { InviteUser } from "@/components/admin-invite";
+import { SourcesPanel, sourceRanges } from "@/components/admin-sources";
 import { crudOverview } from "@/lib/crud";
+import { sourcesReport } from "@/lib/referrals";
 import { adminHome, adminRefunds, adminSeats, adminUserDetail, type AdminRefund, type AdminSeat } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
 import { Completion, LmsBadge, seatDate } from "@/components/seats";
@@ -16,24 +19,30 @@ export const dynamic = "force-dynamic";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; xero?: string; run?: string; user?: string }> }) {
+export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; xero?: string; run?: string; user?: string; from?: string; to?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
   if (!user.roles.includes("admin")) redirect("/choose-portal");
   const query = await searchParams;
   const tab = query.tab ?? "courses";
   const editing = tab === "users" && query.user && uuid.test(query.user) ? query.user : null;
-  const [data, seats, crud, person, refunds] = await Promise.all([
+  const day = /^\d{4}-\d{2}-\d{2}$/;
+  const defaultRange = sourceRanges()[2];
+  const from = query.from && day.test(query.from) ? query.from : defaultRange.from;
+  const to = query.to && day.test(query.to) ? query.to : defaultRange.to;
+  const [data, seats, crud, person, refunds, sources] = await Promise.all([
     adminHome(),
     tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[]),
     tab === "crud" ? crudOverview() : Promise.resolve(null),
     editing ? adminUserDetail(editing) : Promise.resolve(null),
     tab === "refunds" ? adminRefunds() : Promise.resolve([] as AdminRefund[]),
+    tab === "sources" ? sourcesReport(from <= to ? from : to, from <= to ? to : from) : Promise.resolve(null),
   ]);
   const courses = data.courses as AdminCourse[];
   return (
     <>
       <PortalHeader title="Admin portal" name={user.name} roles={user.roles} portal="admin" active={tab} />
+      <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
         {query.xero ? <Notice tone="success">Xero is connected. VAT follows that organisation.</Notice> : null}
         {tab === "courses" ? <CoursesPanel courses={courses} /> : null}
@@ -79,6 +88,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
         {tab === "seats" ? <SeatsPanel seats={seats} /> : null}
         {crud ? <CrudPanel {...crud} openRunId={query.run} /> : null}
         {tab === "refunds" ? <RefundsPanel refunds={refunds} /> : null}
+        {tab === "sources" && sources ? <SourcesPanel report={sources} /> : null}
         {tab === "users" && editing ? <UserEdit detail={person} /> : null}
         {tab === "users" && !editing ? (
           <section className="card grid gap-4">

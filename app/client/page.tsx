@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { ReferralGate } from "@/components/referral-gate";
 import { PortalHeader, rands } from "@/components/chrome";
 import { ActionForm } from "@/components/pay-form";
 import { ExtendPay } from "@/components/seat-extend";
@@ -34,6 +35,7 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
     return (
       <>
         <PortalHeader title="Organisation portal" name={user.name} roles={user.roles} portal="client" active={tab} hiddenTabs={hiddenTabs} />
+        <ReferralGate />
         <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8">
           <ProgressReportView report={report} />
         </main>
@@ -44,6 +46,7 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
   return (
     <>
       <PortalHeader title="Organisation portal" name={data.name} roles={data.roles} portal="client" active={tab} hiddenTabs={hiddenTabs} />
+      <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8">
         {tab === "seats" ? (
         <section aria-labelledby="seat-summary-heading" className="card grid gap-4">

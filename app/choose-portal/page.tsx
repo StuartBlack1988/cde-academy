@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { ReferralGate } from "@/components/referral-gate";
 import Link from "next/link";
 import { PortalHeader, PublicFooter, labels } from "@/components/chrome";
 import { viewer } from "@/lib/http";
@@ -14,6 +15,7 @@ export default async function ChoosePortalPage() {
   return (
     <>
     <PortalHeader title="Choose a portal" name={user.name} roles={[]} eyebrow={`Welcome, ${user.name}`} />
+    <ReferralGate />
     <main id="main" className="mx-auto max-w-lg px-4 py-12">
       <div className="card grid gap-4">
         <h2 className="text-xl font-semibold text-navy">Where would you like to go?</h2>

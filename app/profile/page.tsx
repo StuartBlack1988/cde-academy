@@ -1,11 +1,14 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { ReferralGate } from "@/components/referral-gate";
 import { PortalHeader, PublicFooter } from "@/components/chrome";
 import { BookIcon, SettingsIcon, ShieldIcon, UserIcon, UsersIcon } from "@/components/icons";
 import {
   AccountForm,
   DeleteAccount,
   NotificationEmailForm,
+  RefundFeeForm,
+  ReferralSourcesManager,
   OrganisationAdmins,
   OrganisationForm,
   PortalsManager,
@@ -15,6 +18,8 @@ import { Completion, seatDate } from "@/components/seats";
 import { StatusBadge, TableWrap } from "@/components/ui";
 import { viewer } from "@/lib/http";
 import { deletionCheck, loadProfile } from "@/lib/profile";
+import { referralSources } from "@/lib/referrals";
+import { refundAdminFeeCents } from "@/lib/commerce";
 
 export const dynamic = "force-dynamic";
 
@@ -52,6 +57,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
   return (
     <>
       <PortalHeader title="Your profile" name={user.name} roles={user.roles} />
+      <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8 md:grid-cols-[15rem_1fr] md:items-start">
         <nav aria-label="Profile sections" className="md:sticky md:top-4">
           <ul className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 md:mx-0 md:grid md:gap-1 md:overflow-visible md:px-0 md:pb-0">
@@ -118,6 +124,15 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
             <>
               <Panel title="System notifications" description="Where the site sends alerts that need an admin's attention.">
                 <NotificationEmailForm email={profile.notificationEmail} />
+              </Panel>
+              <Panel title="Refunds" description="The non-refundable part of every self-paid course refund.">
+                <RefundFeeForm cents={await refundAdminFeeCents()} />
+              </Panel>
+              <Panel
+                title="“How did you hear about us?” answers"
+                description="The choices offered when someone registers, and once after they first log in. Results are on the Admin portal's Sources tab."
+              >
+                <ReferralSourcesManager sources={(await referralSources()).map(({ id, label, asksDetail }) => ({ id, label, asksDetail }))} />
               </Panel>
               <PortalLink href="/admin" label="Open the Admin portal" />
             </>

@@ -1,7 +1,7 @@
 import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, nextAccessEnd, type AccessSnapshot } from "./access";
 import { after } from "next/server";
 import { assertOrgPermission, loadUser, loadUsers, type AppUser, type Role } from "./accounts";
-import { DEFAULT_NEW_ADMIN_PERMISSIONS, cleanPermissions, permissionsOnlyHeldBy, settingsHolderProblem, type OrgPermission } from "./org-permissions";
+import { DEFAULT_NEW_ADMIN_PERMISSIONS, cleanPermissions, permissionsOnlyHeldBy, coverageProblem, type OrgPermission } from "./org-permissions";
 export { permissionsOnlyHeldBy };
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomPassword, randomToken } from "./crypto";
 import { admin } from "./db";
@@ -46,8 +46,6 @@ type Course = {
   /** Default extra months: an admin's free extension and the preselected paid extension length. */
   additional_months: number;
   refund_percent: number;
-  /** Kept from every refund, on top of the months used. */
-  refund_admin_fee_cents: number;
   talentlms_course_id: string;
   cpd_points: number;
   published: boolean;
@@ -112,7 +110,6 @@ function publicCourse(course: Course) {
     extensionPriceCents: course.extension_price_cents,
     accessMonths: course.access_months,
     cpdPoints: course.cpd_points,
-    refundAdminFeeCents: course.refund_admin_fee_cents ?? 0,
   };
 }
 
@@ -130,7 +127,21 @@ export async function getPublishedCourse(slug: string) {
 async function settings() {
   const { data, error } = await admin().from("platform_settings").select("*").eq("id", 1).single();
   if (error || !data) throw new Error("Platform settings are missing");
-  return data as { seat_hold_months: number; xero_clearing_account_code: string };
+  return data as { seat_hold_months: number; xero_clearing_account_code: string; refund_admin_fee_cents: number };
+}
+
+/** The refund admin fee, kept from every refund on top of the months used. Set in the admin profile section. */
+export async function refundAdminFeeCents(): Promise<number> {
+  const { data } = await admin().from("platform_settings").select("refund_admin_fee_cents").eq("id", 1).maybeSingle();
+  return (data?.refund_admin_fee_cents as number | undefined) ?? 0;
+}
+
+export async function saveRefundAdminFee(user: AppUser, cents: number): Promise<void> {
+  assertRole(user, "admin");
+  if (!Number.isInteger(cents) || cents < 0 || cents > 10_000_000) throw new Error("Enter a fee from R0 to R100 000.");
+  const { error } = await admin().from("platform_settings").update({ refund_admin_fee_cents: cents }).eq("id", 1);
+  if (error) throw new Error(error.message);
+  await admin().from("audit_log").insert({ actor_id: user.id, action: "refund_admin_fee", detail: { cents } });
 }
 
 async function courseById(id: string): Promise<Course> {
@@ -830,12 +841,12 @@ export async function refundQuoteFor(user: AppUser, enrolmentId: string): Promis
   if (!selfPaid(user, enrolment)) throw new Error("Only courses you bought yourself can be refunded here.");
   if (enrolment.revoke_reason === "refunded") throw new Error("This course was already refunded.");
   if (courseFinished(enrolment)) throw new Error("A course you have completed can't be refunded.");
-  const [course, parts] = await Promise.all([courseById(enrolment.course_id), refundPartsFor(user.id, enrolment)]);
+  const [course, parts, adminFee] = await Promise.all([courseById(enrolment.course_id), refundPartsFor(user.id, enrolment), refundAdminFeeCents()]);
   if (parts.length === 0) throw new Error("We could not find your payment for this course.");
   const start = usageStart(enrolment);
   const quote = refundQuote({
     paidCents: parts.reduce((sum, part) => sum + part.shareCents, 0),
-    adminFeeCents: course.refund_admin_fee_cents,
+    adminFeeCents: adminFee,
     monthPriceCents: course.extension_price_cents,
     monthsUsed: monthsUsed(start, new Date()),
   });
@@ -1447,7 +1458,7 @@ export async function removeOrgAdmin(actor: AppUser, userId: string): Promise<vo
   if (userId === actor.id) throw new Error("You cannot remove yourself");
   const members = await orgMembers(actor.organisationId);
   if (members.length < 2) throw new Error("An organisation needs at least one admin");
-  const problem = settingsHolderProblem(members, { userId, permissions: null });
+  const problem = coverageProblem(members, { userId, permissions: null });
   if (problem) throw new Error(problem);
   const { data: member } = await admin().from("organisation_members").select("user_id").eq("user_id", userId).eq("organisation_id", actor.organisationId).maybeSingle();
   if (!member) throw new Error("That person is not an admin here");
@@ -1468,7 +1479,7 @@ export async function setOrgAdminPermissions(actor: AppUser, userId: string, per
   const members = await orgMembers(orgId);
   if (!members.some((member) => member.userId === userId)) throw new Error("That person is not an admin here");
   const next = cleanPermissions(permissions);
-  const problem = settingsHolderProblem(members, { userId, permissions: next });
+  const problem = coverageProblem(members, { userId, permissions: next });
   if (problem) throw new Error(problem);
   const { error } = await admin().from("organisation_members").update({ permissions: next }).eq("user_id", userId).eq("organisation_id", orgId);
   if (error) throw new Error(error.message);
@@ -1791,7 +1802,6 @@ export type CourseInput = {
   extensionPriceCents: number;
   accessMonths: number;
   additionalMonths: number;
-  refundAdminFeeCents: number;
   cpdPoints: number;
   talentlmsCourseId: string;
   published: boolean;
@@ -1808,7 +1818,6 @@ function courseColumns(input: CourseInput, landing: Landing) {
     extension_price_cents: input.extensionPriceCents,
     access_months: input.accessMonths,
     additional_months: input.additionalMonths,
-    refund_admin_fee_cents: input.refundAdminFeeCents,
     cpd_points: input.cpdPoints,
     talentlms_course_id: input.talentlmsCourseId,
     published: input.published,
