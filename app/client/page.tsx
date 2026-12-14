@@ -6,21 +6,24 @@ import { ActionForm, PayButton } from "@/components/pay-form";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, ProgressCell, seatDate } from "@/components/seats";
 import { BuySeats, InviteStudents } from "@/components/client-seats";
-import { clientPortal, clientReport } from "@/lib/commerce";
+import { billingHistory, clientPortal, clientReport } from "@/lib/commerce";
+import { BillingTable } from "@/components/billing";
 import { ProgressReportView } from "@/components/progress-report";
 import { viewer } from "@/lib/http";
-import { Notice, StatusBadge, TableWrap, humanise } from "@/components/ui";
+import { Notice, StatusBadge, TableWrap } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
-const TABS = ["seats", "reports", "payments"] as const;
+const TABS = ["seats", "reports", "billing"] as const;
 type Tab = (typeof TABS)[number];
 
-export default async function ClientPage({ searchParams }: { searchParams: Promise<{ tab?: string; buy?: string; paid?: string }> }) {
+export default async function ClientPage({ searchParams }: { searchParams: Promise<{ tab?: string; buy?: string; paid?: string; invoiceError?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
   if (!user.roles.includes("client")) redirect("/choose-portal");
   const query = await searchParams;
+  // The Payments tab is now Billing.
+  if (query.tab === "payments") redirect("/client?tab=billing");
   const can = {
     buy: user.orgPermissions.includes("buy_seats"),
     invite: user.orgPermissions.includes("invite_learners"),
@@ -245,43 +248,25 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
           )}
         </section>
         ) : null}
-        {tab === "payments" ? (
-        <section id="payments" className="card grid gap-3">
-          <h2 className="text-xl font-semibold text-navy">Payments and admins</h2>
-          {can.settings ? (
-            <ActionForm endpoint="/api/client" body={{ action: "billing" }} label="Save billing email">
-              <div>
-                <label htmlFor="email">Billing email</label>
-                <input id="email" name="email" type="email" defaultValue={data.organisation.billingEmail} required />
-              </div>
-            </ActionForm>
-          ) : (
-            <p>
-              Billing email: <strong>{data.organisation.billingEmail || "not set"}</strong>
+        {tab === "billing" ? (
+        <section id="billing" className="card grid gap-4">
+          <div>
+            <h2 className="text-xl font-semibold text-navy">Billing</h2>
+            <p className="text-sm text-ink/75">
+              Everything your organisation has paid for, and any refunds we&apos;ve paid back. Invoices are emailed to{" "}
+              <strong>{data.organisation.billingEmail || "your billing email (not set yet)"}</strong>
+              {can.settings ? (
+                <>
+                  {" "}
+                  — <Link href="/profile?section=organisation">change it on your profile</Link>.
+                </>
+              ) : (
+                "."
+              )}
             </p>
-          )}
-          <ul>
-            {data.orders.map((order) => (
-              <li key={order.id}>
-                {humanise(order.type)} · {rands(order.amountCents)} · <StatusBadge status={order.status} prefix="Payment" />
-                {order.status === "paid" && order.provisionStatus !== "complete" ? " · access is being prepared" : ""}
-              </li>
-            ))}
-          </ul>
-          <h3 className="font-semibold">Organisation admins</h3>
-          <ul>
-            {data.admins.map((admin) => (
-              <li key={admin.id} className="py-1">
-                {admin.name} ({admin.username}){admin.id === user.id ? " · you" : ""}
-              </li>
-            ))}
-          </ul>
-          <p>
-            <Link href="/profile?section=organisation">
-              {can.settings ? "Add admins and set what each can do" : "See each admin's permissions"}
-            </Link>{" "}
-            on your profile.
-          </p>
+          </div>
+          {query.invoiceError ? <Notice tone="error">{query.invoiceError}</Notice> : null}
+          <BillingTable rows={await billingHistory({ organisationId: user.organisationId as string })} emptyText="Nothing has been billed to your organisation yet." />
         </section>
         ) : null}
       </main>

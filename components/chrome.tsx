@@ -77,20 +77,20 @@ const portalLinks: Record<Portal, [string, string][]> = {
   client: [
     ["?tab=seats", "Seats"],
     ["?tab=reports", "Reports"],
-    ["?tab=payments", "Payments"],
+    ["?tab=billing", "Billing"],
   ],
   admin: [
     ["?tab=courses", "Courses"],
-    ["?tab=orders", "Orders"],
     ["?tab=seats", "Seats"],
-    ["?tab=refunds", "Refunds"],
-    ["?tab=sources", "Sources"],
     ["?tab=users", "Users"],
+    ["?tab=billing", "Billing"],
+    ["?tab=sources", "Sources"],
     ["?tab=system", "System"],
   ],
   student: [
     ["?tab=my-courses", "My courses"],
     ["?tab=courses", "Courses"],
+    ["?tab=billing", "Billing"],
   ],
 };
 
@@ -111,7 +111,7 @@ export function PortalHeader({
   name: string;
   roles: Role[];
   portal?: Portal;
-  /** The current tab of a tabbed portal, e.g. "orders"; highlighted and marked aria-current. */
+  /** The current tab of a tabbed portal, e.g. "billing"; highlighted and marked aria-current. */
   active?: string;
   /** Tabs this person may not use, e.g. "reports" for an organisation admin without that permission. */
   hiddenTabs?: string[];

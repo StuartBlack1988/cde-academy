@@ -350,6 +350,17 @@ export async function exchangeXeroCode(code: string, redirectUri: string): Promi
 }
 
 
+/** A link to Xero's online copy of an invoice, which the customer can view, download as PDF or print. */
+export async function xeroOnlineInvoiceUrl(invoiceId: string): Promise<string> {
+  const auth = await token();
+  const response = await xeroFetch(`/Invoices/${encodeURIComponent(invoiceId)}/OnlineInvoice`, { method: "GET" }, auth);
+  if (!response.ok) throw new Error(`Xero could not open the invoice (${response.status})`);
+  const json = (await response.json()) as { OnlineInvoices?: { OnlineInvoiceUrl?: string }[] };
+  const url = json.OnlineInvoices?.[0]?.OnlineInvoiceUrl;
+  if (!url) throw new Error("Xero did not return a link for this invoice");
+  return url;
+}
+
 /** Cached Xero Organisation.PaysTax. False until Xero is connected or while the company is not registered. */
 export async function pricesIncludeVat(): Promise<boolean> {
   const { data } = await admin().from("xero_connections").select("pays_tax").eq("id", 1).maybeSingle();

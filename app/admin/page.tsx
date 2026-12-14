@@ -33,6 +33,9 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
     if (query.run) next.set("run", query.run);
     redirect(`/admin?${next}${query.run ? "#run-details" : ""}`);
   }
+  // Orders and Refunds are now one Billing tab.
+  if (query.tab === "orders") redirect("/admin?tab=billing");
+  if (query.tab === "refunds") redirect("/admin?tab=billing#refunds");
   const tab = query.tab ?? "courses";
   const editing = tab === "users" && query.user && uuid.test(query.user) ? query.user : null;
   const day = /^\d{4}-\d{2}-\d{2}$/;
@@ -46,7 +49,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
     tab === "seats" ? lmsDrift() : Promise.resolve(null),
     tab === "system" ? crudOverview() : Promise.resolve(null),
     editing ? adminUserDetail(editing) : Promise.resolve(null),
-    tab === "refunds" ? adminRefunds() : Promise.resolve([] as AdminRefund[]),
+    tab === "billing" ? adminRefunds() : Promise.resolve([] as AdminRefund[]),
     tab === "sources" ? sourcesReport(from <= to ? from : to, from <= to ? to : from) : Promise.resolve(null),
   ]);
   const courses = data.courses as AdminCourse[];
@@ -57,7 +60,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
         {tab === "courses" ? <CoursesPanel courses={courses} /> : null}
         {tab === "system" ? <ConnectionsPanel initial={await checkConnections()} xeroJustConnected={Boolean(query.xero)} /> : null}
-        {tab === "orders" ? (
+        {tab === "billing" ? (
           <section className="card">
             <h2 className="mb-4 text-xl font-semibold text-navy">Orders</h2>
             <TableWrap label="Orders">
@@ -101,11 +104,12 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
             </TableWrap>
           </section>
         ) : null}
+        {tab === "billing" ? <RefundsPanel refunds={refunds} /> : null}
         {tab === "seats" && holds ? <HoldsPanel requests={holds.requests} pools={holds.pools} /> : null}
         {tab === "seats" ? <SeatsPanel seats={seats} /> : null}
         {tab === "seats" && drift ? <DriftPanel drift={drift} /> : null}
         {crud ? <CrudPanel {...crud} openRunId={query.run} /> : null}
-        {tab === "refunds" ? <RefundsPanel refunds={refunds} /> : null}
+
         {tab === "sources" && sources ? <SourcesPanel report={sources} /> : null}
         {tab === "users" && editing ? <UserEdit detail={person} /> : null}
         {tab === "users" && !editing ? (
@@ -453,11 +457,11 @@ function Field({
 /** Refund requests from students who bought a course themselves, with the calculation they saw. */
 function RefundsPanel({ refunds }: { refunds: AdminRefund[] }) {
   return (
-    <section className="card grid gap-4">
+    <section id="refunds" className="card grid scroll-mt-24 gap-4">
       <div>
         <h2 className="text-xl font-semibold text-navy">Refund requests</h2>
         <p className="text-sm text-ink/75">
-          A refund is what the student paid, less the course&apos;s admin fee and the extension price for each month (or part month) since they
+          A refund is what the student paid, less the refund admin fee (set in your profile&apos;s admin section) and the course&apos;s extension price for each month (or part month) since they
           first opened the course. Processing it refunds them through Payfast and ends their course access.
         </p>
       </div>

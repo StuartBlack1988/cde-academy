@@ -6,7 +6,8 @@ import { ActionForm, PayButton } from "@/components/pay-form";
 import { RefundRequest } from "@/components/refund-request";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, seatDate } from "@/components/seats";
-import { assertRole, studentPortal } from "@/lib/commerce";
+import { assertRole, billingHistory, studentPortal } from "@/lib/commerce";
+import { BillingTable } from "@/components/billing";
 import { viewer } from "@/lib/http";
 import { Chip, Notice, StatusBadge } from "@/components/ui";
 
@@ -14,13 +15,13 @@ export const dynamic = "force-dynamic";
 
 type Data = Awaited<ReturnType<typeof studentPortal>>;
 
-export default async function StudentPage({ searchParams }: { searchParams: Promise<{ notice?: string; paid?: string; tab?: string }> }) {
+export default async function StudentPage({ searchParams }: { searchParams: Promise<{ notice?: string; paid?: string; tab?: string; invoiceError?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
   if (!user.roles.includes("student")) redirect("/choose-portal");
   assertRole(user, "student");
   const query = await searchParams;
-  const tab = query.tab === "courses" ? "courses" : "my-courses";
+  const tab = query.tab === "courses" ? "courses" : query.tab === "billing" ? "billing" : "my-courses";
   const data = await studentPortal(user);
   return (
     <>
@@ -29,7 +30,21 @@ export default async function StudentPage({ searchParams }: { searchParams: Prom
       <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
         {query.notice ? <Notice>{query.notice}</Notice> : null}
         {query.paid ? <Notice tone="success">Payment received. If the course is still being prepared, refresh in a moment.</Notice> : null}
-        {tab === "my-courses" ? <MyCourses data={data} /> : <AvailableCourses data={data} />}
+        {tab === "my-courses" ? <MyCourses data={data} /> : null}
+        {tab === "courses" ? <AvailableCourses data={data} /> : null}
+        {tab === "billing" ? (
+          <section id="billing" className="card grid gap-4">
+            <div>
+              <h2 className="text-xl font-semibold text-navy">Billing</h2>
+              <p className="text-sm text-ink/75">
+                Courses and extensions you paid for yourself, and any refunds we&apos;ve paid back. Seats from an organisation are billed to the
+                organisation, so they aren&apos;t listed here.
+              </p>
+            </div>
+            {query.invoiceError ? <Notice tone="error">{query.invoiceError}</Notice> : null}
+            <BillingTable rows={await billingHistory({ userId: user.id })} emptyText="You haven't paid for anything yourself yet." />
+          </section>
+        ) : null}
       </main>
     </>
   );
