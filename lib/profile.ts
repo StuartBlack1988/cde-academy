@@ -272,6 +272,7 @@ export type PlatformSettingsView = {
   holdExtensionFeeCents: number;
   holdExtensionMonths: number;
   clearingCode: string;
+  bankCode: string;
   xeroConnected: boolean;
   paysTax: boolean;
   salesTaxType: string;
@@ -281,7 +282,7 @@ export type PlatformSettingsView = {
 /** Site-wide settings shown in the admin section of the profile. */
 export async function loadPlatformSettings(): Promise<PlatformSettingsView> {
   const [{ data: settings }, { data: xero }] = await Promise.all([
-    admin().from("platform_settings").select("seat_hold_months, hold_extension_fee_cents, hold_extension_months, xero_clearing_account_code").eq("id", 1).maybeSingle(),
+    admin().from("platform_settings").select("seat_hold_months, hold_extension_fee_cents, hold_extension_months, xero_clearing_account_code, xero_bank_account_code").eq("id", 1).maybeSingle(),
     admin().from("xero_connections").select("pays_tax, sales_tax_type, tax_rates").eq("id", 1).maybeSingle(),
   ]);
   return {
@@ -289,6 +290,7 @@ export async function loadPlatformSettings(): Promise<PlatformSettingsView> {
     holdExtensionFeeCents: (settings?.hold_extension_fee_cents as number | undefined) ?? 0,
     holdExtensionMonths: (settings?.hold_extension_months as number | undefined) ?? 3,
     clearingCode: (settings?.xero_clearing_account_code as string | null | undefined) ?? "",
+    bankCode: (settings?.xero_bank_account_code as string | null | undefined) ?? "",
     xeroConnected: Boolean(xero),
     paysTax: Boolean(xero?.pays_tax),
     salesTaxType: (xero?.sales_tax_type as string | null | undefined) ?? "",
@@ -298,7 +300,7 @@ export async function loadPlatformSettings(): Promise<PlatformSettingsView> {
 
 export async function savePlatformSettings(
   user: AppUser,
-  input: { seatHoldMonths: number; holdExtensionFeeCents: number; holdExtensionMonths: number; clearingCode: string; salesTaxType?: string },
+  input: { seatHoldMonths: number; holdExtensionFeeCents: number; holdExtensionMonths: number; clearingCode: string; bankCode?: string; salesTaxType?: string },
 ): Promise<void> {
   if (!user.roles.includes("admin")) throw new Error("Admins only");
   if (!Number.isInteger(input.seatHoldMonths) || input.seatHoldMonths < 1 || input.seatHoldMonths > 60) {
@@ -311,15 +313,18 @@ export async function savePlatformSettings(
   }
   const code = input.clearingCode.trim();
   if (code && !/^[A-Za-z0-9-]{1,20}$/.test(code)) throw new Error("Enter the Xero account code for Payfast clearing, e.g. 610.");
+  const bank = (input.bankCode ?? "").trim();
+  if (bank && !/^[A-Za-z0-9-]{1,20}$/.test(bank)) throw new Error("Enter the Xero account code of your bank account, e.g. 090.");
   const { error } = await admin().from("platform_settings").update({
       seat_hold_months: input.seatHoldMonths,
       hold_extension_fee_cents: input.holdExtensionFeeCents,
       hold_extension_months: input.holdExtensionMonths,
       xero_clearing_account_code: code,
+      ...(input.bankCode !== undefined ? { xero_bank_account_code: bank } : {}),
     }).eq("id", 1);
   if (error) throw new Error(error.message);
   if (input.salesTaxType) await admin().from("xero_connections").update({ sales_tax_type: input.salesTaxType }).eq("id", 1);
-  await admin().from("audit_log").insert({ actor_id: user.id, action: "platform_settings", detail: { seatHoldMonths: input.seatHoldMonths, holdExtensionFeeCents: input.holdExtensionFeeCents, holdExtensionMonths: input.holdExtensionMonths, clearingCode: code, salesTaxType: input.salesTaxType ?? null } });
+  await admin().from("audit_log").insert({ actor_id: user.id, action: "platform_settings", detail: { seatHoldMonths: input.seatHoldMonths, holdExtensionFeeCents: input.holdExtensionFeeCents, holdExtensionMonths: input.holdExtensionMonths, clearingCode: code, bankCode: bank, salesTaxType: input.salesTaxType ?? null } });
 }
 
 /** Registered people who aren't admins yet, for the "Add an existing user" picker. */

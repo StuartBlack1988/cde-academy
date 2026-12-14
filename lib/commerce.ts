@@ -81,7 +81,14 @@ type Order = {
     poolIds?: string[];
     unused?: number;
     waiting?: number;
+    /** manual_payment: what the payment was for, as it appears on the invoice. */
+    description?: string;
   };
+  /** payfast, or how an admin-recorded payment arrived (eft, cash, other). */
+  payment_method?: string;
+  paid_at?: string | null;
+  payment_reference?: string | null;
+  note?: string | null;
 };
 
 export type Enrolment = {
@@ -407,6 +414,8 @@ async function runQueuePass(): Promise<void> {
   await revokeDue();
   await renewQueueLease();
   await retryCredits();
+  await renewQueueLease();
+  await recordOrderRefundCredits();
 }
 
 /** Open enrolments that never got TalentLMS access, e.g. a seat accepted while TalentLMS was down. */
@@ -470,6 +479,8 @@ async function provisionOrder(order: Order): Promise<void> {
     await applyHoldExtension(fresh);
     return;
   }
+  // A payment recorded by an admin for something custom: nothing to set up.
+  if (fresh.type === "manual_payment") return;
   const ids = fresh.metadata.enrolmentIds ?? [];
   const months = fresh.metadata.months ?? 1;
   for (const id of ids) {
@@ -547,15 +558,23 @@ async function invoiceOrder(order: Order): Promise<void> {
   if (fresh.organisation_id) {
     await admin().from("organisations").update({ xero_contact_id: contactId }).eq("id", fresh.organisation_id);
   }
+  const manual = (fresh.payment_method ?? "payfast") !== "payfast";
+  const description =
+    fresh.type === "manual_payment"
+      ? `${fresh.metadata.description ?? "Payment"}${course ? ` (${course.title})` : ""}`
+      : fresh.type === "hold_extension"
+        ? `Seat hold extension, ${fresh.metadata.months ?? 1} months: ${course.title}`
+        : `${course.title} (${fresh.type.replaceAll("_", " ")}${manual && fresh.type === "seat_purchase" ? `, ${fresh.quantity} seats` : ""})`;
   const invoice = await createPaidInvoice({
     contactId,
-    description:
-      fresh.type === "hold_extension"
-        ? `Seat hold extension, ${fresh.metadata.months ?? 1} months: ${course.title}`
-        : `${course.title} (${fresh.type.replaceAll("_", " ")})`,
-    quantity: fresh.quantity,
-    unitAmount: fresh.unit_amount_cents / 100,
+    description,
+    // An admin-recorded payment is invoiced as one line for the amount actually agreed and received.
+    quantity: manual ? 1 : fresh.quantity,
+    unitAmount: (manual ? fresh.amount_cents : fresh.unit_amount_cents) / 100,
     reference: fresh.id,
+    payment: manual
+      ? { via: "bank", date: fresh.paid_at ?? undefined, reference: fresh.payment_reference ?? undefined }
+      : { via: "payfast" },
   });
   await admin().from("orders").update({ invoice_status: "complete", xero_invoice_id: invoice.invoiceId }).eq("id", fresh.id);
   await sendMail({
@@ -1610,6 +1629,15 @@ export type AdminOrderView = {
   provisionStatus: string;
   invoiceStatus: string;
   xeroInvoiceId: string | null;
+  /** payfast, eft, cash or other. */
+  method: string;
+  reference: string | null;
+  note: string | null;
+  refundedCents: number;
+  /** A student's own course or extension, so a refund can end their access. */
+  canEndAccess: boolean;
+  /** Admin-recorded refunds on this order, with their Xero state. */
+  recordedRefunds: { id: string; amountCents: number; date: string; method: string; creditStatus: string; creditError: string | null }[];
 };
 
 const ORDER_KINDS: Record<string, string> = {
@@ -1618,6 +1646,7 @@ const ORDER_KINDS: Record<string, string> = {
   individual_extension: "Individual extension",
   org_extension: "Organisational extension",
   hold_extension: "Seat hold extension",
+  manual_payment: "Payment",
 };
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -1627,12 +1656,23 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
   const titles = new Map(courses.map((course) => [course.id, course.title]));
   const orgIds = [...new Set(orders.map((order) => order.organisation_id).filter((id): id is string => Boolean(id)))];
   const extensionEnrolments = [...new Set(orders.filter((order) => order.type === "org_extension").flatMap((order) => order.metadata?.enrolmentIds ?? []))];
-  const [{ data: orgs }, { data: enrolments }] = await Promise.all([
+  const orderIds = orders.map((order) => order.id);
+  const [{ data: orgs }, { data: enrolments }, { data: recorded }, { data: orderEnrolments }] = await Promise.all([
     orgIds.length ? admin().from("organisations").select("id, name").in("id", orgIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
     extensionEnrolments.length
       ? admin().from("enrolments").select("id, user_id").in("id", extensionEnrolments)
       : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    orderIds.length ? admin().from("order_refunds").select("*").in("order_id", orderIds).order("refunded_at") : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    orderIds.length ? admin().from("enrolments").select("id, order_id").in("order_id", orderIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
   ]);
+  const orderOfEnrolment = new Map((orderEnrolments ?? []).map((row) => [row.id as string, row.order_id as string]));
+  const { data: requested } = orderEnrolments?.length
+    ? await admin().from("refund_requests").select("enrolment_id, amount_cents").in("enrolment_id", [...orderOfEnrolment.keys()]).in("status", ["processed", "processing"])
+    : { data: [] as Record<string, unknown>[] };
+  const refundedOf = new Map<string, number>();
+  const add = (orderId: string | undefined, cents: number) => orderId && refundedOf.set(orderId, (refundedOf.get(orderId) ?? 0) + cents);
+  for (const row of requested ?? []) add(orderOfEnrolment.get(row.enrolment_id as string), row.amount_cents as number);
+  for (const row of recorded ?? []) add(row.order_id as string, row.amount_cents as number);
   const orgNames = new Map((orgs ?? []).map((org) => [org.id as string, org.name as string]));
   const learnerOf = new Map((enrolments ?? []).map((row) => [row.id as string, row.user_id as string]));
   const users = await loadUsers([...new Set([...orders.map((order) => order.payer_user_id), ...learnerOf.values()])]);
@@ -1655,20 +1695,35 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
             : order.access_months
               ? `${plural(order.access_months, "month")} access`
               : "";
-    const isOrg = order.type === "seat_purchase" || order.type === "org_extension" || order.type === "hold_extension";
+    const isOrg = Boolean(order.organisation_id) || order.type === "seat_purchase" || order.type === "org_extension" || order.type === "hold_extension";
     return {
       id: order.id,
-      kind: ORDER_KINDS[order.type] ?? order.type,
+      kind: order.type === "manual_payment" ? `Payment: ${order.metadata?.description ?? ""}` : (ORDER_KINDS[order.type] ?? order.type),
       courseTitle: titles.get(order.course_id) ?? "Course",
       quantity,
       organisation: isOrg ? (orgNames.get(order.organisation_id ?? "") ?? "Not recorded") : null,
       people: order.type === "org_extension" ? learners.map(person) : isOrg ? [] : [person(order.payer_user_id)],
-      createdAt: (order as Order & { created_at: string }).created_at,
+      createdAt: order.paid_at ?? (order as Order & { created_at: string }).created_at,
       amountCents: order.amount_cents,
       status: order.status,
       provisionStatus: order.provision_status,
       invoiceStatus: order.invoice_status,
       xeroInvoiceId: order.xero_invoice_id,
+      method: order.payment_method ?? "payfast",
+      reference: order.payment_reference ?? null,
+      note: order.note ?? null,
+      refundedCents: refundedOf.get(order.id) ?? 0,
+      canEndAccess: !order.organisation_id && (order.type === "individual_enrolment" || order.type === "individual_extension"),
+      recordedRefunds: (recorded ?? [])
+        .filter((row) => row.order_id === order.id)
+        .map((row) => ({
+          id: row.id as string,
+          amountCents: row.amount_cents as number,
+          date: row.refunded_at as string,
+          method: row.method as string,
+          creditStatus: row.credit_status as string,
+          creditError: (row.credit_error as string | null) ?? null,
+        })),
     };
   });
 }
@@ -2317,9 +2372,13 @@ export async function billingHistory(scope: { organisationId: string } | { userI
     ? await admin().from("enrolments").select("id, order_id, course_id").in("order_id", orderIds)
     : { data: [] as Record<string, unknown>[] };
   const enrolmentIds = (enrolments ?? []).map((row) => row.id as string);
-  const { data: refunds } = enrolmentIds.length
-    ? await admin().from("refund_requests").select("*").in("enrolment_id", enrolmentIds).order("created_at", { ascending: false })
-    : { data: [] as Record<string, unknown>[] };
+  const [{ data: refunds }, { data: recorded }] = await Promise.all([
+    enrolmentIds.length
+      ? admin().from("refund_requests").select("*").in("enrolment_id", enrolmentIds).order("created_at", { ascending: false })
+      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    orderIds.length ? admin().from("order_refunds").select("*").in("order_id", orderIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+  ]);
+  const courseOfOrder = new Map(orders.map((order) => [order.id, order.course_id]));
   const courses = await coursesById([...orders.map((order) => order.course_id), ...(enrolments ?? []).map((row) => row.course_id as string)]);
   const courseOfEnrolment = new Map((enrolments ?? []).map((row) => [row.id as string, row.course_id as string]));
   const title = (id: string | undefined) => (id ? (courses.get(id)?.title ?? "Course") : "Course");
@@ -2333,17 +2392,21 @@ export async function billingHistory(scope: { organisationId: string } | { userI
           ? `${plural(months, "month")} × ${plural(order.metadata?.enrolmentIds?.length ?? 1, "learner")}`
           : order.type === "hold_extension"
             ? `${plural((order.metadata?.unused ?? 0) + (order.metadata?.waiting ?? 0), "seat")} · ${plural(months, "month")}`
+            : order.type === "manual_payment"
+              ? ""
             : order.type === "individual_extension"
               ? plural(months, "month")
               : order.access_months
                 ? `${plural(order.access_months, "month")} access`
                 : "";
     const paid = order.status === "paid";
+    const manual = (order.payment_method ?? "payfast") !== "payfast";
+    const label = order.type === "manual_payment" ? (order.metadata?.description ?? "Payment") : (BILLING_KINDS[order.type] ?? humaniseType(order.type));
     return {
       id: order.id,
       kind: "order",
-      date: order.created_at,
-      title: `${BILLING_KINDS[order.type] ?? humaniseType(order.type)}${count ? ` · ${count}` : ""}`,
+      date: order.paid_at ?? order.created_at,
+      title: `${label}${count ? ` · ${count}` : ""}${manual ? ` · paid by ${order.payment_method === "eft" ? "EFT" : order.payment_method}` : ""}`,
       courseTitle: title(order.course_id),
       amountCents: order.amount_cents,
       status: order.status,
@@ -2371,7 +2434,19 @@ export async function billingHistory(scope: { organisationId: string } | { userI
     invoiceOrderId: null,
     invoiceStatus: "none",
   }));
-  return [...orderRowsOut, ...refundRowsOut].sort((a, b) => b.date.localeCompare(a.date));
+  const recordedRowsOut: BillingRow[] = (recorded ?? []).map((refund) => ({
+    id: refund.id as string,
+    kind: "refund",
+    date: refund.refunded_at as string,
+    title: refund.method === "bank_transfer" ? "Refund · paid to your bank account" : "Refund",
+    courseTitle: title(courseOfOrder.get(refund.order_id as string)),
+    amountCents: -(refund.amount_cents as number),
+    status: "processed",
+    fulfilment: refund.credit_status === "complete" ? "done" : refund.credit_status === "failed" ? "failed" : "in_progress",
+    invoiceOrderId: null,
+    invoiceStatus: "none",
+  }));
+  return [...orderRowsOut, ...refundRowsOut, ...recordedRowsOut].sort((a, b) => b.date.localeCompare(a.date));
 }
 
 function humaniseType(value: string): string {
@@ -2388,4 +2463,266 @@ export async function invoiceForViewer(user: AppUser, orderId: string): Promise<
   if (!allowed) throw new Error("Order not found");
   if (!order.xero_invoice_id) throw new Error("The invoice for this payment isn't ready yet.");
   return order.xero_invoice_id;
+}
+
+// ---- Manual reconciliation (admin Billing tab) ----
+
+export type ManualPaymentInput = {
+  payer: { organisationId: string } | { userId: string };
+  kind: "seat_purchase" | "individual_enrolment" | "individual_extension" | "hold_extension" | "manual_payment";
+  courseId: string;
+  /** Seats for a seat purchase, months for an extension. */
+  quantity?: number;
+  /** For a payment-only record: what it was for. */
+  description?: string;
+  amountCents: number;
+  method: "eft" | "cash" | "other";
+  paidAt: string;
+  reference?: string;
+  note?: string;
+};
+
+/**
+ * Records a payment received outside Payfast (EFT, cash) as a paid order. The background worker
+ * then sets up what it's for, exactly as for a Payfast payment, and invoices it in Xero with the
+ * payment against the bank account, dated and referenced as received, for bank reconciliation.
+ */
+export async function recordManualPayment(actor: AppUser, input: ManualPaymentInput): Promise<string> {
+  assertRole(actor, "admin");
+  if (!Number.isInteger(input.amountCents) || input.amountCents < 0 || input.amountCents > 100_000_000) throw new Error("Enter the amount received.");
+  const paidAt = new Date(input.paidAt);
+  if (Number.isNaN(paidAt.getTime()) || paidAt.getTime() > Date.now() + 86_400_000) throw new Error("Enter the date the money arrived.");
+  const course = await courseById(input.courseId);
+  const isOrg = "organisationId" in input.payer;
+  const metadata: Order["metadata"] = {};
+  let quantity = 1;
+  let accessMonths: number | null = null;
+  let payerId: string;
+  let organisationId: string | null = null;
+
+  if (isOrg) {
+    organisationId = (input.payer as { organisationId: string }).organisationId;
+    const { data: org } = await admin().from("organisations").select("id").eq("id", organisationId).maybeSingle();
+    if (!org) throw new Error("Organisation not found");
+    // The order needs a person; invoices still go to the organisation's billing email.
+    const { data: members } = await admin().from("organisation_members").select("user_id").eq("organisation_id", organisationId);
+    const people = await loadUsers((members ?? []).map((row) => row.user_id as string));
+    const contact = people.find((person) => person.roles.includes("client") && !person.deleted);
+    if (!contact) throw new Error("This organisation has no admin to put the payment under. Add an organisation admin first.");
+    payerId = contact.id;
+  } else {
+    const person = await loadUser((input.payer as { userId: string }).userId);
+    if (!person || person.deleted) throw new Error("Student not found");
+    payerId = person.id;
+  }
+
+  switch (input.kind) {
+    case "seat_purchase":
+      if (!isOrg) throw new Error("Seats are bought by an organisation.");
+      quantity = input.quantity ?? 0;
+      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 10_000) throw new Error("Enter how many seats were paid for.");
+      accessMonths = course.access_months;
+      break;
+    case "individual_enrolment":
+      if (isOrg) throw new Error("An enrolment is for a student. Use seats for an organisation.");
+      await assertCanEnrol(payerId, null, course.id);
+      accessMonths = course.access_months;
+      break;
+    case "individual_extension": {
+      if (isOrg) throw new Error("Choose the student whose access to extend.");
+      const months = input.quantity ?? 0;
+      if (!Number.isInteger(months) || months < 1 || months > 36) throw new Error("Enter the months paid for.");
+      const enrolment = await enrolmentFor(payerId, course.id);
+      if (!enrolment || enrolment.source !== "individual") throw new Error("This student has no course of their own on this course to extend.");
+      if (!canExtend(snapshot(enrolment, false))) throw new Error("This enrolment cannot be extended.");
+      quantity = months;
+      metadata.enrolmentIds = [enrolment.id];
+      metadata.months = months;
+      break;
+    }
+    case "hold_extension": {
+      if (!isOrg) throw new Error("Seat holds belong to an organisation.");
+      const pools = await heldPools(organisationId as string, course.id);
+      if (pools.length === 0) throw new Error("This organisation has no untaken seats on this course to hold.");
+      const months = input.quantity ?? (await settings()).hold_extension_months;
+      if (!Number.isInteger(months) || months < 1 || months > 24) throw new Error("Enter the months to extend the hold by.");
+      Object.assign(metadata, {
+        poolIds: pools.map((pool) => pool.id),
+        months,
+        unused: pools.reduce((sum, pool) => sum + pool.unused, 0),
+        waiting: pools.reduce((sum, pool) => sum + pool.waiting, 0),
+      });
+      break;
+    }
+    case "manual_payment": {
+      const description = input.description?.trim() ?? "";
+      if (description.length < 3 || description.length > 200) throw new Error("Describe what the payment was for, as it should read on the invoice.");
+      metadata.description = description;
+      break;
+    }
+  }
+
+  const { data: order, error } = await admin()
+    .from("orders")
+    .insert({
+      payer_user_id: payerId,
+      organisation_id: organisationId,
+      course_id: course.id,
+      type: input.kind,
+      quantity,
+      unit_amount_cents: Math.round(input.amountCents / quantity),
+      amount_cents: input.amountCents,
+      refund_percent: course.refund_percent,
+      access_months: accessMonths,
+      status: "paid",
+      // Nothing to invoice for a zero amount.
+      ...(input.amountCents === 0 ? { invoice_status: "complete" } : {}),
+      metadata,
+      payment_method: input.method,
+      paid_at: paidAt.toISOString(),
+      payment_reference: input.reference?.trim() || null,
+      note: input.note?.trim() || null,
+      recorded_by: actor.id,
+    })
+    .select("id")
+    .single();
+  if (error || !order) throw new Error(error?.message ?? "Could not record the payment");
+  await admin().from("audit_log").insert({ actor_id: actor.id, action: "manual_payment_recorded", detail: { orderId: order.id, kind: input.kind, amountCents: input.amountCents, method: input.method } });
+  return order.id as string;
+}
+
+/** What's already been paid back on an order: processed refund requests on its enrolments plus refunds recorded by an admin. */
+async function refundedOnOrder(orderId: string): Promise<number> {
+  const [{ data: enrolments }, { data: manual }] = await Promise.all([
+    admin().from("enrolments").select("id").eq("order_id", orderId),
+    admin().from("order_refunds").select("amount_cents").eq("order_id", orderId),
+  ]);
+  const ids = (enrolments ?? []).map((row) => row.id as string);
+  const { data: requests } = ids.length
+    ? await admin().from("refund_requests").select("amount_cents").in("enrolment_id", ids).in("status", ["processed", "processing"])
+    : { data: [] as { amount_cents: number }[] };
+  const sum = (rows: { amount_cents: unknown }[] | null) => (rows ?? []).reduce((total, row) => total + (row.amount_cents as number), 0);
+  return sum(requests) + sum(manual);
+}
+
+export type ManualRefundInput = {
+  orderId: string;
+  amountCents: number;
+  method: "bank_transfer" | "payfast" | "other";
+  refundedAt: string;
+  reference?: string;
+  note?: string;
+  /** End the student's access (enrolments and extensions bought for themselves only). */
+  endAccess: boolean;
+};
+
+/**
+ * Records a refund paid outside the site's own refund flow (from the bank, or in the Payfast
+ * dashboard). It shows in every billing view, and Xero gets a credit note with a refund payment
+ * out of the matching account.
+ */
+export async function recordManualRefund(actor: AppUser, input: ManualRefundInput): Promise<void> {
+  assertRole(actor, "admin");
+  const order = await reloadOrder(input.orderId);
+  if (order.status !== "paid") throw new Error("Only a paid order can be refunded.");
+  if (!Number.isInteger(input.amountCents) || input.amountCents < 1) throw new Error("Enter the amount refunded.");
+  const left = order.amount_cents - (await refundedOnOrder(order.id));
+  if (input.amountCents > left) throw new Error(`Only R${(left / 100).toFixed(2)} of this payment hasn't been refunded yet.`);
+  const refundedAt = new Date(input.refundedAt);
+  if (Number.isNaN(refundedAt.getTime()) || refundedAt.getTime() > Date.now() + 86_400_000) throw new Error("Enter the date the refund was paid.");
+  const individual = !order.organisation_id && (order.type === "individual_enrolment" || order.type === "individual_extension");
+  if (input.endAccess && !individual) throw new Error("Ending access applies to a student's own course. For organisation seats, cancel or remove seats separately.");
+  const { data: row, error } = await admin()
+    .from("order_refunds")
+    .insert({
+      order_id: order.id,
+      amount_cents: input.amountCents,
+      method: input.method,
+      refunded_at: refundedAt.toISOString(),
+      reference: input.reference?.trim() || null,
+      note: input.note?.trim() || null,
+      ended_access: input.endAccess,
+      recorded_by: actor.id,
+      // No invoice in Xero means nothing to credit.
+      credit_status: order.xero_invoice_id || order.invoice_status !== "complete" ? "pending" : "complete",
+    })
+    .select("id")
+    .single();
+  if (error || !row) throw new Error(error?.message ?? "Could not record the refund");
+  if (input.endAccess) {
+    const enrolmentId = order.metadata.enrolmentIds?.[0];
+    const { data: enrolment } = enrolmentId
+      ? await admin().from("enrolments").select("*").eq("id", enrolmentId).maybeSingle()
+      : await admin().from("enrolments").select("*").eq("order_id", order.id).maybeSingle();
+    if (enrolment) await revokeEnrolment(enrolment as Enrolment, "refunded");
+  }
+  await admin().from("audit_log").insert({ actor_id: actor.id, action: "manual_refund_recorded", detail: { orderId: order.id, refundId: row.id, amountCents: input.amountCents, method: input.method, endAccess: input.endAccess } });
+  const payer = await loadUser(order.payer_user_id);
+  if (payer && !order.organisation_id) {
+    await sendMail({ to: payer.email, ...refundProcessedEmail({ amountCents: input.amountCents, forSomeoneElse: false }) }).catch((mailError) =>
+      console.error("Manual refund email failed", mailError),
+    );
+  }
+}
+
+/** Credit notes (with refund payments) in Xero for refunds an admin recorded. Retried every run until done. */
+async function recordOrderRefundCredits(): Promise<void> {
+  const { data } = await admin().from("order_refunds").select("*").in("credit_status", ["pending", "failed"]).limit(50);
+  for (const refund of data ?? []) {
+    try {
+      const order = await reloadOrder(refund.order_id as string);
+      // Wait for the order's own invoice first.
+      if (!order.xero_invoice_id) continue;
+      const payer = await loadUser(order.payer_user_id);
+      if (!payer) throw new Error("Payer not found");
+      let contactName = payer.name;
+      let contactEmail = payer.email;
+      let taxNumber: string | undefined;
+      if (order.organisation_id) {
+        const { data: org } = await admin().from("organisations").select("*").eq("id", order.organisation_id).single();
+        if (org?.billing_email_ciphertext) {
+          contactEmail = decryptString(org.billing_email_ciphertext as string);
+          contactName = org.name as string;
+        }
+        taxNumber = orgVatNumber(org);
+      }
+      const course = await courseById(order.course_id);
+      const contactId = await upsertXeroContact(contactName, contactEmail, taxNumber);
+      const creditId = await createCreditNote({
+        contactId,
+        invoiceId: order.xero_invoice_id,
+        description: `Refund — ${course.title}`,
+        amount: (refund.amount_cents as number) / 100,
+        reference: `refund-${refund.id}`,
+        refund: { via: refund.method === "payfast" ? "payfast" : "bank", date: refund.refunded_at as string, reference: (refund.reference as string | null) ?? undefined },
+      });
+      await admin().from("order_refunds").update({ xero_credit_note_id: creditId, credit_status: "complete", credit_error: null }).eq("id", refund.id);
+    } catch (error) {
+      await admin().from("order_refunds").update({ credit_status: "failed", credit_error: messageOf(error) }).eq("id", refund.id);
+    }
+  }
+}
+
+/** Choices for the admin's Record a payment form. */
+export async function manualPaymentOptions() {
+  const [{ data: orgs }, { data: courses }, { data: students }] = await Promise.all([
+    admin().from("organisations").select("id, name").order("name"),
+    admin().from("courses").select("id, title, individual_price_cents, seat_price_cents, extension_price_cents").order("title"),
+    admin().from("user_roles").select("user_id").eq("role", "student"),
+  ]);
+  const people = await loadUsers((students ?? []).map((row) => row.user_id as string));
+  return {
+    organisations: (orgs ?? []).map((org) => ({ id: org.id as string, name: org.name as string })),
+    students: people
+      .filter((person) => !person.deleted)
+      .map((person) => ({ id: person.id, name: person.name, email: person.email }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    courses: (courses ?? []).map((course) => ({
+      id: course.id as string,
+      title: course.title as string,
+      individualPriceCents: course.individual_price_cents as number,
+      seatPriceCents: course.seat_price_cents as number,
+      extensionPriceCents: course.extension_price_cents as number,
+    })),
+  };
 }

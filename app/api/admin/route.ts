@@ -7,6 +7,9 @@ import {
   decideRefund,
   extendHold,
   grantFreeMonths,
+  processQueues,
+  recordManualPayment,
+  recordManualRefund,
   resendSeatInvite,
   saveCourse,
   saveSettings,
@@ -68,12 +71,68 @@ const bodySchema = z.object({
   assignmentId: z.string().uuid().optional(),
 });
 
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Enter a date");
+const text = (max: number) => z.string().trim().max(max).optional();
+
+/** Billing → Record a payment: money received outside Payfast. */
+const manualPaymentSchema = z.object({
+  action: z.literal("manual-payment"),
+  payerType: z.enum(["organisation", "student"]),
+  payerId: z.string().uuid("Choose who paid."),
+  kind: z.enum(["seat_purchase", "individual_enrolment", "individual_extension", "hold_extension", "manual_payment"]),
+  courseId: z.string().uuid("Choose the course."),
+  quantity: z.number().int().positive().optional(),
+  description: text(200),
+  amountCents: z.number().int().min(0, "Enter the amount received."),
+  method: z.enum(["eft", "cash", "other"]),
+  paidAt: isoDate,
+  reference: text(100),
+  note: text(500),
+});
+
+/** Billing → Record a refund: money paid back outside the refund request flow. */
+const manualRefundSchema = z.object({
+  action: z.literal("manual-refund"),
+  orderId: z.string().uuid(),
+  amountCents: z.number().int().positive("Enter the amount refunded."),
+  method: z.enum(["bank_transfer", "payfast", "other"]),
+  refundedAt: isoDate,
+  reference: text(100),
+  note: text(500),
+  endAccess: z.boolean(),
+});
+
 export async function POST(request: Request) {
   const user = await viewer();
   if (!user) return NextResponse.json({ error: "Sign in required" }, { status: 401 });
   try {
     assertRole(user, "admin");
-    const body = bodySchema.parse(await request.json());
+    const raw = (await request.json()) as { action?: string };
+    if (raw.action === "manual-payment") {
+      const input = manualPaymentSchema.parse(raw);
+      const orderId = await recordManualPayment(user, {
+        payer: input.payerType === "organisation" ? { organisationId: input.payerId } : { userId: input.payerId },
+        kind: input.kind,
+        courseId: input.courseId,
+        quantity: input.quantity,
+        description: input.description,
+        amountCents: input.amountCents,
+        method: input.method,
+        paidAt: `${input.paidAt}T12:00:00+02:00`,
+        reference: input.reference,
+        note: input.note,
+      });
+      // Set it up and invoice it now rather than at the next daily run.
+      after(() => processQueues().catch((error) => console.error("Queue run after manual payment failed", error)));
+      return NextResponse.json({ ok: true, id: orderId, message: "Payment recorded. It's being set up and invoiced in Xero now." });
+    }
+    if (raw.action === "manual-refund") {
+      const input = manualRefundSchema.parse(raw);
+      await recordManualRefund(user, { ...input, refundedAt: `${input.refundedAt}T12:00:00+02:00` });
+      after(() => processQueues().catch((error) => console.error("Queue run after manual refund failed", error)));
+      return NextResponse.json({ ok: true, message: "Refund recorded. The credit note is being created in Xero now." });
+    }
+    const body = bodySchema.parse(raw);
     const origin = new URL(request.url).origin;
     if (body.action === "course-create") {
       const id = await createCourse(parseCourse(body.course));
@@ -124,6 +183,8 @@ export async function POST(request: Request) {
     }
     throw new Error("That action is not available");
   } catch (error) {
+    // Report the first form problem in plain words rather than zod's JSON.
+    if (error instanceof z.ZodError) return jsonError(new Error(error.issues[0]?.message ?? "Check the form"));
     return jsonError(error);
   }
 }

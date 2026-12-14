@@ -12,7 +12,9 @@ import { ConnectionsPanel } from "@/components/admin-connections";
 import { checkConnections } from "@/lib/connections";
 import { crudOverview, lmsDrift } from "@/lib/crud";
 import { sourcesReport } from "@/lib/referrals";
-import { adminHolds, adminHome, adminRefunds, adminSeats, adminUserDetail, type AdminHoldPool, type AdminHoldRequest, type AdminOrderView, type AdminRefund, type AdminSeat } from "@/lib/commerce";
+import { RecordPayment, RecordRefund } from "@/components/reconcile";
+import { loadPlatformSettings } from "@/lib/profile";
+import { adminHolds, adminHome, adminRefunds, manualPaymentOptions, adminSeats, adminUserDetail, type AdminHoldPool, type AdminHoldRequest, type AdminOrderView, type AdminRefund, type AdminSeat } from "@/lib/commerce";
 import { viewer } from "@/lib/http";
 import { Completion, LmsBadge, seatDate } from "@/components/seats";
 import { StatusBadge, TableWrap, humanise } from "@/components/ui";
@@ -42,6 +44,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   const defaultRange = sourceRanges()[2];
   const from = query.from && day.test(query.from) ? query.from : defaultRange.from;
   const to = query.to && day.test(query.to) ? query.to : defaultRange.to;
+  const [reconcile, platform] = tab === "billing" ? await Promise.all([manualPaymentOptions(), loadPlatformSettings()]) : [null, null];
   const [data, seats, holds, drift, crud, person, refunds, sources] = await Promise.all([
     adminHome(),
     tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[]),
@@ -62,7 +65,10 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
         {tab === "system" ? <ConnectionsPanel initial={await checkConnections()} xeroJustConnected={Boolean(query.xero)} /> : null}
         {tab === "billing" ? (
           <section className="card">
-            <h2 className="mb-4 text-xl font-semibold text-navy">Orders</h2>
+            <h2 className="mb-1 text-xl font-semibold text-navy">Orders</h2>
+            <p className="mb-4 text-sm text-ink/75">
+              Payfast payments and payments recorded by an admin. Use Record refund on a row for money paid back outside the refund requests below.
+            </p>
             <TableWrap label="Orders">
             <table>
               <thead>
@@ -73,6 +79,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                   <th>Payment</th>
                   <th>Access</th>
                   <th>Invoice</th>
+                  <th>Refunds</th>
                 </tr>
               </thead>
               <tbody>
@@ -91,12 +98,36 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                           {order.people.map((person) => (person.email ? `${person.name} (${person.email})` : person.name)).join(", ")}
                         </span>
                       ) : null}
+                      {order.method !== "payfast" ? (
+                        <span className="block text-sm text-ink/75">
+                          Paid by {order.method === "eft" ? "EFT" : order.method}
+                          {order.reference ? `, ref ${order.reference}` : ""}
+                          {order.note ? ` · ${order.note}` : ""}
+                        </span>
+                      ) : null}
                     </td>
                     <td className="whitespace-nowrap">{new Date(order.createdAt).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" })}</td>
                     <td className="num">{rands(order.amountCents)}</td>
                     <td><StatusBadge status={order.status} prefix="Payment" /></td>
                     <td><StatusBadge status={order.provisionStatus} prefix="Access" /></td>
                     <td>{order.xeroInvoiceId ? <span className="font-mono text-sm">{order.xeroInvoiceId}</span> : <StatusBadge status={order.invoiceStatus} prefix="Invoice" />}</td>
+                    <td className="min-w-40 !whitespace-normal align-top">
+                      {order.refundedCents ? <span className="block text-sm">Refunded {rands(order.refundedCents)}</span> : null}
+                      {order.recordedRefunds.map((refund) => (
+                        <span key={refund.id} className="block text-sm text-ink/75">
+                          {shortDate(refund.date)}: {rands(refund.amountCents)} · Xero{" "}
+                          {refund.creditStatus === "complete" ? "done" : refund.creditStatus === "failed" ? `failed (${refund.creditError ?? "will retry"})` : "pending"}
+                        </span>
+                      ))}
+                      {order.status === "paid" && order.amountCents > 0 ? (
+                        <RecordRefund
+                          orderId={order.id}
+                          leftCents={order.amountCents - order.refundedCents}
+                          canEndAccess={order.canEndAccess}
+                          label={`${order.kind}, ${order.courseTitle}`}
+                        />
+                      ) : null}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -105,6 +136,15 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
           </section>
         ) : null}
         {tab === "billing" ? <RefundsPanel refunds={refunds} /> : null}
+        {tab === "billing" && reconcile && platform ? (
+          <section id="record-payment" className="card grid scroll-mt-24 gap-4">
+            <div>
+              <h2 className="text-xl font-semibold text-navy">Record a payment</h2>
+              <p className="text-sm text-ink/75">For money received outside Payfast, such as an EFT straight into the bank account.</p>
+            </div>
+            <RecordPayment options={reconcile} bankCodeSet={Boolean(platform.bankCode)} />
+          </section>
+        ) : null}
         {tab === "seats" && holds ? <HoldsPanel requests={holds.requests} pools={holds.pools} /> : null}
         {tab === "seats" ? <SeatsPanel seats={seats} /> : null}
         {tab === "seats" && drift ? <DriftPanel drift={drift} /> : null}

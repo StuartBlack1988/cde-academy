@@ -512,6 +512,7 @@ export function PlatformSettingsForm({ settings }: { settings: import("@/lib/pro
             holdExtensionFeeCents: Math.round(Number(String(data.get("holdFee") ?? "0").replace(/[\s,]/g, "")) * 100),
             holdExtensionMonths: Number(data.get("holdExtensionMonths")),
             clearingCode: String(data.get("clearingCode") ?? ""),
+            bankCode: String(data.get("bankCode") ?? ""),
             salesTaxType: settings.taxRates.length ? String(data.get("salesTaxType") ?? "") || undefined : undefined,
           });
         }}
@@ -560,6 +561,14 @@ export function PlatformSettingsForm({ settings }: { settings: import("@/lib/pro
             <input id="clearing-code" name="clearingCode" maxLength={20} defaultValue={settings.clearingCode} autoComplete="off" aria-describedby="clearing-code-hint" />
             <p id="clearing-code-hint" className="mt-1 text-sm text-ink/70">
               The Xero account that Payfast payments are recorded against.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="bank-code">Xero bank account code</label>
+            <input id="bank-code" name="bankCode" maxLength={20} defaultValue={settings.bankCode} autoComplete="off" aria-describedby="bank-code-hint" />
+            <p id="bank-code-hint" className="mt-1 text-sm text-ink/70">
+              The bank account in Xero that EFT and cash payments go into and bank refunds come out of (Billing → Record a payment or refund).
+              Find it under Accounting → Chart of accounts, type Bank.
             </p>
           </div>
         </div>

@@ -64,6 +64,7 @@ const bodySchema = z.discriminatedUnion("action", [
     holdExtensionFeeCents: z.number().int(),
     holdExtensionMonths: z.number().int(),
     clearingCode: z.string().max(20),
+    bankCode: z.string().max(20).optional(),
     salesTaxType: z.string().max(60).optional(),
   }),
   z.object({ action: z.literal("admin-grant"), userId: z.string().uuid("Choose a user from the list.") }),

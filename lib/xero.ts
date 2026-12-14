@@ -126,11 +126,11 @@ export async function createPaidInvoice(input: {
   quantity: number;
   unitAmount: number;
   reference: string;
+  /** Where the money arrived. Defaults to the Payfast clearing account, today, with no reference. */
+  payment?: { via: "payfast" | "bank"; date?: string; reference?: string };
 }): Promise<{ invoiceId: string; pdfBase64: string | null }> {
   const auth = await token();
-  const settings = await admin().from("platform_settings").select("xero_clearing_account_code").eq("id", 1).single();
-  const clearing = settings.data?.xero_clearing_account_code as string | undefined;
-  if (!clearing) throw new Error("Set the Payfast clearing account before invoices can be recorded");
+  const accountCode = await paymentAccount(input.payment?.via ?? "payfast");
   const taxType = auth.paysTax ? auth.taxType || "OUTPUT" : "NONE";
   // A retry after a crash must not create a second invoice for the same order.
   const existing = await findByReference<{ InvoiceID: string; Total: number; AmountDue: number }>(
@@ -148,9 +148,10 @@ export async function createPaidInvoice(input: {
           Payments: [
             {
               Invoice: { InvoiceID: invoice.InvoiceID },
-              Account: { Code: clearing },
+              Account: { Code: accountCode },
               Amount: invoice.AmountDue ?? invoice.Total,
-              Date: new Date().toISOString().slice(0, 10),
+              Date: (input.payment?.date ?? new Date().toISOString()).slice(0, 10),
+              ...(input.payment?.reference ? { Reference: input.payment.reference.slice(0, 255) } : {}),
             },
           ],
         }),
@@ -217,6 +218,20 @@ export async function createPaidInvoice(input: {
   }
 }
 
+/** The Xero account money moves through: Payfast's clearing account, or the bank account for EFT, cash and bank refunds. */
+async function paymentAccount(via: "payfast" | "bank"): Promise<string> {
+  const { data } = await admin().from("platform_settings").select("xero_clearing_account_code, xero_bank_account_code").eq("id", 1).single();
+  const code = (via === "payfast" ? data?.xero_clearing_account_code : data?.xero_bank_account_code) as string | undefined;
+  if (!code) {
+    throw new Error(
+      via === "payfast"
+        ? "Set the Payfast clearing account code (Profile → Admin) before payments can be recorded in Xero"
+        : "Set the Xero bank account code (Profile → Admin) before EFT, cash or bank refunds can be recorded in Xero",
+    );
+  }
+  return code;
+}
+
 async function findByReference<T>(kind: "Invoices" | "CreditNotes", reference: string, auth: Token): Promise<T | null> {
   const where = encodeURIComponent(`Reference=="${reference.replaceAll('"', "")}"`);
   const response = await xeroFetch(`/${kind}?where=${where}`, { method: "GET" }, auth);
@@ -225,15 +240,24 @@ async function findByReference<T>(kind: "Invoices" | "CreditNotes", reference: s
   return json[kind]?.find((item) => item.Status !== "VOIDED" && item.Status !== "DELETED") ?? null;
 }
 
+/**
+ * Records money paid back to a customer: a credit note for the amount, then a refund payment on it
+ * out of the account the money left from (Payfast clearing, or the bank). The original invoice is
+ * already paid, so the credit isn't allocated to it. Safe to retry: the reference finds what exists.
+ */
 export async function createCreditNote(input: {
   contactId: string;
+  /** The invoice being refunded; named in the credit note for the record. */
   invoiceId: string;
   description: string;
   amount: number;
   /** Unique per refund. Stored on the credit note so a retry finds it instead of making another. */
   reference: string;
+  /** Where the refund was paid from. Defaults to Payfast. */
+  refund?: { via: "payfast" | "bank"; date?: string; reference?: string };
 }): Promise<string> {
   const auth = await token();
+  const accountCode = await paymentAccount(input.refund?.via ?? "payfast");
   const existing = await findByReference<{ CreditNoteID: string; RemainingCredit?: number }>(
     "CreditNotes",
     input.reference,
@@ -241,22 +265,29 @@ export async function createCreditNote(input: {
   );
   if (existing && existing.RemainingCredit === 0) return existing.CreditNoteID;
   const id = existing?.CreditNoteID ?? (await createCredit());
-  await xeroFetch(
-    "/CreditNotes",
+  const paid = await xeroFetch(
+    "/Payments",
     {
       method: "PUT",
       body: JSON.stringify({
-        CreditNotes: [
+        Payments: [
           {
-            CreditNoteID: id,
-            Allocations: [{ Invoice: { InvoiceID: input.invoiceId }, Amount: input.amount }],
+            CreditNote: { CreditNoteID: id },
+            Account: { Code: accountCode },
+            Amount: existing?.RemainingCredit ?? input.amount,
+            Date: (input.refund?.date ?? new Date().toISOString()).slice(0, 10),
+            Reference: (input.refund?.reference || `Refund ${input.reference}`).slice(0, 255),
           },
         ],
       }),
     },
     auth,
-    `allocate-${input.reference}`,
+    `refund-payment-${input.reference}`,
   );
+  if (!paid.ok) {
+    const detail = (await paid.json().catch(() => ({}))) as { Elements?: { ValidationErrors?: { Message: string }[] }[]; Message?: string };
+    throw new Error(`Xero refund payment failed: ${detail.Elements?.[0]?.ValidationErrors?.[0]?.Message ?? detail.Message ?? paid.status}`);
+  }
   return id;
 
   async function createCredit(): Promise<string> {

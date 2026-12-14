@@ -128,18 +128,24 @@ export async function sourcesReport(from: string, to: string): Promise<SourcesRe
   const ids = cohort.map((person) => person.id);
 
   const chunks = <T,>(list: T[], size = 200) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, i * size + size));
-  const orders: { payer_user_id: string; amount_cents: number }[] = [];
+  const orders: { id: string; payer_user_id: string; amount_cents: number }[] = [];
   const refunds: { payer_user_id: string; amount_cents: number }[] = [];
   const completed: { user_id: string }[] = [];
   for (const part of chunks(ids)) {
     const [o, r, c] = await Promise.all([
-      admin().from("orders").select("payer_user_id, amount_cents").eq("status", "paid").in("payer_user_id", part),
+      admin().from("orders").select("id, payer_user_id, amount_cents").eq("status", "paid").in("payer_user_id", part),
       admin().from("refund_requests").select("payer_user_id, amount_cents").eq("status", "processed").in("payer_user_id", part),
       admin().from("enrolments").select("user_id").not("completed_at", "is", null).in("user_id", part),
     ]);
     orders.push(...((o.data ?? []) as typeof orders));
     refunds.push(...((r.data ?? []) as typeof refunds));
     completed.push(...((c.data ?? []) as typeof completed));
+  }
+  // Refunds an admin recorded against these orders (paid from the bank or the Payfast dashboard).
+  const payerOfOrder = new Map(orders.map((order) => [order.id, order.payer_user_id]));
+  for (const part of chunks(orders.map((order) => order.id))) {
+    const { data } = await admin().from("order_refunds").select("order_id, amount_cents").in("order_id", part);
+    for (const row of data ?? []) refunds.push({ payer_user_id: payerOfOrder.get(row.order_id as string) as string, amount_cents: row.amount_cents as number });
   }
   const paidBy = new Map<string, number>();
   for (const order of orders) paidBy.set(order.payer_user_id, (paidBy.get(order.payer_user_id) ?? 0) + order.amount_cents);
