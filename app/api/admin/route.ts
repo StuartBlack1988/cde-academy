@@ -11,6 +11,7 @@ import {
   recordManualPayment,
   recordManualRefund,
   resendSeatInvite,
+  retryOrder,
   saveCourse,
   saveSettings,
 } from "@/lib/commerce";
@@ -53,7 +54,8 @@ function parseCourse(value: unknown) {
 }
 
 const bodySchema = z.object({
-  action: z.enum(["course", "course-create", "settings", "refund", "months", "hold", "invite", "resend", "crud-run"]),
+  action: z.enum(["course", "course-create", "settings", "refund", "months", "hold", "invite", "resend", "crud-run", "retry-order"]),
+  orderId: z.string().uuid().optional(),
   id: z.string().uuid().optional(),
   course: z.unknown().optional(),
   seatHoldMonths: z.number().int().positive().optional(),
@@ -124,7 +126,7 @@ export async function POST(request: Request) {
         reference: input.reference,
         note: input.note,
       });
-      // Set it up and invoice it now rather than at the next daily run.
+      // Set it up and invoice it now rather than at the next queue cron.
       after(() => processQueues().catch((error) => console.error("Queue run after manual payment failed", error)));
       return NextResponse.json({ ok: true, id: orderId, message: "Payment recorded. It's being set up and invoiced in Xero now." });
     }
@@ -151,6 +153,11 @@ export async function POST(request: Request) {
         salesTaxType: body.salesTaxType,
       });
       return NextResponse.json({ ok: true });
+    }
+    if (body.action === "retry-order" && body.orderId) {
+      await retryOrder(user, body.orderId);
+      after(() => processQueues().catch((error) => console.error("Queue run after order retry failed", error)));
+      return NextResponse.json({ ok: true, message: "Retrying now. Refresh in a minute to see the result." });
     }
     if (body.action === "refund" && body.requestId && body.decision) {
       await decideRefund(user, body.requestId, body.decision, body.payfastOutcome);

@@ -1,6 +1,10 @@
 import { after, NextResponse } from "next/server";
 import { handleItn, processQueues } from "@/lib/commerce";
 
+// The worker runs after the response (after()); this is how long it may take. The 10-minute
+// queue cron picks up anything a run that was cut off left behind.
+export const maxDuration = 300;
+
 export async function POST(request: Request) {
   const raw = await request.text();
   try {

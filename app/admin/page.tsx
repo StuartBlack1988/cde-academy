@@ -123,7 +123,23 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                       <StatusBadge status={order.provisionStatus} prefix="Access" />
                       {order.provisionError ? <span className="mt-1 block max-w-xs text-sm text-amber-800">{order.provisionError}</span> : null}
                     </td>
-                    <td>{order.xeroInvoiceId ? <span className="font-mono text-sm">{order.xeroInvoiceId}</span> : <StatusBadge status={order.invoiceStatus} prefix="Invoice" />}</td>
+                    <td className="!whitespace-normal">
+                      {order.xeroInvoiceId ? <span className="font-mono text-sm">{order.xeroInvoiceId}</span> : <StatusBadge status={order.invoiceStatus} prefix="Invoice" />}
+                      {order.invoiceError ? <span className="mt-1 block max-w-xs text-sm text-amber-800">{order.invoiceError}</span> : null}
+                      {order.retryNote ? <span className="mt-1 block max-w-xs text-sm text-ink/75">{order.retryNote}</span> : null}
+                      {order.canRetry ? (
+                        <div className="mt-1">
+                          <ActionForm
+                            endpoint="/api/admin"
+                            body={{ action: "retry-order", orderId: order.id }}
+                            label="Retry now"
+                            pendingLabel="Retrying…"
+                            variant="secondary"
+                            compact
+                          />
+                        </div>
+                      ) : null}
+                    </td>
                     <td className="min-w-40 !whitespace-normal align-top">
                       {order.refundedCents ? <span className="block text-sm">Refunded {rands(order.refundedCents)}</span> : null}
                       {order.recordedRefunds.map((refund) => (
