@@ -138,6 +138,15 @@ export function CoursesPanel({ courses }: { courses: AdminCourse[] }) {
   // null: closed; "new": adding; otherwise the course being edited.
   const [editing, setEditing] = useState<AdminCourse | "new" | null>(null);
   const [status, setStatus] = useState("");
+  // The button that opened the editor. The editor is unmounted when it closes, so the browser
+  // can't hand focus back itself; this does, so keyboard users don't land at the top of the page.
+  const opener = useRef<HTMLElement | null>(null);
+
+  function open(next: AdminCourse | "new") {
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setStatus("");
+    setEditing(next);
+  }
 
   return (
     <section className="card grid gap-4">
@@ -146,7 +155,7 @@ export function CoursesPanel({ courses }: { courses: AdminCourse[] }) {
           <h2 className="text-xl font-semibold text-navy">Courses</h2>
           <p className="text-sm text-ink/75">Drafts are hidden from the public site. Use Edit to change a course.</p>
         </div>
-        <button type="button" onClick={() => { setStatus(""); setEditing("new"); }}>
+        <button type="button" onClick={() => open("new")}>
           Add course
         </button>
       </div>
@@ -188,7 +197,7 @@ export function CoursesPanel({ courses }: { courses: AdminCourse[] }) {
                       type="button"
                       className="secondary px-4 py-1.5 text-sm"
                       aria-label={`Edit ${course.title}`}
-                      onClick={() => { setStatus(""); setEditing(course); }}
+                      onClick={() => open(course)}
                     >
                       Edit
                     </button>
@@ -206,6 +215,8 @@ export function CoursesPanel({ courses }: { courses: AdminCourse[] }) {
           onClose={(message) => {
             setEditing(null);
             if (message) setStatus(message);
+            const target = opener.current;
+            requestAnimationFrame(() => target?.isConnected && target.focus());
           }}
         />
       ) : null}

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Suspense } from "react";
+import { Fragment, Suspense } from "react";
 import { redirect } from "next/navigation";
 import { ReferralGate } from "@/components/referral-gate";
 import { PortalHeader, labels } from "@/components/chrome";
@@ -647,72 +647,82 @@ function RefundsPanel({ refunds }: { refunds: AdminRefund[] }) {
                 const quote = refund.quote;
                 const known = typeof quote.paidCents === "number";
                 return (
-                  <tr key={refund.id}>
-                    <td>
-                      <span className="block font-medium text-navy">{refund.learner}</span>
-                      <span className="block text-sm text-ink/70">{refund.email}</span>
-                    </td>
-                    <td>{refund.courseTitle}</td>
-                    <td className="whitespace-nowrap">{seatDate(refund.createdAt)}</td>
-                    <td className="num">{known ? rands(quote.paidCents ?? 0) : "—"}</td>
-                    <td className="num">{known ? rands(quote.adminFeeCents ?? 0) : "—"}</td>
-                    <td className="num whitespace-nowrap">
-                      {known ? `${quote.monthsUsed ?? 0} × ${rands(quote.monthPriceCents ?? 0)}` : "—"}
-                    </td>
-                    <td className="num font-semibold">{rands(refund.amountCents)}</td>
-                    <td>
-                      <StatusBadge status={refund.status} prefix="Refund" />
-                    </td>
-                    <td>
-                      {refund.payfastCheck ? (
-                        <div className="grid justify-items-end gap-2">
-                          <p className="max-w-xs text-right text-sm text-amber-800" role="status">
-                            Check Payfast: a refund of {rands(refund.payfastCheck.amountCents)} on payment {refund.payfastCheck.pfPaymentId}
-                            {refund.payfastCheck.refundId ? ` (refund ${refund.payfastCheck.refundId})` : ""} was sent on {seatDate(refund.payfastCheck.startedAt)}, but
-                            its result wasn&apos;t saved{refund.payfastCheck.problem ? `: ${refund.payfastCheck.problem}` : ""}.
-                          </p>
+                  <Fragment key={refund.id}>
+                    <tr>
+                      <td>
+                        <span className="block font-medium text-navy">{refund.learner}</span>
+                        <span className="block text-sm text-ink/70">{refund.email}</span>
+                      </td>
+                      <td>{refund.courseTitle}</td>
+                      <td className="whitespace-nowrap">{seatDate(refund.createdAt)}</td>
+                      <td className="num">{known ? rands(quote.paidCents ?? 0) : "—"}</td>
+                      <td className="num">{known ? rands(quote.adminFeeCents ?? 0) : "—"}</td>
+                      <td className="num whitespace-nowrap">
+                        {known ? `${quote.monthsUsed ?? 0} × ${rands(quote.monthPriceCents ?? 0)}` : "—"}
+                      </td>
+                      <td className="num font-semibold">{rands(refund.amountCents)}</td>
+                      <td>
+                        <StatusBadge status={refund.status} prefix="Refund" />
+                      </td>
+                      <td>
+                        {refund.payfastCheck ? (
+                          <span className="text-sm whitespace-nowrap text-amber-800">Check below</span>
+                        ) : refund.status === "requested" || refund.status === "processing" ? (
                           <div className="flex flex-wrap justify-end gap-2">
                             <ActionForm
                               endpoint="/api/admin"
-                              body={{ action: "refund", requestId: refund.id, decision: "process", payfastOutcome: "sent" }}
-                              label="It was refunded"
+                              body={{ action: "refund", requestId: refund.id, decision: "process" }}
+                              label="Process"
                               pendingLabel="Processing…"
-                              confirm={{ title: "Payfast shows this refund?", body: `Payfast shows ${rands(refund.payfastCheck.amountCents)} refunded on payment ${refund.payfastCheck.pfPaymentId}. It is recorded as paid and the refund carries on.`, confirmLabel: "Yes, it was refunded" }}
+                              confirm={{ title: `Refund ${refund.learner}?`, body: `${rands(refund.amountCents)} goes back through Payfast and their course access ends.`, confirmLabel: "Refund and end access", destructive: true }}
                               compact
                             />
                             <ActionForm
                               endpoint="/api/admin"
-                              body={{ action: "refund", requestId: refund.id, decision: "process", payfastOutcome: "not_sent" }}
-                              label="Not refunded: send again"
-                              pendingLabel="Processing…"
-                              confirm={{ title: "Send the refund again?", body: `Payfast shows no refund on payment ${refund.payfastCheck.pfPaymentId}. ${rands(refund.payfastCheck.amountCents)} is sent through Payfast again.`, confirmLabel: "Send again", destructive: true }}
+                              body={{ action: "refund", requestId: refund.id, decision: "decline" }}
+                              label="Decline"
+                              confirm={{ title: "Decline this refund request?", body: "The student keeps their access.", confirmLabel: "Decline request" }}
                               variant="secondary"
                               compact
                             />
                           </div>
-                        </div>
-                      ) : refund.status === "requested" || refund.status === "processing" ? (
-                        <div className="flex flex-wrap justify-end gap-2">
-                          <ActionForm
-                            endpoint="/api/admin"
-                            body={{ action: "refund", requestId: refund.id, decision: "process" }}
-                            label="Process"
-                            pendingLabel="Processing…"
-                            confirm={{ title: `Refund ${refund.learner}?`, body: `${rands(refund.amountCents)} goes back through Payfast and their course access ends.`, confirmLabel: "Refund and end access", destructive: true }}
-                            compact
-                          />
-                          <ActionForm
-                            endpoint="/api/admin"
-                            body={{ action: "refund", requestId: refund.id, decision: "decline" }}
-                            label="Decline"
-                            confirm={{ title: "Decline this refund request?", body: "The student keeps their access.", confirmLabel: "Decline request" }}
-                            variant="secondary"
-                            compact
-                          />
-                        </div>
-                      ) : null}
-                    </td>
-                  </tr>
+                        ) : null}
+                      </td>
+                    </tr>
+                    {refund.payfastCheck ? (
+                      <tr>
+                        <td colSpan={9} className="bg-amber-50">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <p className="max-w-prose text-sm text-amber-900" role="status">
+                              <span className="font-semibold">Check Payfast:</span> a refund of {rands(refund.payfastCheck.amountCents)} on payment{" "}
+                              {refund.payfastCheck.pfPaymentId}
+                              {refund.payfastCheck.refundId ? ` (refund ${refund.payfastCheck.refundId})` : ""} was sent on {seatDate(refund.payfastCheck.startedAt)}, but
+                              its result wasn&apos;t saved{refund.payfastCheck.problem ? `: ${refund.payfastCheck.problem}` : ""}.
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <ActionForm
+                                endpoint="/api/admin"
+                                body={{ action: "refund", requestId: refund.id, decision: "process", payfastOutcome: "sent" }}
+                                label="It was refunded"
+                                pendingLabel="Processing…"
+                                confirm={{ title: "Payfast shows this refund?", body: `Payfast shows ${rands(refund.payfastCheck.amountCents)} refunded on payment ${refund.payfastCheck.pfPaymentId}. It is recorded as paid and the refund carries on.`, confirmLabel: "Yes, it was refunded" }}
+                                compact
+                              />
+                              <ActionForm
+                                endpoint="/api/admin"
+                                body={{ action: "refund", requestId: refund.id, decision: "process", payfastOutcome: "not_sent" }}
+                                label="Not refunded: send again"
+                                pendingLabel="Processing…"
+                                confirm={{ title: "Send the refund again?", body: `Payfast shows no refund on payment ${refund.payfastCheck.pfPaymentId}. ${rands(refund.payfastCheck.amountCents)} is sent through Payfast again.`, confirmLabel: "Send again", destructive: true }}
+                                variant="secondary"
+                                compact
+                              />
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
                 );
               })}
             </tbody>
