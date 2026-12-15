@@ -19,3 +19,6 @@ Every outside service that receives personal information (an "operator", POPIA s
 - **Information Officer** registered with the Information Regulator (s 55, regulation 4). Fill in `RESPONSIBLE_PARTY` in `lib/legal.ts`; the Privacy page shows it.
 - **PAIA manual** (PAIA s 51), available on request. The Privacy page says so.
 - **Breach procedure** (s 22): who decides, who tells the Regulator and the people affected, and how. See `docs/popia-incident-response.md`. Requests from people: `docs/popia-requests.md`.
+- **Testimonials** (s 11): the home page quotes people by name and profession (seeded in `001_init.sql`). Keep each person's written consent on file, and remove a quote when they ask.
+- **Marketing** (s 69): every email the site sends today is about the person's own account, course or purchase. Before sending newsletters or course promotions, add an opt-in (unticked by default) with the time it was given, send only to people who opted in (or customers, about similar courses, with an opt-out offered when they bought), and put an unsubscribe link in every message.
+- **No health information** (s 26): learners are health professionals and nothing records their own health. Review any new free-text field ("Tell us about yourself") before adding it.

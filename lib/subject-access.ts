@@ -4,6 +4,7 @@
 import { loadUser } from "./accounts";
 import { decryptString, emailHash } from "./crypto";
 import { admin } from "./db";
+import { openReferralDetail } from "./referrals";
 
 const decryptOrNull = (value: unknown) => {
   if (typeof value !== "string" || !value) return null;
@@ -65,7 +66,7 @@ export async function personalDataExport(userId: string) {
       hpcsaNumber: decryptOrNull(profile?.hpcsa_number_ciphertext),
       nursingNumber: decryptOrNull(profile?.nursing_number_ciphertext),
       pendingEmailChange: decryptOrNull(profile?.pending_email_ciphertext),
-      howTheyHeardAboutUs: profile?.referral_label ? { answer: profile.referral_label, detail: profile.referral_detail, answeredAt: profile.referral_answered_at } : null,
+      howTheyHeardAboutUs: profile?.referral_label ? { answer: profile.referral_label, detail: openReferralDetail(profile.referral_detail_ciphertext), answeredAt: profile.referral_answered_at } : null,
       termsAccepted: profile?.terms_version ? { version: profile.terms_version, at: profile.terms_accepted_at } : null,
       privacyAccepted: profile?.privacy_version ? { version: profile.privacy_version, at: profile.privacy_accepted_at } : null,
     },

@@ -13,6 +13,7 @@
 import { writeFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 import { emailHash, encryptString, normaliseEmail, randomPassword } from "../lib/crypto.ts";
+import { refuseIfLive } from "./live-guard.ts";
 
 type Role = "admin" | "client" | "student";
 type TestAccount = { username: string; name: string; roles: Role[]; organisation?: string };
@@ -49,6 +50,7 @@ if (!url || !key || !process.env.FIELD_ENCRYPTION_KEY) {
 }
 
 const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+await refuseIfLive(db);
 
 function check<T>(result: { data: T; error: { message: string } | null }, what: string): T {
   if (result.error) throw new Error(`${what}: ${result.error.message}`);

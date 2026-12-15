@@ -14,6 +14,7 @@
 // profile (run create-admin or scripts/test-accounts.ts first) and one course.
 
 import { createClient } from "@supabase/supabase-js";
+import { refuseIfLive } from "./live-guard.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -22,6 +23,7 @@ if (!url || !key) {
   process.exit(1);
 }
 const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+await refuseIfLive(db);
 
 function check<T>(result: { data: T; error: { message: string } | null }, what: string): T {
   if (result.error) throw new Error(`${what}: ${result.error.message}`);

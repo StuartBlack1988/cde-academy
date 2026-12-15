@@ -10,13 +10,23 @@ const bodySchema = z.object({
   password: z.string().min(1),
 });
 
+// A failed sign-in takes at least this long, so the reply time doesn't show whether the
+// username exists (an unknown one skips the password check at Supabase).
+const MIN_FAILURE_MS = 1500;
+
 export async function POST(request: Request) {
   const blocked = await limit(request, "login", 8);
   if (blocked) return blocked;
+  const started = Date.now();
+  const failed = async () => {
+    const wait = started + MIN_FAILURE_MS + Math.random() * 300 - Date.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    return NextResponse.json({ error: "Username or password is wrong." }, { status: 401 });
+  };
   try {
     const body = bodySchema.parse(await request.json());
     const account = await findByUsername(body.username);
-    if (!account) return NextResponse.json({ error: "Username or password is wrong." }, { status: 401 });
+    if (!account) return await failed();
     // Per account as well as per IP, so guesses spread over many addresses are still slowed.
     // Shared with the register form, which also checks a password.
     const guarded = await limitBy(`password-check:${account.id}`, 10);
@@ -28,7 +38,7 @@ export async function POST(request: Request) {
     });
     if (signed.error) {
       await logIfFailed(admin().from("audit_log").insert({ actor_id: account.id, action: "sign_in_failed", detail: {} }), "Audit log");
-      return NextResponse.json({ error: "Username or password is wrong." }, { status: 401 });
+      return await failed();
     }
     if (!account.emailConfirmed) {
       await supabase.auth.signOut();

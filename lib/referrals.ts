@@ -1,6 +1,18 @@
 import type { AppUser } from "./accounts";
 import { admin, logIfFailed } from "./db";
 import { internal } from "./errors";
+import { decryptString, encryptString, isVersionedCiphertext } from "./crypto";
+
+/** The free-text referral answer. Answers saved before it was encrypted are plain text until re-encrypted. */
+export function openReferralDetail(stored: string | null): string {
+  if (!stored) return "";
+  if (!isVersionedCiphertext(stored)) return stored;
+  try {
+    return decryptString(stored);
+  } catch {
+    return "";
+  }
+}
 
 /** One answer to "How did you hear about us?". */
 export type ReferralSource = { id: string; label: string; asksDetail: boolean; active: boolean; sortOrder: number };
@@ -68,7 +80,7 @@ export async function recordReferral(userId: string, input: { sourceId: string |
   }
   const { error } = await admin()
     .from("profiles")
-    .update({ referral_source_id: input.sourceId, referral_label: label, referral_detail: detail, referral_answered_at: new Date().toISOString() })
+    .update({ referral_source_id: input.sourceId, referral_label: label, referral_detail_ciphertext: detail ? encryptString(detail) : null, referral_answered_at: new Date().toISOString() })
     .eq("id", userId);
   if (error) throw internal(error);
 }
@@ -111,7 +123,7 @@ export async function sourcesReport(from: string, to: string): Promise<SourcesRe
     referralSources({ includeRemoved: true }),
     admin()
       .from("profiles")
-      .select("id, created_at, referral_source_id, referral_label, referral_detail, referral_answered_at")
+      .select("id, created_at, referral_source_id, referral_label, referral_detail_ciphertext, referral_answered_at")
       .gte("created_at", start)
       .lte("created_at", end)
       .is("deleted_at", null)
@@ -123,7 +135,7 @@ export async function sourcesReport(from: string, to: string): Promise<SourcesRe
     created_at: string;
     referral_source_id: string | null;
     referral_label: string | null;
-    referral_detail: string | null;
+    referral_detail_ciphertext: string | null;
     referral_answered_at: string | null;
   }[];
   const ids = cohort.map((person) => person.id);
@@ -191,8 +203,8 @@ export async function sourcesReport(from: string, to: string): Promise<SourcesRe
     rows: [...rows.values()].sort((a, b) => order(a) - order(b) || (sortIndex.get(a.key) ?? 0) - (sortIndex.get(b.key) ?? 0)),
     months: [...monthly.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([month, counts]) => ({ month, counts })),
     details: cohort
-      .filter((person) => person.referral_detail)
+      .filter((person) => person.referral_detail_ciphertext)
       .sort((a, b) => (b.referral_answered_at ?? "").localeCompare(a.referral_answered_at ?? ""))
-      .map((person) => ({ label: person.referral_label ?? "", detail: person.referral_detail as string, at: person.referral_answered_at ?? person.created_at })),
+      .map((person) => ({ label: person.referral_label ?? "", detail: openReferralDetail(person.referral_detail_ciphertext), at: person.referral_answered_at ?? person.created_at })),
   };
 }

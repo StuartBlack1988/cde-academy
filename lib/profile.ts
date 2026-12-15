@@ -518,7 +518,7 @@ export async function deleteAccount(user: AppUser, confirmation: string, origin:
       pending_email_token_hash: null,
       pending_email_expires_at: null,
       // Free text that often names people.
-      referral_detail: null,
+      referral_detail_ciphertext: null,
       referral_label: null,
       referral_source_id: null,
       // Their TalentLMS user is anonymised by eraseDeletedLmsUsers, here and on later worker passes until it works.
