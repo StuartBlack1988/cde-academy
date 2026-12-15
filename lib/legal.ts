@@ -8,6 +8,9 @@
 export const TERMS_VERSION = "2026-12-15";
 export const PRIVACY_VERSION = "2026-12-15";
 
+/** The one address people write to. Show it with <ContactEmail /> (components/ui.tsx) on pages. */
+export const CONTACT_EMAIL = "Academy@CDEDiabetes.co.za";
+
 /**
  * Who is responsible for the personal information (POPIA s 1 "responsible party") and who handles
  * requests and complaints (the Information Officer, s 55). Fill in every TODO before launch: the
@@ -20,10 +23,10 @@ export const RESPONSIBLE_PARTY = {
   registrationNumber: "TODO: registration number",
   /** Physical address. */
   address: "TODO: physical address",
-  email: "Academy@CDEDiabetes.co.za",
+  email: CONTACT_EMAIL,
   informationOfficer: {
     name: "TODO: Information Officer's name",
-    email: "Academy@CDEDiabetes.co.za",
+    email: CONTACT_EMAIL,
   },
 } as const;
 

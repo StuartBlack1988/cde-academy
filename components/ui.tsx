@@ -1,5 +1,6 @@
 // Shared presentational pieces so every page carries the landing page's look.
 
+import { CONTACT_EMAIL } from "@/lib/legal";
 import { AlertIcon, CheckIcon, InfoIcon } from "./icons";
 
 export function SectionIntro({
@@ -190,4 +191,54 @@ export function PortalSkeleton({ label }: { label: string }) {
       </div>
     </div>
   );
+}
+
+/**
+ * Pick one of a few options inside a form, shown as joined pills. They are real radio buttons in a
+ * fieldset, so arrow keys move between them and screen readers announce "1 of 2". Use links with
+ * aria-current to move between pages, and aria-pressed only for an on/off toggle.
+ */
+export function Segmented<T extends string>({
+  legend,
+  name,
+  value,
+  options,
+  onChange,
+  showLegend = false,
+}: {
+  legend: string;
+  name: string;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (value: T) => void;
+  showLegend?: boolean;
+}) {
+  return (
+    <fieldset className="grid gap-1.5">
+      <legend className={showLegend ? "mb-1 text-sm font-semibold" : "sr-only"}>{legend}</legend>
+      <div className="inline-flex w-fit flex-wrap gap-1 rounded-full border border-line bg-white p-1">
+        {options.map((option) => (
+          <label
+            key={option.value}
+            className="m-0 cursor-pointer rounded-full px-4 py-1.5 text-sm font-semibold text-navy hover:bg-mist has-[:checked]:bg-navy has-[:checked]:text-white has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-blue"
+          >
+            <input
+              type="radio"
+              name={name}
+              value={option.value}
+              checked={value === option.value}
+              onChange={() => onChange(option.value)}
+              className="sr-only"
+            />
+            {option.label}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+/** The contact address as a mailto link, so it can be tapped on a phone. */
+export function ContactEmail() {
+  return <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>;
 }

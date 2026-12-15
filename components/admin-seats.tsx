@@ -1,6 +1,7 @@
 "use client";
 
 import { useSubmit } from "@/lib/use-submit";
+import { useConfirm } from "./confirm-dialog";
 import { FormStatus } from "./ui";
 
 /**
@@ -9,12 +10,14 @@ import { FormStatus } from "./ui";
  */
 export function FreeExtension({ enrolmentId, learner, course, months }: { enrolmentId: string; learner: string; course?: string; months: number }) {
   const { post, busy, error, message, setMessage } = useSubmit();
+  const { confirm, dialog } = useConfirm();
   const what = course ? `${learner} on ${course}` : learner;
   const monthsLabel = `${months} ${months === 1 ? "month" : "months"}`;
 
   async function extend() {
     if (busy) return;
-    if (!window.confirm(`Add ${monthsLabel} of free access for ${what}? This also reopens their TalentLMS access if it has ended.`)) return;
+    const ok = await confirm({ title: `Add ${monthsLabel} of free access?`, body: `For ${what}. This also reopens their TalentLMS access if it has ended.`, confirmLabel: `Add ${monthsLabel}` });
+    if (!ok) return;
     const reply = await post("/api/admin", { action: "months", enrolmentId, months }, { refresh: true });
     if (reply) setMessage("Added");
   }
@@ -33,6 +36,7 @@ export function FreeExtension({ enrolmentId, learner, course, months }: { enrolm
         <span className="sr-only"> free for {what}</span>
       </button>
       <FormStatus error={error} message={message} className="text-xs" />
+      {dialog}
     </span>
   );
 }

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
-import { PageHero } from "@/components/ui";
+import { ContactEmail, PageHero } from "@/components/ui";
 
 export default function ErrorPage({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
   useEffect(() => {
@@ -17,7 +17,11 @@ export default function ErrorPage({ error, reset }: { error: Error & { digest?: 
       <PageHero
         eyebrow="Something went wrong"
         title="This page didn't load"
-        lead="Please try again. If it keeps happening, email Academy@CDEDiabetes.co.za."
+        lead={
+          <>
+            Please try again. If it keeps happening, email <ContactEmail />.
+          </>
+        }
       />
       <div className="mx-auto flex max-w-6xl flex-wrap gap-3 px-4 py-10">
         <button type="button" onClick={reset}>

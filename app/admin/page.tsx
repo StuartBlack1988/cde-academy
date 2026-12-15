@@ -674,7 +674,7 @@ function RefundsPanel({ refunds }: { refunds: AdminRefund[] }) {
                               body={{ action: "refund", requestId: refund.id, decision: "process", payfastOutcome: "sent" }}
                               label="It was refunded"
                               pendingLabel="Processing…"
-                              confirmText={`Payfast shows ${rands(refund.payfastCheck.amountCents)} refunded on payment ${refund.payfastCheck.pfPaymentId}? It is recorded as paid and the refund carries on.`}
+                              confirm={{ title: "Payfast shows this refund?", body: `Payfast shows ${rands(refund.payfastCheck.amountCents)} refunded on payment ${refund.payfastCheck.pfPaymentId}. It is recorded as paid and the refund carries on.`, confirmLabel: "Yes, it was refunded" }}
                               compact
                             />
                             <ActionForm
@@ -682,7 +682,7 @@ function RefundsPanel({ refunds }: { refunds: AdminRefund[] }) {
                               body={{ action: "refund", requestId: refund.id, decision: "process", payfastOutcome: "not_sent" }}
                               label="Not refunded: send again"
                               pendingLabel="Processing…"
-                              confirmText={`Payfast shows no refund on payment ${refund.payfastCheck.pfPaymentId}? ${rands(refund.payfastCheck.amountCents)} is sent through Payfast again.`}
+                              confirm={{ title: "Send the refund again?", body: `Payfast shows no refund on payment ${refund.payfastCheck.pfPaymentId}. ${rands(refund.payfastCheck.amountCents)} is sent through Payfast again.`, confirmLabel: "Send again", destructive: true }}
                               variant="secondary"
                               compact
                             />
@@ -695,14 +695,14 @@ function RefundsPanel({ refunds }: { refunds: AdminRefund[] }) {
                             body={{ action: "refund", requestId: refund.id, decision: "process" }}
                             label="Process"
                             pendingLabel="Processing…"
-                            confirmText={`Refund ${rands(refund.amountCents)} to ${refund.learner} through Payfast and end their course access?`}
+                            confirm={{ title: `Refund ${refund.learner}?`, body: `${rands(refund.amountCents)} goes back through Payfast and their course access ends.`, confirmLabel: "Refund and end access", destructive: true }}
                             compact
                           />
                           <ActionForm
                             endpoint="/api/admin"
                             body={{ action: "refund", requestId: refund.id, decision: "decline" }}
                             label="Decline"
-                            confirmText="Decline this refund request? The student keeps their access."
+                            confirm={{ title: "Decline this refund request?", body: "The student keeps their access.", confirmLabel: "Decline request" }}
                             variant="secondary"
                             compact
                           />

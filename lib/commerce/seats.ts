@@ -5,6 +5,7 @@ import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, ran
 import { admin, must } from "../db";
 import { noticeEmail, seatInviteEmail } from "../emails";
 import { forLog, internal } from "../errors";
+import { CONTACT_EMAIL } from "../legal";
 import { sendMail } from "../mailer";
 import { ensureLms } from "./provisioning";
 import { courseById, type Enrolment, enrolmentFor, loadByEmail } from "./shared";
@@ -19,7 +20,7 @@ export async function inviteLearner(user: AppUser, input: { poolId: string; name
   const email = normaliseEmail(input.email);
   // Details of someone's own course or another organisation's invite are not this organisation's
   // business (POPIA), so it only hears specifics about its own learners and invites.
-  const notHere = "We can't reserve a seat on this course for that email address. Ask the person to contact Academy@CDEDiabetes.co.za.";
+  const notHere = `We can't reserve a seat on this course for that email address. Ask the person to contact ${CONTACT_EMAIL}.`;
   const existingUser = await loadByEmail(email);
   if (existingUser) {
     const enrolment = await enrolmentFor(existingUser.id, pool.course_id as string);

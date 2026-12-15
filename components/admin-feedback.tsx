@@ -297,7 +297,7 @@ function TestimonialActions({ id, name, consent }: { id: string; name: string; c
           label="Stop publishing"
           accessibleLabel={`Stop publishing ${name}'s testimonial`}
           pendingLabel="Saving…"
-          confirmText={`Stop publishing ${name}'s testimonial? It stays here for the team, marked "Don't publish". Take it off the website too if it's there.`}
+          confirm={{ title: `Stop publishing ${name}'s testimonial?`, body: "It stays here for the team, marked “Don't publish”. Take it off the website too if it's there.", confirmLabel: "Stop publishing" }}
           variant="secondary"
           compact
         />
@@ -308,7 +308,7 @@ function TestimonialActions({ id, name, consent }: { id: string; name: string; c
         label="Remove"
         accessibleLabel={`Remove ${name}'s testimonial`}
         pendingLabel="Removing…"
-        confirmText={`Delete ${name}'s testimonial for good? Their ratings and comments stay. Take it off the website too if it's there.`}
+        confirm={{ title: `Delete ${name}'s testimonial?`, body: "It's deleted for good. Their ratings and comments stay. Take it off the website too if it's there.", confirmLabel: "Delete testimonial", destructive: true }}
         variant="secondary"
         compact
       />

@@ -238,7 +238,7 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
                           {can.invite && person.status === "invited" ? (
                             <div className="flex flex-wrap justify-end gap-2">
                               <ActionForm endpoint="/api/client" body={{ action: "resend", assignmentId: person.id }} label="Resend" accessibleLabel={`Resend the invite to ${person.name}`} pendingLabel="Sending…" variant="secondary" compact />
-                              <ActionForm endpoint="/api/client" body={{ action: "cancel", assignmentId: person.id }} label="Cancel invite" accessibleLabel={`Cancel the invite to ${person.name}`} confirmText="Cancel this invite and free the seat?" variant="secondary" compact />
+                              <ActionForm endpoint="/api/client" body={{ action: "cancel", assignmentId: person.id }} label="Cancel invite" accessibleLabel={`Cancel the invite to ${person.name}`} confirm={{ title: `Cancel the invite to ${person.name}?`, body: "The seat is freed for someone else.", confirmLabel: "Cancel invite", cancelLabel: "Keep invite", destructive: true }} variant="secondary" compact />
                             </div>
                           ) : null}
                         </div>

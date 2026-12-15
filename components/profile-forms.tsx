@@ -5,7 +5,8 @@ import { DEFAULT_NEW_ADMIN_PERMISSIONS, ORG_PERMISSIONS, orgPermissionInfo, type
 import type { DeletionCheck } from "@/lib/profile";
 import { useSubmit } from "@/lib/use-submit";
 import { Modal } from "./modal";
-import { FormStatus, TableWrap } from "./ui";
+import { FormStatus, Segmented, TableWrap } from "./ui";
+import { useConfirm } from "./confirm-dialog";
 
 type Result = { ok: boolean; message: string };
 
@@ -189,14 +190,16 @@ const portalInfo: Record<PortalRole, { label: string; hint: string }> = {
 
 export function PortalsManager({ roles, organisationName }: { roles: PortalRole[]; organisationName: string }) {
   const action = useProfileAction();
+  const { confirm, dialog } = useConfirm();
   const [adding, setAdding] = useState<PortalRole | null>(null);
 
   async function remove(role: PortalRole) {
-    const warning =
+    const ok = await confirm(
       role === "client"
-        ? `Leave ${organisationName || "your organisation"}? You will lose access to its seats and reports.`
-        : "Remove the Student portal? Your course records are kept, and you can add it back at any time.";
-    if (!window.confirm(warning)) return;
+        ? { title: `Leave ${organisationName || "your organisation"}?`, body: "You will lose access to its seats and reports.", confirmLabel: "Leave organisation", destructive: true }
+        : { title: "Remove the Student portal?", body: "Your course records are kept, and you can add it back at any time.", confirmLabel: "Remove Student portal" },
+    );
+    if (!ok) return;
     await action.run({ action: "role-remove", role });
   }
 
@@ -238,6 +241,7 @@ export function PortalsManager({ roles, organisationName }: { roles: PortalRole[
         })}
       </ul>
       <Feedback result={action.result} />
+      {dialog}
     </div>
   );
 }
@@ -354,14 +358,19 @@ export function PlatformAdmins({
 
       <div className="grid gap-3 rounded-xl border border-line p-4">
         <p className="font-semibold text-navy">Add an admin</p>
-        <div className="flex flex-wrap gap-2" role="group" aria-label="How to add the admin">
-          <button type="button" aria-pressed={mode === "existing"} className={mode === "existing" ? "" : "secondary"} onClick={() => { setMode("existing"); action.clear(); }}>
-            Add an existing user
-          </button>
-          <button type="button" aria-pressed={mode === "invite"} className={mode === "invite" ? "" : "secondary"} onClick={() => { setMode("invite"); action.clear(); }}>
-            Invite by email
-          </button>
-        </div>
+        <Segmented
+          legend="How to add the admin"
+          name="admin-add-mode"
+          value={mode}
+          options={[
+            { value: "existing", label: "Add an existing user" },
+            { value: "invite", label: "Invite by email" },
+          ]}
+          onChange={(next) => {
+            setMode(next);
+            action.clear();
+          }}
+        />
 
         {mode === "existing" ? (
           <form
@@ -770,6 +779,7 @@ function OrgAdminRow({
   const saved = [...person.permissions].sort().join();
   const changed = [...permissions].sort().join() !== saved;
   const isSelf = person.id === selfId;
+  const { confirm, dialog } = useConfirm();
   return (
     <tr>
       <th scope="row" className="min-w-48 font-normal normal-case">
@@ -814,9 +824,10 @@ function OrgAdminRow({
                   className="px-3 py-1 text-sm"
                   disabled={action.busy}
                   aria-busy={action.busy}
-                  onClick={() => {
+                  onClick={async () => {
                     if (isSelf && person.permissions.includes("org_settings") && !permissions.includes("org_settings")) {
-                      if (!window.confirm("Remove your own Organisation settings permission? You won't be able to change admins or organisation details afterwards.")) return;
+                      const ok = await confirm({ title: "Remove your own Organisation settings permission?", body: "You won't be able to change admins or organisation details afterwards.", confirmLabel: "Remove my permission", destructive: true });
+                      if (!ok) return;
                     }
                     action.run({ action: "org-admin-permissions", userId: person.id, permissions });
                   }}
@@ -837,16 +848,16 @@ function OrgAdminRow({
                 type="button"
                 className="secondary px-3 py-1 text-sm"
                 disabled={action.busy}
-                onClick={() => {
-                  if (window.confirm(`Remove ${person.name} as an organisation admin? They lose access to the Organisation portal.`)) {
-                    action.run({ action: "org-admin-remove", userId: person.id });
-                  }
+                onClick={async () => {
+                  const ok = await confirm({ title: `Remove ${person.name} as an organisation admin?`, body: "They lose access to the Organisation portal.", confirmLabel: "Remove admin", destructive: true });
+                  if (ok) action.run({ action: "org-admin-remove", userId: person.id });
                 }}
               >
                 Remove<span className="sr-only"> {person.name}</span>
               </button>
             ) : null}
             <Feedback result={action.result} />
+            {dialog}
           </div>
         </td>
       ) : null}
@@ -1017,6 +1028,7 @@ function HandOver({ handoff }: { handoff: NonNullable<DeletionCheck["handoff"]> 
 
 export function ReferralSourcesManager({ sources }: { sources: { id: string; label: string; asksDetail: boolean }[] }) {
   const action = useProfileAction();
+  const { confirm, dialog } = useConfirm();
   const [asksDetail, setAsksDetail] = useState(false);
   return (
     <div className="grid gap-4">
@@ -1032,10 +1044,9 @@ export function ReferralSourcesManager({ sources }: { sources: { id: string; lab
                 type="button"
                 className="secondary px-3 py-1 text-sm"
                 disabled={action.busy}
-                onClick={() => {
-                  if (window.confirm(`Stop offering “${source.label}”? People who already chose it keep it in the Sources report.`)) {
-                    action.run({ action: "referral-source-remove", id: source.id });
-                  }
+                onClick={async () => {
+                  const ok = await confirm({ title: `Stop offering “${source.label}”?`, body: "People who already chose it keep it in the Sources report.", confirmLabel: "Stop offering it" });
+                  if (ok) action.run({ action: "referral-source-remove", id: source.id });
                 }}
               >
                 Remove<span className="sr-only"> {source.label}</span>
@@ -1062,6 +1073,7 @@ export function ReferralSourcesManager({ sources }: { sources: { id: string; lab
         </div>
         <Toggle checked={asksDetail} onChange={setAsksDetail} label="Ask them to tell us more" hint="Shows an optional text box when this answer is chosen, like Other." />
         <Feedback result={action.result} />
+      {dialog}
         <div>
           <SaveButton busy={action.busy} label="Add answer" busyLabel="Adding…" />
         </div>

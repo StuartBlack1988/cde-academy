@@ -53,6 +53,18 @@ Environment variables are listed in `.env.example`; local values live in `.env.l
 
 **Integrations.** `lib/payfast.ts` (signing must match PayFast's field order and encoding; sandbox URLs by default), `lib/talent.ts` (TalentLMS REST API, throws if unconfigured), `lib/xero.ts` (OAuth tokens kept in the single-row `xero_connections` table, connected through `/api/admin/xero`; one access token is shared by every instance, and only the holder of `xero_try_refresh_lock` refreshes it, because Xero rotates the refresh token on each use), `lib/mailer.ts` (Resend; outside production with no key it just logs the email).
 
+## UI conventions
+
+Use the shared pieces so every page behaves the same:
+
+- **Dialogs:** `Modal` (`components/modal.tsx`), with its size scale and an explicit `dismiss`. For "are you sure?", use `useConfirm()` (`components/confirm-dialog.tsx`), never `window.confirm`. Name the action on its button, and set `destructive` for anything that removes, ends or can't be undone. `ActionForm` takes the same options as `confirm`.
+- **Submitting:** `useSubmit()` (`lib/use-submit.ts`) for busy state, network errors and messages, shown with `FormStatus` (`components/ui.tsx`).
+- **Money and dates:** `lib/format.ts` (`rands`, `formatDate`, `todaySast`…), always in South African time; no inline `toLocaleDateString`.
+- **Choosing one option:** `Segmented` (real radios) inside a form; links with `aria-current` to change page; `Switcher` (tabs) for views within a card; `aria-pressed` only for on/off toggles.
+- **Headings:** a card or page-section `h2` is `text-xl font-semibold text-navy`. The profile's sub-page title and the Terms and Privacy sections use `text-2xl`; landing-page sections use `SectionIntro`.
+- **Contact address:** `CONTACT_EMAIL` (`lib/legal.ts`), shown on pages as `<ContactEmail />` (a `mailto:` link).
+- **Links that open a new tab** carry sr-only text " (opens in a new tab)".
+
 ## Database
 
 `lib/database.types.ts` is generated from the schema and types `admin()`, so a misspelt column or a wrong value type fails `tsc`. After a migration, apply it locally and regenerate: `npx supabase migration up`, then `npx supabase gen types typescript --local --schema public > lib/database.types.ts`. `TableUpdate<"orders">`, `DbEnum<...>` and `DbFunction` in `lib/db.ts` name its parts.

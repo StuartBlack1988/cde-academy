@@ -4,6 +4,7 @@
 // user input can never inject HTML or links into an email.
 
 import { formatDateLong, rands } from "./format.ts";
+import { CONTACT_EMAIL } from "./legal.ts";
 
 export type Email = { subject: string; html: string; text: string };
 
@@ -21,7 +22,7 @@ const COLOURS = {
   line: "#dce6f0",
 };
 const FONT = "'Segoe UI', Helvetica, Arial, sans-serif";
-const CONTACT = "Academy@CDEDiabetes.co.za";
+const CONTACT = CONTACT_EMAIL;
 
 const p = (text: string): Block => ({ kind: "p", text });
 const button = (label: string, url: string): Block => ({ kind: "button", label, url });

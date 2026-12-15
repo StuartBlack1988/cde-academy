@@ -1,5 +1,6 @@
 import type { Email } from "./emails";
 import { redact } from "./errors";
+import { CONTACT_EMAIL } from "./legal";
 
 /** An outside service that hasn't answered by then is treated as down, so a hung call can't hold the worker. */
 const OUTBOUND_TIMEOUT_MS = 20_000;
@@ -10,7 +11,7 @@ type Mail = Email & {
 };
 
 /** Shown to visitors when an email cannot be sent. The details go to the server log only. */
-const SEND_FAILED = "We could not send the email just now. Try again in a few minutes, or contact Academy@CDEDiabetes.co.za.";
+const SEND_FAILED = `We could not send the email just now. Try again in a few minutes, or contact ${CONTACT_EMAIL}.`;
 
 export async function sendMail(message: Mail): Promise<void> {
   const key = process.env.RESEND_API_KEY;

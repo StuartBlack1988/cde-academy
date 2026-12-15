@@ -1,6 +1,6 @@
 "use client";
 
-import { Children, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Children, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 /**
  * Shows a few items at a time with Previous and Next, so a long list never makes the page scroll.
@@ -74,29 +74,60 @@ export function Paged({ children, pageSize, label, empty }: { children: ReactNod
   );
 }
 
-/** Two or more views in one card, chosen with a segmented control. */
+/**
+ * Two or more views in one card, as tabs: underlined, so they don't look like the pill links that
+ * change page. Arrow keys, Home and End move between tabs (the WAI-ARIA tabs pattern).
+ */
 export function Switcher({ labels, children, title }: { labels: string[]; children: ReactNode; title: string }) {
   const panels = Children.toArray(children);
   const [index, setIndex] = useState(0);
+  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  const id = useId();
+
+  function onKeyDown(event: React.KeyboardEvent) {
+    const last = labels.length - 1;
+    const next =
+      event.key === "ArrowRight" ? (index === last ? 0 : index + 1)
+      : event.key === "ArrowLeft" ? (index === 0 ? last : index - 1)
+      : event.key === "Home" ? 0
+      : event.key === "End" ? last
+      : null;
+    if (next === null) return;
+    event.preventDefault();
+    setIndex(next);
+    tabs.current[next]?.focus();
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-base font-semibold text-navy">{title}</h3>
-        <div role="group" aria-label={`${title}: choose`} className="inline-flex rounded-full border border-line p-0.5 text-sm">
+      <div className="flex flex-wrap items-end justify-between gap-2 border-b border-line">
+        <h3 id={`${id}-title`} className="pb-1.5 text-base font-semibold text-navy">
+          {title}
+        </h3>
+        <div role="tablist" aria-labelledby={`${id}-title`} className="flex gap-3" onKeyDown={onKeyDown}>
           {labels.map((label, i) => (
             <button
               key={label}
+              ref={(element) => {
+                tabs.current[i] = element;
+              }}
               type="button"
-              aria-pressed={i === index}
+              role="tab"
+              id={`${id}-tab-${i}`}
+              aria-selected={i === index}
+              aria-controls={`${id}-panel`}
+              tabIndex={i === index ? 0 : -1}
               onClick={() => setIndex(i)}
-              className={`rounded-full px-3 py-1 text-sm ${i === index ? "bg-navy text-white" : "bg-transparent text-ink shadow-none hover:bg-mist"}`}
+              className={`-mb-px rounded-none border-0 border-b-2 bg-transparent px-1 pb-1.5 pt-0 text-sm shadow-none ${i === index ? "border-navy font-semibold text-navy" : "border-transparent font-medium text-ink/75 hover:text-navy"}`}
             >
               {label}
             </button>
           ))}
         </div>
       </div>
-      {panels[index]}
+      <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-tab-${index}`} className="flex min-h-0 flex-1 flex-col">
+        {panels[index]}
+      </div>
     </div>
   );
 }

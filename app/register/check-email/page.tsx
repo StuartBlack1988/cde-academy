@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
+import { ContactEmail } from "@/components/ui";
 
 // Written by the register page. Only set in development, when no email is really sent.
 const DEV_LINK_KEY = "cde-register-dev-link";
@@ -23,7 +24,7 @@ export default function CheckEmailPage() {
           <p>Check your email for a link to create your password and verify your email address.</p>
           <p className="text-sm text-ink/75">
             If that address already has an account, the email tells you how to log in instead. Nothing there? Check your spam
-            folder, or contact Academy@CDEDiabetes.co.za.
+            folder, or contact <ContactEmail />.
           </p>
           {devLink ? (
             <p className="text-sm">

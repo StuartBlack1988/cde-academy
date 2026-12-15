@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
+import { useConfirm } from "./confirm-dialog";
 import { Modal } from "./modal";
 import { Badge, TableWrap } from "./ui";
 import { useSubmit } from "@/lib/use-submit";
@@ -220,6 +221,7 @@ function CourseDialog({ course, onClose }: { course: AdminCourse | null; onClose
   const [slugTouched, setSlugTouched] = useState(Boolean(course));
   const [errors, setErrors] = useState<Errors>({});
   const { post, busy: saving, error, setError } = useSubmit();
+  const { confirm, dialog: confirmDialog } = useConfirm();
   const [refreshing, startRefresh] = useTransition();
   const busy = saving || refreshing;
   const isNew = !course;
@@ -231,9 +233,9 @@ function CourseDialog({ course, onClose }: { course: AdminCourse | null; onClose
     return () => element?.close();
   }, []);
 
-  function requestClose() {
+  async function requestClose() {
     if (busy) return;
-    if (dirty && !window.confirm("Discard your changes to this course?")) return;
+    if (dirty && !(await confirm({ title: "Discard your changes?", body: "Your changes to this course are not saved.", confirmLabel: "Discard changes", cancelLabel: "Keep editing", destructive: true }))) return;
     onClose();
   }
 
@@ -423,6 +425,7 @@ function CourseDialog({ course, onClose }: { course: AdminCourse | null; onClose
           </div>
         </footer>
       </form>
+      {confirmDialog}
     </Modal>
   );
 }

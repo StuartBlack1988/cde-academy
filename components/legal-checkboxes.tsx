@@ -15,6 +15,7 @@ export function LegalCheckboxes({ idPrefix = "legal" }: { idPrefix?: string }) {
           I have read and accept the{" "}
           <Link href="/terms" target="_blank" rel="noopener">
             Terms
+            <span className="sr-only"> (opens in a new tab)</span>
           </Link>
           .
         </label>
@@ -25,6 +26,7 @@ export function LegalCheckboxes({ idPrefix = "legal" }: { idPrefix?: string }) {
           I have read and accept the{" "}
           <Link href="/privacy" target="_blank" rel="noopener">
             Privacy notice
+            <span className="sr-only"> (opens in a new tab)</span>
           </Link>
           , including how my information is used, who it is shared with and that some of it is processed outside South Africa.
         </label>

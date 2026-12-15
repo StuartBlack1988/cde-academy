@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { PublicFooter } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
-import { PageHero } from "@/components/ui";
+import { ContactEmail, PageHero } from "@/components/ui";
 import { formatDateLong, randsInText } from "@/lib/format";
 import { refundAdminFeeCents, seatHoldTerms } from "@/lib/commerce";
 import { isSupabaseConfigured } from "@/lib/db";
@@ -56,7 +56,7 @@ export default async function TermsPage() {
                 <li>
                   Keep your password to yourself. An account and its course access are for one person and can&apos;t be shared or passed on.
                 </li>
-                <li>Tell us straight away at Academy@CDEDiabetes.co.za if you think someone else has used your account.</li>
+                <li>Tell us straight away at <ContactEmail /> if you think someone else has used your account.</li>
                 <li>
                   You can delete your account at any time from your Profile. Any open course access ends then, and it is not refunded, so ask for a
                   refund first if you want one.
@@ -189,7 +189,7 @@ export default async function TermsPage() {
             </section>
 
             <p className="border-t border-line pt-4 text-base text-ink/75">
-              Questions? Email <a href="mailto:Academy@CDEDiabetes.co.za">Academy@CDEDiabetes.co.za</a>. See also our{" "}
+              Questions? Email <ContactEmail />. See also our{" "}
               <Link href="/privacy">privacy policy</Link>.
             </p>
           </article>

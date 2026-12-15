@@ -1,6 +1,6 @@
 import { PublicFooter } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
-import { PageHero } from "@/components/ui";
+import { ContactEmail, PageHero } from "@/components/ui";
 
 export const metadata = { title: "Disclaimer" };
 
@@ -16,7 +16,7 @@ export default function DisclaimerPage() {
             Course material supports clinical learning. It does not replace the judgement of the health professional caring for a person, or the rules of the professional council they belong to.
           </p>
           <p className="border-t border-line pt-4 text-base text-ink/75">
-            Questions? Email <a href="mailto:Academy@CDEDiabetes.co.za">Academy@CDEDiabetes.co.za</a>.
+            Questions? Email <ContactEmail />.
           </p>
         </article>
         </div>

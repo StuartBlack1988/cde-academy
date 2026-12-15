@@ -17,7 +17,7 @@ import {
   RegistrationForm,
 } from "@/components/profile-forms";
 import { Completion, seatDate } from "@/components/seats";
-import { StatusBadge, TableWrap } from "@/components/ui";
+import { ContactEmail, StatusBadge, TableWrap } from "@/components/ui";
 import { viewer } from "@/lib/http";
 import { adminCandidates, deletionCheck, loadPlatformSettings, loadProfile, platformAdmins } from "@/lib/profile";
 import { referralSources } from "@/lib/referrals";
@@ -119,8 +119,8 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
                   </a>
                 </p>
                 <p className="text-sm text-ink/70">
-                  See our <Link href="/privacy">Privacy notice</Link> for what we keep and why. To correct something you can&apos;t change here, email
-                  Academy@CDEDiabetes.co.za.
+                  See our <Link href="/privacy">Privacy notice</Link> for what we keep and why. To correct something you can&apos;t change here, email{" "}
+                  <ContactEmail />.
                 </p>
               </Panel>
               <Panel title="Delete account" description="Close your CDE Academy account for good.">
@@ -178,7 +178,9 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
               </>
             ) : (
               <Panel title="Organisation" description="Your account is not linked to an organisation yet.">
-                <p>Contact us at Academy@CDEDiabetes.co.za and we&apos;ll link it for you.</p>
+                <p>
+                  Contact us at <ContactEmail /> and we&apos;ll link it for you.
+                </p>
               </Panel>
             )
           ) : null}

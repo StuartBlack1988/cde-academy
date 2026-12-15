@@ -132,7 +132,7 @@ function MyCourses({ data }: { data: Data }) {
                   body={{ action: "request-extension", enrolmentId: enrolment.id }}
                   label="Request extension"
                   pendingLabel="Sending…"
-                  confirmText={`Email ${enrolment.organisationName || "your organisation"}'s admins to ask for more time on this course?`}
+                  confirm={{ title: "Ask for more time?", body: `We'll email ${enrolment.organisationName || "your organisation"}'s admins to ask for more time on this course.`, confirmLabel: "Send request" }}
                   variant="secondary"
                   compact
                 />

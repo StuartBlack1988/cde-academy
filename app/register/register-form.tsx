@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
 import { LegalCheckboxes } from "@/components/legal-checkboxes";
-import { FormStatus } from "@/components/ui";
+import { FormStatus, Segmented } from "@/components/ui";
 import { useSubmit } from "@/lib/use-submit";
 
 type Role = "student" | "client";
@@ -66,24 +66,17 @@ export function RegisterForm({ sources }: { sources: Source[] }) {
             Register as a <strong>Student</strong> to take courses yourself, or as an <strong>Organisation</strong> to
             buy course seats for your organisation and invite your team.
           </p>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              aria-pressed={role === "student"}
-              className={role === "student" ? "" : "secondary"}
-              onClick={() => setRole("student")}
-            >
-              Student
-            </button>
-            <button
-              type="button"
-              aria-pressed={role === "client"}
-              className={role === "client" ? "" : "secondary"}
-              onClick={() => setRole("client")}
-            >
-              Organisation
-            </button>
-          </div>
+          <Segmented
+            legend="Register as"
+            name="role"
+            value={role}
+            options={[
+              { value: "student", label: "Student" },
+              { value: "client", label: "Organisation" },
+            ]}
+            onChange={setRole}
+            showLegend
+          />
           <div>
             <label htmlFor="name">Full name</label>
             <input id="name" name="name" autoComplete="name" required />

@@ -3,6 +3,7 @@
 import { useId, useState } from "react";
 import { todaySast } from "@/lib/format";
 import { useSubmit } from "@/lib/use-submit";
+import { useConfirm } from "./confirm-dialog";
 import { FormStatus } from "./ui";
 
 type Options = {
@@ -199,69 +200,73 @@ export function RecordPayment({ options, bankCodeSet }: { options: Options; bank
 export function RecordRefund({ orderId, leftCents, canEndAccess, label }: { orderId: string; leftCents: number; canEndAccess: boolean; label: string }) {
   const id = useId();
   const post = useAdminPost();
+  const { confirm, dialog } = useConfirm();
   if (leftCents <= 0) return <span className="text-sm text-ink/70">Fully refunded</span>;
   return (
-    <details className="group">
-      <summary className="btn secondary cursor-pointer whitespace-nowrap px-3 py-1 text-sm">
-        Record refund<span className="sr-only"> for {label}</span>
-      </summary>
-      <form
-        className="mt-3 grid min-w-72 gap-3 rounded-xl border border-line bg-paper p-3 text-left"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          const data = new FormData(event.currentTarget);
-          const amountCents = toCents(data.get("amount"));
-          const endAccess = data.get("endAccess") === "on";
-          if (endAccess && !window.confirm("End this student's access to the course now? This can't be undone.")) return;
-          await post.send({
-            action: "manual-refund",
-            orderId,
-            amountCents,
-            method: String(data.get("method") ?? "bank_transfer"),
-            refundedAt: String(data.get("refundedAt") ?? ""),
-            reference: optional(data.get("reference")),
-            note: optional(data.get("note")),
-            endAccess,
-          });
-        }}
-      >
-        <div>
-          <label htmlFor={`${id}-amount`}>Amount refunded (R)</label>
-          <input id={`${id}-amount`} name="amount" inputMode="decimal" required defaultValue={(leftCents / 100).toFixed(2)} aria-describedby={`${id}-left`} />
-          <p id={`${id}-left`} className="mt-1 text-sm text-ink/70">
-            Up to R{(leftCents / 100).toFixed(2)} not yet refunded.
-          </p>
-        </div>
-        <div>
-          <label htmlFor={`${id}-method`}>Paid back by</label>
-          <select id={`${id}-method`} name="method" defaultValue="bank_transfer">
-            <option value="bank_transfer">Bank transfer from our account</option>
-            <option value="payfast">Payfast dashboard refund</option>
-            <option value="other">Other</option>
-          </select>
-        </div>
-        <div>
-          <label htmlFor={`${id}-date`}>Date refunded</label>
-          <input id={`${id}-date`} name="refundedAt" type="date" required max={today()} defaultValue={today()} />
-        </div>
-        <div>
-          <label htmlFor={`${id}-ref`}>Bank reference</label>
-          <input id={`${id}-ref`} name="reference" maxLength={100} />
-        </div>
-        <div>
-          <label htmlFor={`${id}-note`}>Internal note (optional)</label>
-          <input id={`${id}-note`} name="note" maxLength={500} />
-        </div>
-        {canEndAccess ? (
-          <label className="inline-flex items-center gap-2 font-normal">
-            <input type="checkbox" name="endAccess" /> End the student&apos;s access to this course
-          </label>
-        ) : null}
-        <Result result={post.result} />
-        <button className="btn" type="submit" disabled={post.busy} aria-busy={post.busy}>
-          {post.busy ? "Recording…" : "Record refund"}
-        </button>
-      </form>
-    </details>
+    <>
+      <details className="group">
+        <summary className="btn secondary cursor-pointer whitespace-nowrap px-3 py-1 text-sm">
+          Record refund<span className="sr-only"> for {label}</span>
+        </summary>
+        <form
+          className="mt-3 grid min-w-72 gap-3 rounded-xl border border-line bg-paper p-3 text-left"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            const data = new FormData(event.currentTarget);
+            const amountCents = toCents(data.get("amount"));
+            const endAccess = data.get("endAccess") === "on";
+            if (endAccess && !(await confirm({ title: "End their course access now?", body: "This can't be undone.", confirmLabel: "Record refund and end access", destructive: true }))) return;
+            await post.send({
+              action: "manual-refund",
+              orderId,
+              amountCents,
+              method: String(data.get("method") ?? "bank_transfer"),
+              refundedAt: String(data.get("refundedAt") ?? ""),
+              reference: optional(data.get("reference")),
+              note: optional(data.get("note")),
+              endAccess,
+            });
+          }}
+        >
+          <div>
+            <label htmlFor={`${id}-amount`}>Amount refunded (R)</label>
+            <input id={`${id}-amount`} name="amount" inputMode="decimal" required defaultValue={(leftCents / 100).toFixed(2)} aria-describedby={`${id}-left`} />
+            <p id={`${id}-left`} className="mt-1 text-sm text-ink/70">
+              Up to R{(leftCents / 100).toFixed(2)} not yet refunded.
+            </p>
+          </div>
+          <div>
+            <label htmlFor={`${id}-method`}>Paid back by</label>
+            <select id={`${id}-method`} name="method" defaultValue="bank_transfer">
+              <option value="bank_transfer">Bank transfer from our account</option>
+              <option value="payfast">Payfast dashboard refund</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor={`${id}-date`}>Date refunded</label>
+            <input id={`${id}-date`} name="refundedAt" type="date" required max={today()} defaultValue={today()} />
+          </div>
+          <div>
+            <label htmlFor={`${id}-ref`}>Bank reference</label>
+            <input id={`${id}-ref`} name="reference" maxLength={100} />
+          </div>
+          <div>
+            <label htmlFor={`${id}-note`}>Internal note (optional)</label>
+            <input id={`${id}-note`} name="note" maxLength={500} />
+          </div>
+          {canEndAccess ? (
+            <label className="inline-flex items-center gap-2 font-normal">
+              <input type="checkbox" name="endAccess" /> End the student&apos;s access to this course
+            </label>
+          ) : null}
+          <Result result={post.result} />
+          <button className="btn" type="submit" disabled={post.busy} aria-busy={post.busy}>
+            {post.busy ? "Recording…" : "Record refund"}
+          </button>
+        </form>
+      </details>
+      {dialog}
+    </>
   );
 }

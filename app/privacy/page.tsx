@@ -288,6 +288,7 @@ export default function PrivacyPage() {
                 The {INFORMATION_REGULATOR.name}:{" "}
                 <a href={INFORMATION_REGULATOR.website} target="_blank" rel="noopener">
                   {INFORMATION_REGULATOR.website.replace("https://", "")}
+                  <span className="sr-only"> (opens in a new tab)</span>
                 </a>
                 . Complaints: <a href={`mailto:${INFORMATION_REGULATOR.complaintsEmail}`}>{INFORMATION_REGULATOR.complaintsEmail}</a>. Enquiries:{" "}
                 <a href={`mailto:${INFORMATION_REGULATOR.enquiriesEmail}`}>{INFORMATION_REGULATOR.enquiriesEmail}</a>.

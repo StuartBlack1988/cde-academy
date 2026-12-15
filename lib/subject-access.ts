@@ -4,6 +4,7 @@
 import { loadUser } from "./accounts";
 import { decryptString, emailHash } from "./crypto";
 import { admin } from "./db";
+import { CONTACT_EMAIL } from "./legal";
 import { openReferralDetail } from "./referrals";
 
 const decryptOrNull = (value: unknown) => {
@@ -58,7 +59,7 @@ export async function personalDataExport(userId: string) {
   const ownOrg = (orgs ?? []).find((row) => row.id === member?.organisation_id);
 
   return {
-    about: "Everything CDE Academy holds about this person, as of the time below. Questions: Academy@CDEDiabetes.co.za.",
+    about: `Everything CDE Academy holds about this person, as of the time below. Questions: ${CONTACT_EMAIL}.`,
     generatedAt: new Date().toISOString(),
     account: {
       id: user.id,

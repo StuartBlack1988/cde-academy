@@ -1,6 +1,7 @@
 "use client";
 
 import { useSubmit } from "@/lib/use-submit";
+import { type ConfirmOptions, useConfirm } from "./confirm-dialog";
 import { FormStatus } from "./ui";
 
 type Checkout = { url: string; fields: Record<string, string> };
@@ -60,7 +61,7 @@ export function ActionForm({
   label,
   accessibleLabel,
   pendingLabel = "Saving…",
-  confirmText,
+  confirm: confirmOptions,
   children,
   danger,
   variant,
@@ -73,7 +74,8 @@ export function ActionForm({
   /** A fuller name for screen readers, where the visible label repeats ("Resend" in every row). */
   accessibleLabel?: string;
   pendingLabel?: string;
-  confirmText?: string;
+  /** Ask first, in the shared confirm dialog. */
+  confirm?: ConfirmOptions;
   children?: React.ReactNode;
   danger?: boolean;
   variant?: "primary" | "secondary" | "danger";
@@ -83,6 +85,7 @@ export function ActionForm({
   resetOnSuccess?: boolean;
 }) {
   const { post, busy, error, message, setMessage } = useSubmit();
+  const { confirm, dialog } = useConfirm();
   const tone = variant ?? (danger ? "danger" : "primary");
 
   return (
@@ -92,8 +95,8 @@ export function ActionForm({
       onSubmit={async (event) => {
         event.preventDefault();
         if (busy) return;
-        if (confirmText && !window.confirm(confirmText)) return;
         const element = event.currentTarget;
+        if (confirmOptions && !(await confirm(confirmOptions))) return;
         const extra: Record<string, unknown> = {};
         new FormData(element).forEach((value, key) => {
           extra[key] = value;
@@ -115,6 +118,7 @@ export function ActionForm({
         {busy ? pendingLabel : label}
       </button>
       <FormStatus error={error} message={message} className="text-sm" />
+      {dialog}
     </form>
   );
 }

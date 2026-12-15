@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { Role } from "@/lib/accounts";
 import { BrandMark } from "./brand-mark";
 import { LogoutButton } from "./logout-button";
-import { initials } from "./ui";
+import { ContactEmail, initials } from "./ui";
 
 function Logo({ onDark = false }: { onDark?: boolean }) {
   return (
@@ -58,7 +58,7 @@ export function PublicFooter() {
           <Link href="/privacy">Privacy</Link>
           <Link href="/terms">Terms</Link>
           <Link href="/disclaimer">Disclaimer</Link>
-          <a href="mailto:Academy@CDEDiabetes.co.za">Academy@CDEDiabetes.co.za</a>
+          <ContactEmail />
         </nav>
         <span className="text-ink/70">© 2026 CDE Academy</span>
       </div>
