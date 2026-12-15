@@ -1,7 +1,16 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "./database.types";
 import { internal } from "./errors";
 
-let client: SupabaseClient | null = null;
+let client: SupabaseClient<Database> | null = null;
+
+type PublicSchema = Database["public"];
+/** The columns an update of `table` may set, from the generated types. */
+export type TableUpdate<T extends keyof PublicSchema["Tables"]> = PublicSchema["Tables"][T]["Update"];
+/** A database function callable with admin().rpc(). */
+export type DbFunction = keyof PublicSchema["Functions"];
+/** A Postgres enum's values. */
+export type DbEnum<T extends keyof PublicSchema["Enums"]> = PublicSchema["Enums"][T];
 
 export function isSupabaseConfigured(): boolean {
   return Boolean(
@@ -12,12 +21,12 @@ export function isSupabaseConfigured(): boolean {
   );
 }
 
-export function admin(): SupabaseClient {
+export function admin(): SupabaseClient<Database> {
   if (!isSupabaseConfigured()) {
     throw new Error("Supabase is not configured");
   }
   if (!client) {
-    client = createClient(
+    client = createClient<Database>(
       process.env.NEXT_PUBLIC_SUPABASE_URL as string,
       process.env.SUPABASE_SERVICE_ROLE_KEY as string,
       { auth: { persistSession: false, autoRefreshToken: false } },

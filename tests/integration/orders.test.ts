@@ -1,0 +1,307 @@
+// The order pipeline end to end: the real worker code and a real (local) database, with
+// TalentLMS, Xero and email faked at fetch. Run with `npm run test:integration`; it needs the
+// local Supabase stack (`npx supabase start`) and skips without it. It refuses any database
+// that isn't on this machine, because it writes orders, people and the Xero connection.
+//
+// Each test makes its own person, course and orders and deletes them afterwards. The Xero
+// connection row and the platform settings it changes are put back as they were.
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, test } from "node:test";
+
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
+const local = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(supabaseUrl);
+const reachable = local && (await fetch(`${supabaseUrl}/auth/v1/health`).then((r) => r.ok, () => false));
+const skip = !local
+  ? "NEXT_PUBLIC_SUPABASE_URL is not a local Supabase; these tests only run against one"
+  : !reachable
+    ? "the local Supabase stack is not running (npx supabase start)"
+    : false;
+
+// The integrations are configured with fake hosts the fetch below answers.
+process.env.TALENTLMS_DOMAIN = "talent.test";
+process.env.TALENTLMS_API_KEY = "test";
+process.env.XERO_CLIENT_ID = "test";
+process.env.XERO_CLIENT_SECRET = "test";
+delete process.env.RESEND_API_KEY;
+
+type Call = { host: string; path: string; method: string };
+const calls: Call[] = [];
+const fake = { talentDown: false, identityDelayMs: 0 };
+let nextId = 1000;
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return realFetch(input, init);
+  const method = init?.method ?? "GET";
+  calls.push({ host: url.hostname, path: url.pathname, method });
+  if (url.hostname === "talent.test") {
+    if (fake.talentDown) return json({ error: { message: "TalentLMS is down" } }, 500);
+    return url.pathname.endsWith("/usersignup") ? json({ id: String(nextId++) }) : json({});
+  }
+  if (url.hostname === "identity.xero.com") {
+    await new Promise((resolve) => setTimeout(resolve, fake.identityDelayMs));
+    return json({ access_token: `access-${nextId++}`, refresh_token: `refresh-${nextId++}`, expires_in: 1800 });
+  }
+  if (url.hostname === "api.xero.com") {
+    const path = url.pathname.replace("/api.xro/2.0", "");
+    if (path === "/Contacts") return method === "GET" ? json({ Contacts: [] }) : json({ Contacts: [{ ContactID: `contact-${nextId++}` }] });
+    if (path === "/Invoices") return method === "GET" ? json({ Invoices: [] }) : json({ Invoices: [{ InvoiceID: `invoice-${nextId++}`, Total: 100, AmountDue: 100 }] });
+    if (path === "/Payments") return json({ Payments: [{}] });
+    if (/^\/Invoices\/[^/]+\/Email$/.test(path)) return new Response(null, { status: 204 });
+    if (/^\/Invoices\/[^/]+$/.test(path)) return new Response("%PDF", { status: 200 });
+  }
+  throw new Error(`Unexpected request in a test: ${method} ${url}`);
+};
+
+// Emails are only logged without a Resend key; keep them out of the test output.
+const mails: string[] = [];
+const info = console.info;
+console.info = (...args: unknown[]) => {
+  if (typeof args[0] === "string" && args[0].startsWith("[mail:dev]")) mails.push(args[0]);
+  else info(...args);
+};
+
+const { admin } = await import("../../lib/db.ts");
+const { encryptString } = await import("../../lib/crypto.ts");
+const { createProfile, loadUser } = await import("../../lib/accounts.ts");
+const { processOrder, retryOrder } = await import("../../lib/commerce/worker.ts");
+const { upsertXeroContact } = await import("../../lib/xero.ts");
+const { MAX_ATTEMPTS } = await import("../../lib/retry.ts");
+type Order = import("../../lib/commerce/shared.ts").Order;
+
+const run = Math.random().toString(36).slice(2, 8);
+const made = { users: [] as string[], courses: [] as string[], orders: [] as string[] };
+let savedXero: Record<string, unknown> | null = null;
+let savedClearingAccount: string | null = null;
+let heldWorkerLock = false;
+
+async function check<T>(query: PromiseLike<{ data: T; error: { message: string } | null }>): Promise<T> {
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+async function makePerson(): Promise<string> {
+  const email = `it-${run}-${made.users.length}@example.test`;
+  const { data, error } = await admin().auth.admin.createUser({ email, password: `Pw-${run}-${Math.random()}`, email_confirm: true });
+  if (error || !data.user) throw new Error(error?.message ?? "No user");
+  made.users.push(data.user.id);
+  await createProfile(data.user.id, { username: `it_${run}_${made.users.length}`, name: "Test Learner", email, emailConfirmed: true }, ["student"]);
+  return data.user.id;
+}
+
+async function makeCourse(): Promise<string> {
+  const row = await check(
+    admin()
+      .from("courses")
+      .insert({
+        slug: `it-${run}-${made.courses.length}`,
+        title: "Integration test course",
+        individual_price_cents: 10000,
+        seat_price_cents: 9000,
+        extension_price_cents: 5000,
+        access_months: 3,
+        talentlms_course_id: "42",
+      })
+      .select("id")
+      .single(),
+  );
+  made.courses.push(row.id);
+  return row.id;
+}
+
+async function paidOrder(payer: string, course: string): Promise<Order> {
+  const row = await check(
+    admin()
+      .from("orders")
+      .insert({
+        payer_user_id: payer,
+        course_id: course,
+        type: "individual_enrolment",
+        quantity: 1,
+        unit_amount_cents: 10000,
+        amount_cents: 10000,
+        refund_percent: 0,
+        access_months: 3,
+        status: "paid",
+        paid_at: new Date().toISOString(),
+      })
+      .select("*")
+      .single(),
+  );
+  made.orders.push(row.id);
+  return row as unknown as Order;
+}
+
+async function reload(id: string): Promise<Order> {
+  return (await check(admin().from("orders").select("*").eq("id", id).single())) as unknown as Order;
+}
+
+const callsTo = (host: string, path?: RegExp) => calls.filter((call) => call.host === host && (!path || path.test(call.path)));
+
+describe("order pipeline", { skip }, () => {
+  before(async () => {
+    // processOrder renews the worker's lease, so hold the lock: a dev server's worker then
+    // waits instead of running alongside.
+    for (let tries = 0; tries < 30 && !heldWorkerLock; tries++) {
+      heldWorkerLock = Boolean(await check(admin().rpc("queue_try_lock", { p_seconds: 300 })));
+      if (!heldWorkerLock) await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    assert.ok(heldWorkerLock, "The worker lock stayed taken for a minute");
+    savedXero = await check(admin().from("xero_connections").select("*").eq("id", 1).maybeSingle());
+    const settings = await check(admin().from("platform_settings").select("xero_clearing_account_code").eq("id", 1).single());
+    savedClearingAccount = settings.xero_clearing_account_code;
+    await check(admin().from("platform_settings").update({ xero_clearing_account_code: "1100" }).eq("id", 1));
+    await check(
+      admin()
+        .from("xero_connections")
+        .upsert({ id: 1, refresh_token_ciphertext: encryptString("refresh-start"), tenant_id: "tenant", pays_tax: false, access_token_ciphertext: null, access_expires_at: null, refresh_locked_until: null }),
+    );
+  });
+
+  beforeEach(() => {
+    calls.length = 0;
+    mails.length = 0;
+    fake.talentDown = false;
+    fake.identityDelayMs = 0;
+  });
+
+  after(async () => {
+    if (made.orders.length) {
+      await admin().from("enrolment_extensions").delete().in("order_id", made.orders);
+      await admin().from("orders").update({ duplicate_of_enrolment: null }).in("id", made.orders);
+      await admin().from("enrolments").delete().in("order_id", made.orders);
+    }
+    await admin().from("enrolments").delete().in("course_id", made.courses);
+    await admin().from("orders").delete().in("id", made.orders);
+    await admin().from("courses").delete().in("id", made.courses);
+    await admin().from("audit_log").delete().in("actor_id", made.users);
+    for (const id of made.users) {
+      await admin().from("user_roles").delete().eq("user_id", id);
+      await admin().from("profiles").delete().eq("id", id);
+      await admin().auth.admin.deleteUser(id);
+    }
+    if (savedXero) await admin().from("xero_connections").upsert(savedXero);
+    else await admin().from("xero_connections").delete().eq("id", 1);
+    await admin().from("platform_settings").update({ xero_clearing_account_code: savedClearingAccount }).eq("id", 1);
+    if (heldWorkerLock) await admin().rpc("queue_unlock", { p_force: true });
+    globalThis.fetch = realFetch;
+    console.info = info;
+  });
+
+  test("a paid enrolment is set up in TalentLMS and invoiced in Xero", async () => {
+    const order = await paidOrder(await makePerson(), await makeCourse());
+    assert.equal(await processOrder(order, new Date()), true);
+
+    const done = await reload(order.id);
+    assert.equal(done.provision_status, "complete");
+    assert.equal(done.invoice_status, "complete");
+    assert.match(done.xero_invoice_id ?? "", /^invoice-/);
+    const enrolment = await check(admin().from("enrolments").select("*").eq("order_id", order.id).single());
+    assert.ok(enrolment.talentlms_user_id, "The enrolment has its TalentLMS user");
+    assert.equal(enrolment.lms_access, "open");
+    assert.equal(callsTo("talent.test", /usersignup$/).length, 1);
+    assert.equal(callsTo("api.xero.com", /\/Payments$/).length, 1);
+    assert.equal(await processOrder(done, new Date()), false, "Nothing is left to do");
+  });
+
+  test("TalentLMS being down doesn't hold up the invoice, and access is retried later", async () => {
+    const order = await paidOrder(await makePerson(), await makeCourse());
+    fake.talentDown = true;
+    const started = new Date();
+    await processOrder(order, started);
+
+    const failed = await reload(order.id);
+    assert.equal(failed.provision_status, "failed");
+    assert.equal(failed.provision_error, "TalentLMS is down");
+    assert.equal(failed.provision_failures, 1);
+    assert.ok(failed.provision_retry_at && new Date(failed.provision_retry_at) > started, "A retry is scheduled");
+    assert.equal(failed.invoice_status, "complete", "Invoicing went ahead");
+
+    assert.equal(await processOrder(failed, new Date()), false, "Not retried before its time");
+
+    fake.talentDown = false;
+    await processOrder(failed, new Date(new Date(failed.provision_retry_at!).getTime() + 1000));
+    const fixed = await reload(order.id);
+    assert.equal(fixed.provision_status, "complete");
+    assert.equal(fixed.provision_error, null, "The old error is cleared");
+    assert.equal(fixed.provision_failures, 0);
+    assert.equal(fixed.provision_retry_at, null);
+  });
+
+  test("a failure doesn't write over other changes made to the order meanwhile", async () => {
+    const order = await paidOrder(await makePerson(), await makeCourse());
+    // Someone else changes the order after the worker read it.
+    await check(admin().from("orders").update({ metadata: { note: "kept" }, note: "admin note" }).eq("id", order.id));
+    fake.talentDown = true;
+    await processOrder(order, new Date());
+
+    const after = await reload(order.id);
+    assert.equal(after.provision_status, "failed");
+    assert.deepEqual(after.metadata, { note: "kept" });
+    assert.equal(after.note, "admin note");
+  });
+
+  test("paying again for a course the payer is already on is held for an admin, not retried", async () => {
+    const payer = await makePerson();
+    const course = await makeCourse();
+    const first = await paidOrder(payer, course);
+    await processOrder(first, new Date());
+    const enrolment = await check(admin().from("enrolments").select("id").eq("order_id", first.id).single());
+
+    const second = await paidOrder(payer, course);
+    await processOrder(second, new Date());
+    const held = await reload(second.id);
+    assert.equal(held.provision_status, "failed");
+    assert.equal(held.duplicate_of_enrolment, enrolment.id);
+    assert.equal(held.provision_failures, 0, "Not counted as a failed attempt");
+    assert.equal(held.invoice_status, "complete", "The payment is still invoiced");
+    const enrolments = await check(admin().from("enrolments").select("id").eq("user_id", payer).eq("course_id", course));
+    assert.equal(enrolments.length, 1, "No second enrolment");
+
+    const muchLater = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    assert.equal(await processOrder(held, muchLater), false, "Never retried by the worker");
+  });
+
+  test("after the last attempt the worker stops until an admin presses Retry", async () => {
+    const payer = await makePerson();
+    const order = await paidOrder(payer, await makeCourse());
+    await check(
+      admin()
+        .from("orders")
+        .update({ provision_status: "failed", provision_failures: MAX_ATTEMPTS - 1, provision_retry_at: new Date(Date.now() - 1000).toISOString() })
+        .eq("id", order.id),
+    );
+    fake.talentDown = true;
+    await processOrder(await reload(order.id), new Date());
+
+    const stopped = await reload(order.id);
+    assert.equal(stopped.provision_failures, MAX_ATTEMPTS);
+    assert.equal(stopped.provision_retry_at, null);
+    const muchLater = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    assert.equal(await processOrder(stopped, muchLater), false, "The worker has given up");
+
+    const person = await loadUser(payer);
+    await retryOrder({ ...person!, roles: ["admin"] }, order.id);
+    fake.talentDown = false;
+    await processOrder(await reload(order.id), new Date());
+    assert.equal((await reload(order.id)).provision_status, "complete");
+  });
+
+  test("server instances share one Xero access token and only one refreshes it", async () => {
+    await check(admin().from("xero_connections").update({ access_token_ciphertext: null, access_expires_at: null, refresh_locked_until: null }).eq("id", 1));
+    fake.identityDelayMs = 300;
+    // Several requests at once, as from several instances, with no usable token yet.
+    await Promise.all(Array.from({ length: 4 }, (_, i) => upsertXeroContact(`Person ${i}`, `p${i}-${run}@example.test`)));
+    assert.equal(callsTo("identity.xero.com").length, 1, "One refresh, not one per request");
+
+    const row = await check(admin().from("xero_connections").select("*").eq("id", 1).single());
+    assert.ok(row.access_token_ciphertext && row.access_expires_at, "The new access token is shared");
+    assert.equal(row.refresh_locked_until, null, "The refresh lock is released");
+
+    calls.length = 0;
+    await upsertXeroContact("Later", `later-${run}@example.test`);
+    assert.equal(callsTo("identity.xero.com").length, 0, "The shared token is reused");
+  });
+});

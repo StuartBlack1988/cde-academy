@@ -3,7 +3,7 @@ import { assertOrgPermission, attachOrganisation, loadUser, loadUsers, type AppU
 import { orgMembers, permissionsOnlyHeldBy, revokeEnrolment, userCourses, type Enrolment, type UserCourse } from "./commerce";
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, coverageProblem, orgPermissionInfo, type OrgPermission } from "./org-permissions";
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomToken } from "./crypto";
-import { admin, logIfFailed, must } from "./db";
+import { admin, logIfFailed, must, type TableUpdate } from "./db";
 import { internal } from "./errors";
 import { accountDeletedEmail, emailChangedEmail, emailChangeEmail, rolesAddedEmail } from "./emails";
 import { sendMail } from "./mailer";
@@ -235,7 +235,7 @@ async function updateOrganisation(
   orgId: string,
   input: { name?: string; billingEmail?: string; vatRegistered?: boolean; vatNumber?: string },
 ): Promise<void> {
-  const changes: Record<string, unknown> = {};
+  const changes: TableUpdate<"organisations"> = {};
   if (input.name !== undefined) {
     const name = input.name.trim();
     if (name.length < 2) throw new Error("Enter the organisation's name.");

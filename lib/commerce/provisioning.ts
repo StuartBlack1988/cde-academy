@@ -1,0 +1,161 @@
+/** Setting up what a paid order bought: seat pools, enrolments, extensions and TalentLMS access. */
+import { addMonths, canExtend, nextAccessEnd } from "../access";
+import { loadUser } from "../accounts";
+import { admin, logIfFailed, must } from "../db";
+import { noticeEmail } from "../emails";
+import { internal } from "../errors";
+import { sendMail } from "../mailer";
+import { zar } from "../payfast";
+import { enrolTalent, ensureTalentUser, setTalentUserActive } from "../talent";
+import { applyHoldExtension } from "./holds";
+import { courseById, type Enrolment, enrolmentFor, type Order, reloadOrder, settings, snapshot } from "./shared";
+
+export async function provisionOrder(order: Order): Promise<void> {
+  const fresh = await reloadOrder(order.id);
+  if (fresh.provision_status === "complete") return;
+  if (fresh.type === "seat_purchase") {
+    const { data: existing } = await admin().from("seat_pools").select("id").eq("order_id", fresh.id).maybeSingle();
+    if (!existing) {
+      if (!fresh.organisation_id || !fresh.access_months) throw new Error("This seat order has no organisation or access length");
+      const config = await settings();
+      const { error } = await admin().from("seat_pools").insert({
+        organisation_id: fresh.organisation_id,
+        course_id: fresh.course_id,
+        order_id: fresh.id,
+        seats_purchased: fresh.quantity,
+        seats_left: fresh.quantity,
+        access_months: fresh.access_months,
+        hold_until: addMonths(new Date(), config.seat_hold_months).toISOString(),
+      });
+      // 23505: a parallel run already created this order's pool (seat_pools_order_once).
+      if (error && error.code !== "23505") throw internal(error, "Could not create the seats");
+    }
+    return;
+  }
+  if (fresh.type === "individual_enrolment") {
+    const payer = await loadUser(fresh.payer_user_id);
+    if (!payer) throw new Error("Payer not found");
+    let enrolment = await enrolmentFor(payer.id, fresh.course_id);
+    // Enrolled before this payment (two checkouts opened at once, or a seat taken meanwhile):
+    // the money bought nothing, so it goes to an admin instead of being silently absorbed.
+    if (enrolment && enrolment.order_id !== fresh.id) throw new DuplicatePurchase(enrolment.id, payer.name);
+    if (!enrolment) {
+      const now = new Date();
+      const { data, error } = await admin()
+        .from("enrolments")
+        .insert({
+          user_id: payer.id,
+          course_id: fresh.course_id,
+          order_id: fresh.id,
+          source: "individual",
+          access_starts_at: now.toISOString(),
+          access_ends_at: addMonths(now, fresh.access_months ?? 1).toISOString(),
+        })
+        .select("*")
+        .single();
+      if (error || !data) throw internal(error, "Could not enrol");
+      enrolment = data as Enrolment;
+    }
+    await ensureLms(enrolment, payer.email, payer.name);
+    return;
+  }
+  if (fresh.type === "hold_extension") {
+    await applyHoldExtension(fresh);
+    return;
+  }
+  // A payment recorded by an admin for something custom: nothing to set up.
+  if (fresh.type === "manual_payment") return;
+  const ids = fresh.metadata.enrolmentIds ?? [];
+  const months = fresh.metadata.months ?? 1;
+  for (const id of ids) {
+    await applyExtension(id, months, "payfast", fresh.id, fresh.payer_user_id);
+  }
+}
+
+/** An individual enrolment paid for by someone already enrolled on the course. */
+export class DuplicatePurchase extends Error {
+  constructor(
+    readonly enrolmentId: string,
+    payerName: string,
+  ) {
+    super(`${payerName} was already enrolled on this course when this payment arrived, so it gave them nothing. Refund it (Record refund) or arrange it with them.`);
+    this.name = "DuplicatePurchase";
+  }
+}
+
+/** Tells the admins once, when the worker first finds a duplicate purchase. */
+export async function notifyDuplicatePurchase(order: Order, message: string): Promise<void> {
+  try {
+    const course = await courseById(order.course_id);
+    const { systemNotificationRecipients } = await import("../profile");
+    const base = process.env.APP_URL?.trim().replace(/\/$/, "");
+    const detail = `Order ${order.id} for ${course.title} (R${zar(order.amount_cents)}): ${message}`;
+    for (const to of await systemNotificationRecipients()) {
+      await sendMail({
+        to,
+        ...noticeEmail({
+          subject: "Payment for a course the person already has",
+          heading: "Duplicate course payment",
+          message: base ? `${detail} See ${base}/admin?tab=billing.` : detail,
+          origin: base,
+        }),
+      });
+    }
+  } catch (error) {
+    console.error(`Duplicate purchase email for order ${order.id} failed`, error);
+  }
+}
+
+export async function ensureLms(enrolment: Enrolment, email: string, name: string): Promise<void> {
+  const course = await courseById(enrolment.course_id);
+  const talentId = await ensureTalentUser({ email, name, existingId: enrolment.talentlms_user_id });
+  await enrolTalent(talentId, course.talentlms_course_id);
+  await setTalentUserActive(talentId, true);
+  await must(
+    admin().from("enrolments").update({ talentlms_user_id: talentId, lms_access: "open", revoke_reason: null, lms_status: "enrolled" }).eq("id", enrolment.id),
+  );
+}
+
+async function applyExtension(
+  enrolmentId: string,
+  months: number,
+  source: "payfast" | "admin",
+  orderId: string | null,
+  actorId: string,
+): Promise<void> {
+  const { data } = await admin().from("enrolments").select("*").eq("id", enrolmentId).single();
+  if (!data) throw new Error("Enrolment not found");
+  const enrolment = data as Enrolment;
+  if (!canExtend(snapshot(enrolment, false))) throw new Error("This enrolment cannot be extended");
+  const end = nextAccessEnd(new Date(enrolment.access_ends_at), months, new Date());
+  // One transaction: moves the end date and records the extension. A retried order
+  // that already extended this enrolment returns false and changes nothing.
+  const { data: applied, error } = await admin().rpc("apply_extension", {
+    p_enrolment: enrolment.id,
+    p_months: months,
+    p_source: source,
+    // Null for an admin's free months; the function takes null although the generated type says string.
+    p_order: orderId as string,
+    p_actor: actorId,
+    p_expected_end: enrolment.access_ends_at,
+    p_new_end: end.toISOString(),
+  });
+  if (error) throw internal(error);
+  if (applied && source === "admin") {
+    await logIfFailed(
+      admin().from("audit_log").insert({
+        actor_id: actorId,
+        action: "free_months",
+        detail: { enrolmentId, months },
+      }),
+      "Audit log",
+    );
+  }
+  // Runs on a retry too, in case TalentLMS failed after the extension was saved.
+  const person = await loadUser(enrolment.user_id);
+  if (person) await ensureLms(enrolment, person.email, person.name);
+}
+
+export async function grantFreeMonths(actorId: string, enrolmentId: string, months: number): Promise<void> {
+  await applyExtension(enrolmentId, months, "admin", null, actorId);
+}

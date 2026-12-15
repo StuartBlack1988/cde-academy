@@ -13,11 +13,14 @@ npm run dev                 # dev server (Turbopack) on :3000
 npm run build               # production build
 npm run lint                # ESLint
 npm test                    # node:test on tests/*.test.ts, run with --experimental-strip-types (no build step)
+npm run test:integration    # the order pipeline against the local Supabase (npx supabase start); skips without it
 node --experimental-strip-types --test --test-name-pattern="lapsed" tests/domain.test.ts   # single test
 npm run create-admin        # creates the first admin from ADMIN_* env vars (needs SUPABASE_SERVICE_ROLE_KEY)
 ```
 
 Tests import with explicit `.ts` extensions (`../lib/access.ts`) because they run under Node's type stripping, not the Next bundler. Only the pure modules (`lib/access.ts`, `lib/refund-math.ts`, `lib/retry.ts`, `lib/payfast.ts` signing and refund outcomes) are unit-tested; keep business rules that need tests in pure modules like these, free of DB calls and `@/` imports.
+
+`tests/integration/` runs the real `lib/` code against the local database, with TalentLMS, Xero and email faked at `fetch` (`tests/integration/register.mjs` resolves `lib/`'s extensionless imports and stubs `next/server`). It refuses a database that isn't on this machine. It covers the order worker (`processOrder`: provisioning and invoicing apart, retries, duplicates, giving up, admin Retry) and the shared Xero token. Each test makes and deletes its own rows; keep it that way. `lib/` code reached from these tests can't use `@/` imports.
 
 Environment variables are listed in `.env.example`; local values live in `.env.local`. Without the Supabase vars the app still boots: middleware lets public pages through and redirects everything else to `/login`, and `viewer()` returns null.
 
@@ -33,9 +36,9 @@ Environment variables are listed in `.env.example`; local values live in `.env.l
 
 **Roles.** `admin`, `client` (an organisation's admin who buys seat pools and invites learners) and `student`. A user can hold several roles (`user_roles`); `/choose-portal` picks between them. `AppUser.organisationId` comes from `organisation_members`.
 
-**PII is encrypted at rest.** `profiles` stores `name_ciphertext`/`email_ciphertext` (AES-256-GCM, `lib/crypto.ts`) plus `email_hash` (HMAC) for lookups. Never query by plaintext email; use `emailHash(normaliseEmail(...))`. Tokens (invites, set-password) are stored as `hashToken()` output. Changing `FIELD_ENCRYPTION_KEY` makes existing data unreadable.
+**PII is encrypted at rest.** `profiles` stores `name_ciphertext`/`email_ciphertext` (AES-256-GCM, `lib/crypto.ts`) plus `email_hash` (HMAC) for lookups. Never query by plaintext email; use `emailHash(normaliseEmail(...))`. So the admin Users search matches an email only in full, and finds names by decrypting the newest 5,000 profiles (`searchPeople` in `lib/commerce/admin.ts`). Tokens (invites, set-password) are stored as `hashToken()` output. Changing `FIELD_ENCRYPTION_KEY` makes existing data unreadable.
 
-**Order pipeline (`lib/commerce.ts`, the core of the app).**
+**Order pipeline (`lib/commerce/`, the core of the app).** `lib/commerce.ts` re-exports the folder's modules (worker, checkout, provisioning, invoicing, refunds, seats, holds, learners, admin read models and so on); import from `@/lib/commerce` outside it, and put a new function in the module for its area.
 1. `createCheckout` inserts a `pending` order and returns signed PayFast form fields. Order types: `individual_enrolment`, `seat_purchase`, `individual_extension`, `org_extension`.
 2. PayFast POSTs to `/api/payfast/itn` → `handleItn` checks the signature, validates the notification with PayFast, checks the amount, and marks the order `paid` (idempotent). It then runs `processQueues()` in `after()`.
 3. `processQueues()` is the single background worker. It also runs in the daily Vercel cron `/api/cron` (`vercel.json`, `Authorization: Bearer $CRON_SECRET`) and every 10 minutes from `/api/cron/queue`, called by pg_cron in Supabase (migration 021; the Hobby plan allows only daily Vercel crons). That route also accepts a token the database generates and checks itself (`queue_cron_token_ok`); the job only runs where the Vault secret `queue_cron_url` is set; every route that runs it has `maxDuration = 300`, matching the lock lease. It provisions paid orders (seat pools, enrolments, extensions + TalentLMS user/enrolment), creates Xero invoices, lapses expired seat invites, revokes LMS access that is due, syncs progress from TalentLMS, and retries credit notes. Each order tracks `provision_status` and `invoice_status` separately (`pending`/`complete`/`failed`, with the last error in `provision_error`/`invoice_error`; write only a step's own columns, never a copy of `metadata`), so a failure in one integration doesn't block the other. A failed step is retried with backoff (`provision_failures`/`provision_retry_at`, `invoice_failures`/`invoice_retry_at`, schedule in `lib/retry.ts`); after `MAX_ATTEMPTS` the worker stops, emails the admins, and waits for Retry on the admin Billing tab (`retryOrder`). Keep new steps idempotent; they will be re-run.
@@ -45,6 +48,8 @@ Environment variables are listed in `.env.example`; local values live in `.env.l
 **Integrations.** `lib/payfast.ts` (signing must match PayFast's field order and encoding; sandbox URLs by default), `lib/talent.ts` (TalentLMS REST API, throws if unconfigured), `lib/xero.ts` (OAuth tokens kept in the single-row `xero_connections` table, connected through `/api/admin/xero`; one access token is shared by every instance, and only the holder of `xero_try_refresh_lock` refreshes it, because Xero rotates the refresh token on each use), `lib/mailer.ts` (Resend; outside production with no key it just logs the email).
 
 ## Database
+
+`lib/database.types.ts` is generated from the schema and types `admin()`, so a misspelt column or a wrong value type fails `tsc`. After a migration, apply it locally and regenerate: `npx supabase migration up`, then `npx supabase gen types typescript --local --schema public > lib/database.types.ts`. `TableUpdate<"orders">`, `DbEnum<...>` and `DbFunction` in `lib/db.ts` name its parts.
 
 Schema changes are SQL files in `supabase/migrations/`, numbered in order (`001_init.sql` holds the schema, RLS policies, the `is_admin()`/`my_org()` helpers, the `platform_settings` row and the seed course). Every new table needs `enable row level security` and a select policy in the same style; `002_api_grants.sql` grants the anon/authenticated roles table access, so RLS is the only thing limiting rows. Singleton tables (`platform_settings`, `xero_connections`) use `id = 1`.
 

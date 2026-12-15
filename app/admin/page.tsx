@@ -26,7 +26,7 @@ export const dynamic = "force-dynamic";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; xero?: string; run?: string; user?: string; from?: string; to?: string }> }) {
+export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; xero?: string; run?: string; user?: string; from?: string; to?: string; q?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
   if (!user.roles.includes("admin")) redirect("/choose-portal");
@@ -49,7 +49,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   const to = query.to && day.test(query.to) ? query.to : defaultRange.to;
   const [data, seats, holds, drift, crud, person, refunds, sources, reconcile, platform] = await Promise.all([
     // Only what the open tab shows: orders for Billing, people for the Users list.
-    adminHome({ orders: tab === "billing", people: tab === "users" && !editing }),
+    adminHome({ orders: tab === "billing", people: tab === "users" && !editing, search: query.q }),
     tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[]),
     tab === "seats" ? adminHolds() : Promise.resolve(null),
     tab === "seats" ? lmsDrift() : Promise.resolve(null),
@@ -187,6 +187,22 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
               <h2 className="text-xl font-semibold text-navy">Users</h2>
               <InviteUser />
             </div>
+            <form method="get" className="flex flex-wrap items-end gap-2" role="search">
+              <input type="hidden" name="tab" value="users" />
+              <div className="grid gap-1">
+                <label htmlFor="people-search">Find a person</label>
+                <input id="people-search" name="q" type="search" defaultValue={query.q ?? ""} maxLength={200} placeholder="Full email, username or name" />
+              </div>
+              <button type="submit" className="btn secondary">Search</button>
+              {query.q ? <Link href="?tab=users">Clear</Link> : null}
+            </form>
+            {query.q ? (
+              <p className="text-sm text-ink" role="status">
+                {data.people.length ? `${data.people.length} found.` : "Nobody matches."}
+                {query.q.includes("@") ? " Emails are matched in full." : ""}
+                {data.searchPartial ? " Names are only searched among the newest 5,000 people; search by email or username to find older accounts." : ""}
+              </p>
+            ) : null}
             <TableWrap label="Users">
               <table className="compact">
                 <thead>

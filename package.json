@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:integration": "node --env-file=.env.local --experimental-transform-types --no-warnings --import ./tests/integration/register.mjs --test tests/integration/*.test.ts",
     "create-admin": "node --experimental-strip-types scripts/create-admin.ts",
     "demo-orders": "node --env-file=.env.local --experimental-strip-types scripts/demo-orders.ts",
     "demo-refunds": "node --env-file=.env.local --experimental-strip-types scripts/demo-refunds.ts"
