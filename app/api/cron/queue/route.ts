@@ -8,9 +8,10 @@ export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 /**
- * Background worker every 10 minutes (Vercel cron): provisions and invoices paid orders whose
- * Payfast notification run didn't finish, and retries failed steps when they are due.
- * The daily /api/cron also runs the worker, plus cleanup and the sync health check.
+ * Background worker, meant to be called every 10 minutes with `Authorization: Bearer $CRON_SECRET`:
+ * provisions and invoices paid orders whose Payfast notification run didn't finish, and retries
+ * failed steps when they are due. Vercel's Hobby plan only allows daily crons, so this is called
+ * by a scheduler outside vercel.json. The daily /api/cron also runs the worker.
  */
 export async function GET(request: Request) {
   if (!cronAuthorized(request)) {

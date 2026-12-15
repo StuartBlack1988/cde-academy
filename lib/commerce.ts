@@ -337,7 +337,7 @@ export async function handleItn(rawBody: string): Promise<void> {
 }
 
 // No longer than a function may run (maxDuration 300 on every route that runs the worker), so a
-// run that was cut off frees the lock in time for the next 10-minute cron.
+// run that was cut off frees the lock in time for the next scheduled run.
 const QUEUE_LEASE_SECONDS = 5 * 60;
 const QUEUE_MAX_PASSES = 5;
 
