@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { cache } from "react";
 import { ZodError } from "zod";
-import { loadUser, type AppUser } from "./accounts";
+import { loadMfaRoles, loadUser, type AppUser } from "./accounts";
 import { admin, isSupabaseConfigured } from "./db";
 import { forLog, GENERIC_ERROR, InternalError } from "./errors";
 import { rateLimit } from "./rate-limit";
@@ -16,14 +16,20 @@ export const viewer = cache(async (): Promise<AppUser | null> => {
   const supabase = await authClient();
   const { data } = await supabase.auth.getUser();
   if (!data.user) return null;
-  const user = await loadUser(data.user.id);
+  const [user, mfaRoles] = await Promise.all([loadUser(data.user.id), loadMfaRoles()]);
   // A deleted account's session is never treated as signed in.
   if (!user || user.deleted) return null;
-  if (!user.roles.includes("admin")) return user;
-  // Admins can see everyone's details, so the Admin role counts only after two-step sign-in (/mfa).
+  // Roles chosen on the profile's Admin → Authentication (Admin unless changed) count only after two-step sign-in (/mfa).
+  const held = user.roles.filter((role) => mfaRoles.includes(role));
+  if (held.length === 0) return user;
   const { data: level } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
   if (level?.currentLevel === "aal2") return user;
-  return { ...user, roles: user.roles.filter((role) => role !== "admin"), adminPending: level?.nextLevel === "aal2" ? "verify" : "enrol" };
+  return {
+    ...user,
+    roles: user.roles.filter((role) => !held.includes(role)),
+    mfaPending: level?.nextLevel === "aal2" ? "verify" : "enrol",
+    mfaHeld: held,
+  };
 });
 
 /**

@@ -40,16 +40,24 @@ export function useConfirm() {
     if (options && element && !element.open) element.showModal();
   }, [options]);
 
-  // Settles the promise once, then closes; closing by Escape or Close lands here as a no.
+  // The answer is given when the dialog's close event fires, however it closed (Escape and Close are a
+  // no). Answering before that would let this close event answer a confirm() asked straight after.
+  const result = useRef(false);
   const settle = (ok: boolean) => {
-    const resolve = answer.current;
-    answer.current = null;
+    result.current = ok;
     if (dialog.current?.open) dialog.current.close();
+    else closed();
+  };
+  const closed = () => {
+    const resolve = answer.current;
+    const ok = result.current;
+    answer.current = null;
+    result.current = false;
     resolve?.(ok);
   };
 
   const element = (
-    <Modal dialog={dialog} title={options?.title} size="sm" onClose={() => settle(false)}>
+    <Modal dialog={dialog} title={options?.title} size="sm" onClose={closed}>
       {options ? (
         <>
           {options.body ? <div className="text-ink/85">{options.body}</div> : null}

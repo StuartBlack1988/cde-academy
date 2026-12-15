@@ -60,7 +60,7 @@ export function MfaForm({ mode, next, otherPortals }: { mode: "enrol" | "verify"
           <h2 className="text-xl font-semibold text-navy">Enter your code</h2>
           <p>Open your authenticator app and enter the code it shows for CDE Academy.</p>
           {codeForm}
-          <p className="text-sm text-ink/75">Lost your phone? Ask another platform admin to reset your two-step sign-in.</p>
+          <p className="text-sm text-ink/75">Lost your phone? Ask a platform admin to reset your two-step sign-in.</p>
         </>
       ) : setup ? (
         <>
@@ -77,8 +77,8 @@ export function MfaForm({ mode, next, otherPortals }: { mode: "enrol" | "verify"
         <>
           <h2 className="text-xl font-semibold text-navy">Set up two-step sign-in</h2>
           <p>
-            The Admin portal shows everyone&apos;s personal information, so admins sign in with a password and a code from an authenticator app on
-            their phone. It takes about a minute.
+            To keep personal information safe, your account signs in with a password and a code from an authenticator app on your phone. It
+            takes about a minute to set up.
           </p>
           <FormStatus error={error} />
           <button type="button" onClick={start} disabled={busy} aria-busy={busy}>
@@ -88,7 +88,7 @@ export function MfaForm({ mode, next, otherPortals }: { mode: "enrol" | "verify"
       )}
       {otherPortals ? (
         <p className="text-sm">
-          <Link href="/choose-portal">Continue without the Admin portal</Link>
+          <Link href="/choose-portal">Continue to your other portals</Link>
         </p>
       ) : null}
     </div>

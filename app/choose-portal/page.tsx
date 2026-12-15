@@ -13,9 +13,9 @@ const href: Record<string, string> = { admin: "/admin", client: "/client", stude
 export default async function ChoosePortalPage() {
   const user = await viewer();
   if (!user) redirect("/login");
-  // An admin who hasn't passed two-step sign-in this session: Admin is offered through /mfa.
-  if (user.roles.length === 0) redirect(user.adminPending ? "/mfa" : "/profile");
-  if (user.roles.length === 1 && !user.adminPending) redirect(href[user.roles[0]]);
+  // Roles that need two-step sign-in and haven't had it this session are offered through /mfa.
+  if (user.roles.length === 0) redirect(user.mfaPending ? "/mfa" : "/profile");
+  if (user.roles.length === 1 && !user.mfaPending) redirect(href[user.roles[0]]);
   return (
     <>
     <PortalHeader title="Choose a portal" name={user.name} roles={[]} eyebrow={`Welcome, ${user.name}`} />
@@ -30,11 +30,11 @@ export default async function ChoosePortalPage() {
               {labels[role]} portal
             </Link>
           ))}
-          {user.adminPending ? (
-            <Link href="/mfa?next=/admin" className="btn secondary no-underline">
-              Admin portal (needs your authenticator code)
+          {user.mfaHeld.map((role) => (
+            <Link key={role} href={`/mfa?next=${href[role]}`} className="btn secondary no-underline">
+              {labels[role]} portal (needs your authenticator code)
             </Link>
-          ) : null}
+          ))}
         </div>
       </div>
     </main>

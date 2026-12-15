@@ -9,19 +9,19 @@ export const dynamic = "force-dynamic";
 
 /** Only a path on this site, so the page can't be used to send people elsewhere. */
 function safeNext(value: string | undefined): string {
-  return value && value.startsWith("/") && !value.startsWith("//") ? value : "/admin";
+  return value && value.startsWith("/") && !value.startsWith("//") ? value : "/choose-portal";
 }
 
 export default async function MfaPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
   const next = safeNext((await searchParams).next);
-  if (!user.adminPending) redirect(user.roles.includes("admin") ? next : "/choose-portal");
+  if (!user.mfaPending) redirect(next);
   return (
     <>
-      <PortalHeader title="Two-step sign-in" name={user.name} roles={[]} eyebrow="Admin portal" />
+      <PortalHeader title="Two-step sign-in" name={user.name} roles={[]} />
       <main id="main" className="mx-auto max-w-lg px-4 py-12">
-        <MfaForm mode={user.adminPending} next={next} otherPortals={user.roles.length > 0} />
+        <MfaForm mode={user.mfaPending} next={next} otherPortals={user.roles.length > 0} />
       </main>
       <PublicFooter />
     </>

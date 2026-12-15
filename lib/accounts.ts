@@ -32,10 +32,12 @@ export type AppUser = {
   /** They accepted the current Terms and Privacy notice (lib/legal.ts); if not, the portals ask before anything else. */
   legalAccepted: boolean;
   /**
-   * Set by viewer() when the person is an admin but this session hasn't passed two-step sign-in:
-   * "enrol" (no authenticator app yet) or "verify" (needs a code). Admin is left out of `roles` until then.
+   * Set by viewer() when the person holds a role that needs two-step sign-in (platform_settings.mfa_roles)
+   * but this session hasn't passed it: "enrol" (no authenticator app yet) or "verify" (needs a code).
+   * Those roles are left out of `roles`, and listed in `mfaHeld`, until then.
    */
-  adminPending: "enrol" | "verify" | null;
+  mfaPending: "enrol" | "verify" | null;
+  mfaHeld: Role[];
 };
 
 type ProfileRow = {
@@ -52,6 +54,18 @@ type ProfileRow = {
 };
 
 type MemberRow = { organisation_id: unknown; permissions?: unknown };
+
+export const ROLES: Role[] = ["admin", "client", "student"];
+
+/**
+ * The roles that need two-step sign-in before they apply (platform_settings.mfa_roles). If the setting
+ * can't be read, Admin still needs it: a failed read must not open the Admin portal without a code.
+ */
+export async function loadMfaRoles(): Promise<Role[]> {
+  const { data, error } = await admin().from("platform_settings").select("mfa_roles").eq("id", 1).maybeSingle();
+  if (error || !data) return ["admin"];
+  return ROLES.filter((role) => data.mfa_roles.includes(role));
+}
 
 export async function loadUser(id: string): Promise<AppUser | null> {
   const [{ data: profile }, { data: roles }, { data: member }] = await Promise.all([
@@ -107,7 +121,8 @@ function toAppUser(profile: ProfileRow, roles: { role: unknown }[], member: Memb
     deleted: Boolean(profile.deleted_at),
     referralAnswered: Boolean(profile.referral_answered_at),
     legalAccepted: legalAccepted({ termsVersion: profile.terms_version, privacyVersion: profile.privacy_version }),
-    adminPending: null,
+    mfaPending: null,
+    mfaHeld: [],
   };
 }
 

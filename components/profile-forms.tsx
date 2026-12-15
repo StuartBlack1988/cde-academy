@@ -630,6 +630,78 @@ export function RefundFeeForm({ cents }: { cents: number }) {
   );
 }
 
+type MfaRole = "admin" | "client" | "student";
+
+const MFA_ROLE_INFO: { role: MfaRole; label: string; hint: string }[] = [
+  { role: "admin", label: "Admin portal", hint: "Admins can see everyone's personal information. Keep this on once the site is live." },
+  { role: "client", label: "Organisation portal", hint: "Organisation admins see their learners' names, emails and progress." },
+  { role: "student", label: "Student portal", hint: "Learners see only their own courses and details." },
+];
+
+/** Which portals need a code from an authenticator app as well as the password. */
+export function MfaRolesForm({ roles }: { roles: MfaRole[] }) {
+  const action = useProfileAction();
+  const { confirm, dialog } = useConfirm();
+  const [chosen, setChosen] = useState<MfaRole[]>(roles);
+
+  function set(role: MfaRole, on: boolean) {
+    action.clear();
+    setChosen((current) => (on ? [...current.filter((item) => item !== role), role] : current.filter((item) => item !== role)));
+  }
+
+  async function save(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const turningOff = roles.filter((role) => !chosen.includes(role));
+    const turningOn = chosen.filter((role) => !roles.includes(role));
+    const names = (list: MfaRole[]) => list.map((role) => MFA_ROLE_INFO.find((item) => item.role === role)?.label).join(", ");
+    if (turningOff.length === 0 && turningOn.length === 0) return;
+    const offNote = turningOff.includes("admin")
+      ? "Anyone with an admin's password could then open the Admin portal and everyone's personal information. The Privacy notice says admins use a code, so turn it back on before the site goes live."
+      : "People will sign in to it with their password alone.";
+    const onNote = "Everyone who uses it will be asked to set up an authenticator app on their phone the next time they open it.";
+    const ok = await confirm({
+      title:
+        turningOn.length === 0
+          ? `Turn off two-step sign-in for the ${names(turningOff)}?`
+          : turningOff.length === 0
+            ? `Turn on two-step sign-in for the ${names(turningOn)}?`
+            : "Change two-step sign-in?",
+      body:
+        turningOn.length > 0 && turningOff.length > 0 ? (
+          <ul className="grid list-disc gap-2 pl-5">
+            <li>
+              Off for the {names(turningOff)}. {offNote}
+            </li>
+            <li>
+              On for the {names(turningOn)}. {onNote}
+            </li>
+          </ul>
+        ) : turningOff.length > 0 ? (
+          offNote
+        ) : (
+          onNote
+        ),
+      confirmLabel: turningOn.length === 0 ? "Turn it off" : turningOff.length === 0 ? "Turn it on" : "Save changes",
+      destructive: turningOff.length > 0,
+    });
+    if (!ok) return;
+    await action.run({ action: "mfa-roles", roles: chosen });
+  }
+
+  return (
+    <form className="grid gap-4" onSubmit={save}>
+      {MFA_ROLE_INFO.map((item) => (
+        <Toggle key={item.role} checked={chosen.includes(item.role)} onChange={(on) => set(item.role, on)} label={item.label} hint={item.hint} />
+      ))}
+      <Feedback result={action.result} />
+      <div>
+        <SaveButton busy={action.busy} />
+      </div>
+      {dialog}
+    </form>
+  );
+}
+
 // ---- Organisation ----
 
 export function OrganisationForm({

@@ -21,7 +21,7 @@ type Data = Awaited<ReturnType<typeof studentPortal>>;
 export default async function StudentPage({ searchParams }: { searchParams: Promise<{ notice?: string; paid?: string; tab?: string; invoiceError?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
-  if (!user.roles.includes("student")) redirect("/choose-portal");
+  if (!user.roles.includes("student")) redirect(user.mfaHeld.includes("student") ? "/mfa?next=/student" : "/choose-portal");
   assertRole(user, "student");
   const query = await searchParams;
   const tab = query.tab === "courses" ? "courses" : query.tab === "billing" ? "billing" : "my-courses";

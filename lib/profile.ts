@@ -1,5 +1,5 @@
 import { holdFeeProblem } from "./access";
-import { assertOrgPermission, attachOrganisation, loadUser, loadUsers, type AppUser, type Role } from "./accounts";
+import { assertOrgPermission, attachOrganisation, loadMfaRoles, loadUser, loadUsers, ROLES, type AppUser, type Role } from "./accounts";
 import { orgMembers, permissionsOnlyHeldBy, revokeEnrolment, userCourses, type Enrolment, type UserCourse } from "./commerce";
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, coverageProblem, orgPermissionInfo, type OrgPermission } from "./org-permissions";
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomToken } from "./crypto";
@@ -358,8 +358,22 @@ export async function grantAdmin(actor: AppUser, userId: string, origin: string)
   return `${person.name} is now an admin and has been emailed.`;
 }
 
-/** Removes another admin's authenticator app (lost phone). They set up a new one when they next open Admin. */
-export async function resetAdminMfa(actor: AppUser, userId: string): Promise<string> {
+/**
+ * Chooses which roles need two-step sign-in. Turning it on for a role means everyone with it sets up an
+ * authenticator app the next time they open that portal; turning it off lets the role in with a password.
+ */
+export async function saveMfaRoles(user: AppUser, roles: Role[]): Promise<string> {
+  if (!user.roles.includes("admin")) throw new Error("Admins only");
+  const chosen = ROLES.filter((role) => roles.includes(role));
+  const before = await loadMfaRoles();
+  const { error } = await admin().from("platform_settings").update({ mfa_roles: chosen }).eq("id", 1);
+  if (error) throw internal(error, "Could not save the two-step sign-in settings");
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "mfa_roles", detail: { before, after: chosen } }), "Audit log");
+  return chosen.length === 0 ? "Two-step sign-in is off for every portal." : "Two-step sign-in settings saved.";
+}
+
+/** Removes someone's authenticator app (lost phone). They set up a new one when they next open a portal that needs it. */
+export async function resetMfa(actor: AppUser, userId: string): Promise<string> {
   if (!actor.roles.includes("admin")) throw new Error("Admins only");
   if (actor.id === userId) throw new Error("Ask another admin to reset your two-step sign-in.");
   const person = await loadUser(userId);
@@ -371,7 +385,7 @@ export async function resetAdminMfa(actor: AppUser, userId: string): Promise<str
     if (removed.error) throw internal(removed.error, "Could not reset their two-step sign-in");
   }
   await logIfFailed(admin().from("audit_log").insert({ actor_id: actor.id, action: "mfa_reset", detail: { userId } }), "Audit log");
-  return `${person.name}'s two-step sign-in was reset. They set up a new authenticator app the next time they open the Admin portal.`;
+  return `${person.name}'s two-step sign-in was reset. They set up a new authenticator app the next time they open a portal that needs one.`;
 }
 
 export async function loadNotificationEmail(): Promise<string> {

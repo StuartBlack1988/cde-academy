@@ -5,8 +5,9 @@ import { internal } from "@/lib/errors";
 import { activityCookie, jsonError, limitBy, viewer } from "@/lib/http";
 import { authClient } from "@/lib/supabase/server";
 
-// Two-step sign-in for platform admins (POPIA s 19): set up an authenticator app, then enter its
-// six-digit code. Passing it raises the session to aal2, which viewer() needs before it grants Admin.
+// Two-step sign-in (POPIA s 19) for the roles that need it (Admin, and any other chosen on the
+// profile's Admin → Authentication): set up an authenticator app, then enter its six-digit code.
+// Passing it raises the session to aal2, which viewer() needs before it grants those roles.
 
 const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("enrol") }),
@@ -17,7 +18,7 @@ export async function POST(request: Request) {
   const user = await viewer();
   if (!user) return NextResponse.json({ error: "Sign in required" }, { status: 401 });
   try {
-    if (!user.adminPending) throw new Error("There is nothing to verify for this account.");
+    if (!user.mfaPending) throw new Error("There is nothing to verify for this account.");
     const body = bodySchema.parse(await request.json());
     const supabase = await authClient();
     const { data: factors, error: listError } = await supabase.auth.mfa.listFactors();
@@ -36,7 +37,7 @@ export async function POST(request: Request) {
 
     const blocked = await limitBy(`mfa:${user.id}`, 10);
     if (blocked) return blocked;
-    const enrolling = user.adminPending === "enrol";
+    const enrolling = user.mfaPending === "enrol";
     const factorId = enrolling ? body.factorId : factors.totp[0]?.id;
     if (!factorId || (enrolling && !factors.all.some((item) => item.id === factorId))) throw new Error("Start the set-up again.");
     const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId, code: body.code });

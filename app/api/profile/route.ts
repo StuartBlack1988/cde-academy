@@ -20,6 +20,7 @@ import {
   removeRole,
   requestEmailChange,
   saveName,
+  saveMfaRoles,
   saveNotificationEmail,
   saveOrganisation,
   saveRegistration,
@@ -89,6 +90,7 @@ const bodySchema = z.discriminatedUnion("action", [
   }),
   z.object({ action: z.literal("org-admin-remove"), userId: z.string().uuid() }),
   z.object({ action: z.literal("notification-email"), email: z.string().max(320) }),
+  z.object({ action: z.literal("mfa-roles"), roles: z.array(role).max(3) }),
 ]);
 
 /** Changes the signed-in person's own profile. Each action checks the role it needs. */
@@ -198,6 +200,8 @@ export async function POST(request: Request) {
         response.cookies.delete("cde_active");
         return response;
       }
+      case "mfa-roles":
+        return NextResponse.json({ message: await saveMfaRoles(user, body.roles) });
       case "notification-email":
         await saveNotificationEmail(user, body.email);
         return NextResponse.json({ message: body.email.trim() ? "Notification email saved." : "Notifications will go to every admin." });

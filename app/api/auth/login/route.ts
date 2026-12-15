@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { findByUsername } from "@/lib/accounts";
+import { findByUsername, loadMfaRoles } from "@/lib/accounts";
 import { admin, logIfFailed } from "@/lib/db";
 import { activityCookie, jsonError, limit, limitBy } from "@/lib/http";
 import { authClient } from "@/lib/supabase/server";
@@ -48,9 +48,10 @@ export async function POST(request: Request) {
       );
     }
     await logIfFailed(admin().from("audit_log").insert({ actor_id: account.id, action: "signed_in", detail: {} }), "Audit log");
-    // Admins finish signing in with a code from their authenticator app (or set one up) on /mfa.
+    // Roles that need two-step sign-in finish with a code from an authenticator app (or set one up) on /mfa.
     let mfa: "enrol" | "verify" | null = null;
-    if (account.roles.includes("admin")) {
+    const mfaRoles = await loadMfaRoles();
+    if (account.roles.some((role) => mfaRoles.includes(role))) {
       const { data: level } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
       mfa = level?.nextLevel === "aal2" ? "verify" : "enrol";
     }

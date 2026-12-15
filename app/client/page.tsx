@@ -23,7 +23,7 @@ type Tab = (typeof TABS)[number];
 export default async function ClientPage({ searchParams }: { searchParams: Promise<{ tab?: string; buy?: string; paid?: string; invoiceError?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
-  if (!user.roles.includes("client")) redirect("/choose-portal");
+  if (!user.roles.includes("client")) redirect(user.mfaHeld.includes("client") ? "/mfa?next=/client" : "/choose-portal");
   const query = await searchParams;
   // The Payments tab is now Billing.
   if (query.tab === "payments") redirect("/client?tab=billing");

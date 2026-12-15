@@ -20,7 +20,7 @@ import { appOrigin, jsonError, viewer } from "@/lib/http";
 import { TALENT_SYNC_JOB } from "@/lib/lms-sync";
 import { forLog } from "@/lib/errors";
 import { changeTestimonial } from "@/lib/feedback";
-import { resetAdminMfa } from "@/lib/profile";
+import { resetMfa } from "@/lib/profile";
 import { admin, logIfFailed } from "@/lib/db";
 
 // "Run now" finishes the TalentLMS sync after the response, within this limit.
@@ -161,7 +161,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
     if (body.action === "reset-mfa" && body.id) {
-      return NextResponse.json({ ok: true, message: await resetAdminMfa(user, body.id) });
+      return NextResponse.json({ ok: true, message: await resetMfa(user, body.id) });
     }
     if (body.action === "testimonial" && body.id && body.testimonialChange) {
       return NextResponse.json({ ok: true, message: await changeTestimonial(user, body.id, body.testimonialChange) });

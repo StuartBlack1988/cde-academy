@@ -14,6 +14,7 @@ import { feedbackReport, type FeedbackReport } from "@/lib/feedback";
 import { ConnectionsPanel } from "@/components/admin-connections";
 import { CpdPanel } from "@/components/admin-cpd";
 import { ResetMfa } from "@/components/admin-person";
+import { loadMfaRoles } from "@/lib/accounts";
 import { cpdCompletions, type CpdRow } from "@/lib/cpd";
 import { admin, logIfFailed } from "@/lib/db";
 import { checkConnections } from "@/lib/connections";
@@ -36,7 +37,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; view?: string; course?: string; xero?: string; run?: string; user?: string; from?: string; to?: string; q?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
-  if (!user.roles.includes("admin")) redirect(user.adminPending ? "/mfa?next=/admin" : "/choose-portal");
+  if (!user.roles.includes("admin")) redirect(user.mfaHeld.includes("admin") ? "/mfa?next=/admin" : "/choose-portal");
   const query = await searchParams;
   // Settings, Connections and CRUD are now one System tab; old links (e.g. emailed CRUD run links) still land there.
   if (query.tab === "settings" || query.tab === "connections" || query.tab === "crud") {
@@ -471,7 +472,7 @@ function revokeLabel(reason: string): string {
   return revokeLabels[reason] ?? humanise(reason).toLowerCase();
 }
 
-function UserEdit({ detail }: { detail: Awaited<ReturnType<typeof adminUserDetail>> }) {
+async function UserEdit({ detail }: { detail: Awaited<ReturnType<typeof adminUserDetail>> }) {
   if (!detail) {
     return (
       <section className="card grid gap-3">
@@ -481,6 +482,7 @@ function UserEdit({ detail }: { detail: Awaited<ReturnType<typeof adminUserDetai
     );
   }
   const { user, courses } = detail;
+  const mfaRoles = await loadMfaRoles();
   return (
     <section className="card grid gap-5" aria-labelledby="user-heading">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -526,7 +528,8 @@ function UserEdit({ detail }: { detail: Awaited<ReturnType<typeof adminUserDetai
         <a className="btn secondary no-underline" href={`/api/admin/export?userId=${user.id}`} download>
           Download their data
         </a>
-        {user.roles.includes("admin") ? <ResetMfa userId={user.id} name={user.name} /> : null}
+        {/* Anyone with a role that needs two-step sign-in may have an authenticator app to reset. */}
+        {user.roles.some((role) => mfaRoles.includes(role)) ? <ResetMfa userId={user.id} name={user.name} /> : null}
         <p className="basis-full text-sm text-ink/75">
           The download is everything we hold about {user.name}, for a POPIA access request. Send it only to them, and only once you have confirmed
           who is asking.
