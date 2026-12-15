@@ -185,6 +185,8 @@ export async function createPaidInvoice(input: {
   description: string;
   quantity: number;
   unitAmount: number;
+  /** More lines after the first, e.g. the lapsed extension admin fee. */
+  extraLines?: { description: string; quantity: number; unitAmount: number }[];
   reference: string;
   /** Where the money arrived. Defaults to the Payfast clearing account, today, with no reference. */
   payment?: { via: "payfast" | "bank"; date?: string; reference?: string };
@@ -252,13 +254,13 @@ export async function createPaidInvoice(input: {
               Reference: input.reference,
               Status: "AUTHORISED",
               LineItems: [
-                {
-                  Description: input.description,
-                  Quantity: input.quantity,
-                  UnitAmount: input.unitAmount,
+                ...[{ description: input.description, quantity: input.quantity, unitAmount: input.unitAmount }, ...(input.extraLines ?? [])].map((line) => ({
+                  Description: line.description,
+                  Quantity: line.quantity,
+                  UnitAmount: line.unitAmount,
                   AccountCode: process.env.XERO_SALES_ACCOUNT_CODE ?? "200",
                   TaxType: taxType,
-                },
+                })),
               ],
             },
           ],

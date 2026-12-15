@@ -53,6 +53,9 @@ export function useConfirm() {
     const ok = result.current;
     answer.current = null;
     result.current = false;
+    // Forget the question, so an effect React re-runs later (e.g. reconnecting the subtree during a
+    // router.refresh) doesn't open the dialog again.
+    setOptions(null);
     resolve?.(ok);
   };
 

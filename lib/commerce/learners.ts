@@ -9,7 +9,7 @@ import { removeFromTalentCourse, setTalentUserActive, talentLoginUrl, talentProg
 import { after } from "next/server";
 import { liveLmsStatus, type LmsStatus } from "./admin";
 import { refundOffer } from "./refunds";
-import { type Course, courseById, coursesById, type Enrolment, extensionOpen, organisationName, publicCourse, snapshot } from "./shared";
+import { type Course, courseById, coursesById, type Enrolment, extensionOpen, organisationName, publicCourse, settings, snapshot } from "./shared";
 import { forLog } from "../errors";
 
 export async function openCourse(user: AppUser, enrolmentId: string, origin: string): Promise<string> {
@@ -97,7 +97,7 @@ export async function studentPortal(user: AppUser) {
     .filter((course) => !taken.has(course.id))
     .map((course) => publicCourse(course));
   const orgName = new Map((orgs ?? []).map((org) => [org.id as string, org.name as string]));
-  const live = await liveLmsStatus(rows, courses, PORTAL_TALENT_WAIT_MS);
+  const [live, config] = await Promise.all([liveLmsStatus(rows, courses, PORTAL_TALENT_WAIT_MS), settings()]);
   const enrolments = await Promise.all(
     rows.map(async (row) => {
       const course = courses.get(row.course_id) as Course;
@@ -119,6 +119,7 @@ export async function studentPortal(user: AppUser) {
         lms: live.get(row.id)?.lms ?? ("unknown" as LmsStatus),
         liveProgress: live.get(row.id)?.progress ?? row.progress_percent,
         extensionPriceCents: course.extension_price_cents,
+        lapsedExtensionFeeCents: config.lapsed_extension_fee_cents,
         additionalMonths: course.additional_months,
         ...refund,
       };

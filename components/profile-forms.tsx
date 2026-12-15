@@ -495,6 +495,8 @@ export function PlatformSettingsForm({ settings }: { settings: import("@/lib/pro
             action: "platform-settings",
             seatHoldMonths: Number(data.get("seatHoldMonths")),
             holdExtensionFeeCents: Math.round(Number(String(data.get("holdFee") ?? "0").replace(/[\s,]/g, "")) * 100),
+            holdReinstatementFeeCents: Math.round(Number(String(data.get("reinstateFee") ?? "0").replace(/[\s,]/g, "")) * 100),
+            lapsedExtensionFeeCents: Math.round(Number(String(data.get("lapsedFee") ?? "0").replace(/[\s,]/g, "")) * 100),
             holdExtensionMonths: Number(data.get("holdExtensionMonths")),
             clearingCode: String(data.get("clearingCode") ?? ""),
             bankCode: String(data.get("bankCode") ?? ""),
@@ -521,8 +523,38 @@ export function PlatformSettingsForm({ settings }: { settings: import("@/lib/pro
               aria-describedby="hold-fee-hint"
             />
             <p id="hold-fee-hint" className="mt-1 text-sm text-ink/70">
-              The admin fee an organisation pays through Payfast to extend the hold on a seat purchase. Use 0 for free extensions; otherwise at
-              least R5 (Payfast&apos;s minimum).
+              The admin fee an organisation pays through Payfast to extend a running hold on a seat purchase, in its last month. Use 0 for free
+              extensions; otherwise at least R5 (Payfast&apos;s minimum).
+            </p>
+          </div>
+          <div>
+            <label htmlFor="reinstate-fee">Hold reinstatement fee (R)</label>
+            <input
+              id="reinstate-fee"
+              name="reinstateFee"
+              inputMode="decimal"
+              required
+              defaultValue={(settings.holdReinstatementFeeCents / 100).toFixed(2)}
+              aria-describedby="reinstate-fee-hint"
+            />
+            <p id="reinstate-fee-hint" className="mt-1 text-sm text-ink/70">
+              The admin fee an organisation pays through Payfast to reinstate a hold that has already lapsed. Use 0 for free reinstatements;
+              otherwise at least R5.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="lapsed-fee">Lapsed course extension fee (R)</label>
+            <input
+              id="lapsed-fee"
+              name="lapsedFee"
+              inputMode="decimal"
+              required
+              defaultValue={(settings.lapsedExtensionFeeCents / 100).toFixed(2)}
+              aria-describedby="lapsed-fee-hint"
+            />
+            <p id="lapsed-fee-hint" className="mt-1 text-sm text-ink/70">
+              Added once per learner, on top of the course&apos;s monthly extension price, when someone extends course access that has already
+              ended (the new months start that day). Not refundable. Use 0 for no extra charge; otherwise at least R5.
             </p>
           </div>
           <div>
@@ -538,7 +570,8 @@ export function PlatformSettingsForm({ settings }: { settings: import("@/lib/pro
               aria-describedby="hold-extension-months-hint"
             />
             <p id="hold-extension-months-hint" className="mt-1 text-sm text-ink/70">
-              How much longer each extension holds the unused seats, counted from the current hold date (or today, if it has lapsed).
+              How much longer each extension holds the unused seats: a running hold moves on from its hold date, and a lapsed one is
+              reinstated from the day it is paid (or given). Used for organisations&apos; extensions and the free +N months on the admin Seats tab.
             </p>
           </div>
           <div>

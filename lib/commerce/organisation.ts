@@ -1,5 +1,5 @@
 /** The organisation portal and its progress report. */
-import { canExtend } from "../access";
+import { canExtend, holdExtendableFrom, holdStage } from "../access";
 import { type AppUser, assertOrgPermission, loadUsers } from "../accounts";
 import { decryptString } from "../crypto";
 import { admin } from "../db";
@@ -19,9 +19,10 @@ export async function clientPortal(user: AppUser) {
     admin().from("orders").select("*").eq("organisation_id", orgId).order("created_at", { ascending: false }),
   ]);
   const poolIds = (pools ?? []).map((pool) => pool.id as string);
-  const [orgAdmins, { data: seats }] = await Promise.all([
+  const [orgAdmins, { data: seats }, config] = await Promise.all([
     loadUsers((members ?? []).map((member) => member.user_id as string)),
     poolIds.length ? admin().from("seat_assignments").select("*").in("seat_pool_id", poolIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    settings(),
   ]);
   const admins = orgAdmins.map((person) => ({ id: person.id, name: person.name, username: person.username }));
   const courseMap = await coursesById(
@@ -106,12 +107,12 @@ export async function clientPortal(user: AppUser) {
         canExtend: canExtendSeat,
         invitedAt: seat.invited_at as string,
         extensionPriceCents: course.extension_price_cents,
+        lapsedExtensionFeeCents: config.lapsed_extension_fee_cents,
         additionalMonths: course.additional_months,
       };
     }),
   );
   people.sort((a, b) => b.invitedAt.localeCompare(a.invitedAt));
-  const config = await settings();
   // Per course: the seats nobody has taken up yet (unassigned, or invited and not accepted). One extension covers them all.
   const waitingIn = new Map<string, number>();
   for (const seat of seats ?? []) if (seat.status === "invited") waitingIn.set(seat.seat_pool_id as string, (waitingIn.get(seat.seat_pool_id as string) ?? 0) + 1);
@@ -120,7 +121,17 @@ export async function clientPortal(user: AppUser) {
       const held = poolViews.filter((pool) => pool.courseId === courseId && pool.seatsLeft + (waitingIn.get(pool.id) ?? 0) > 0);
       if (held.length === 0) return null;
       const dates = held.map((pool) => pool.holdUntil).sort();
+      const at = new Date(now);
+      const seatsIn = (pools: typeof held) => pools.reduce((sum, pool) => sum + pool.seatsLeft + (waitingIn.get(pool.id) ?? 0), 0);
+      const inStage = (stage: string) => held.filter((pool) => holdStage(new Date(pool.holdUntil), at) === stage);
+      const early = inStage("early").map((pool) => pool.holdUntil).sort();
       return {
+        /** Seats in holds within their last month: the Extend button. */
+        extendSeats: seatsIn(inStage("extendable")),
+        /** Seats in lapsed holds: the Reinstate button (reinstated from today). */
+        reinstateSeats: seatsIn(inStage("lapsed")),
+        /** When Extend becomes available, if no hold is in its last month yet. */
+        extendFrom: early.length ? holdExtendableFrom(new Date(early[0])).toISOString() : null,
         courseId,
         courseTitle: held[0].courseTitle,
         unused: held.reduce((sum, pool) => sum + pool.seatsLeft, 0),
@@ -148,7 +159,7 @@ export async function clientPortal(user: AppUser) {
     })),
     pools: poolViews,
     holds,
-    holdExtension: { feeCents: config.hold_extension_fee_cents, months: config.hold_extension_months },
+    holdExtension: { feeCents: config.hold_extension_fee_cents, reinstatementFeeCents: config.hold_reinstatement_fee_cents, months: config.hold_extension_months },
     seatSummary,
     inviteTargets,
     people,

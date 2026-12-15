@@ -1,5 +1,5 @@
 /** Setting up what a paid order bought: seat pools, enrolments, extensions and TalentLMS access. */
-import { addMonths, canExtend, nextAccessEnd } from "../access";
+import { addMonths, canExtend, nextEndDate } from "../access";
 import { loadUser } from "../accounts";
 import { admin, logIfFailed, must } from "../db";
 import { noticeEmail } from "../emails";
@@ -127,7 +127,9 @@ async function applyExtension(
   if (!data) throw new Error("Enrolment not found");
   const enrolment = data as Enrolment;
   if (!canExtend(snapshot(enrolment, false))) throw new Error("This enrolment cannot be extended");
-  const end = nextAccessEnd(new Date(enrolment.access_ends_at), months, new Date());
+  const now = new Date();
+  // Paid or free: running access moves on from its end date, lapsed access restarts from today.
+  const end = nextEndDate(new Date(enrolment.access_ends_at), months, now);
   // One transaction: moves the end date and records the extension. A retried order
   // that already extended this enrolment returns false and changes nothing.
   const { data: applied, error } = await admin().rpc("apply_extension", {
@@ -156,6 +158,10 @@ async function applyExtension(
   if (person) await ensureLms(enrolment, person.email, person.name);
 }
 
-export async function grantFreeMonths(actorId: string, enrolmentId: string, months: number): Promise<void> {
-  await applyExtension(enrolmentId, months, "admin", null, actorId);
+/** Admin → Seats (or a user's Edit view): adds the course's additional months, free, from the date access ends. */
+export async function grantFreeMonths(actorId: string, enrolmentId: string): Promise<void> {
+  const { data } = await admin().from("enrolments").select("course_id").eq("id", enrolmentId).maybeSingle();
+  if (!data) throw new Error("Enrolment not found");
+  const course = await courseById(data.course_id as string);
+  await applyExtension(enrolmentId, course.additional_months, "admin", null, actorId);
 }

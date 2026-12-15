@@ -23,12 +23,6 @@ export function addMonths(from: Date, months: number): Date {
   return next;
 }
 
-/** Running access grows from the current end. Lapsed access starts again from now. */
-export function nextAccessEnd(currentEnd: Date, months: number, now: Date): Date {
-  const base = currentEnd.getTime() > now.getTime() ? currentEnd : now;
-  return addMonths(base, months);
-}
-
 export function decideAccess(snapshot: AccessSnapshot, now: Date): AccessDecision {
   if (isFinalRevoke(snapshot.revokeReason)) return "refuse";
   if (snapshot.completedAt && !snapshot.extensionWindowOpen) return "revoke_completed";
@@ -60,11 +54,33 @@ export function enrolledMessage(accessEnded: boolean): string {
 }
 
 /**
- * Where a seat hold ends after an extension: a hold still running is extended from its end date,
- * a lapsed one from today (so the organisation always gets the full extension).
+ * The one rule for every extension, of course access or a seat hold (paid, free, or recorded by an
+ * admin): one still running moves on from its end date; one that has lapsed restarts from today, so
+ * nobody loses months they paid for.
  */
-export function nextHoldUntil(holdUntil: Date, months: number, now: Date): Date {
-  return addMonths(holdUntil.getTime() > now.getTime() ? holdUntil : now, months);
+export function nextEndDate(endsAt: Date, months: number, now: Date): Date {
+  return addMonths(endsAt.getTime() > now.getTime() ? endsAt : now, months);
+}
+
+/** Course access that has run out of time. Extending it costs the lapsed extension admin fee on top. */
+export function accessLapsed(accessEndsAt: Date, now: Date): boolean {
+  return accessEndsAt.getTime() <= now.getTime();
+}
+
+/**
+ * Where a seat hold stands for the organisation: "early" until a month before the hold date (nothing
+ * to do yet), "extendable" in that last month (Extend), "lapsed" once the date has passed (Reinstate).
+ */
+export type HoldStage = "early" | "extendable" | "lapsed";
+
+export function holdStage(holdUntil: Date, now: Date): HoldStage {
+  if (holdUntil.getTime() <= now.getTime()) return "lapsed";
+  return holdExtendableFrom(holdUntil).getTime() > now.getTime() ? "early" : "extendable";
+}
+
+/** The day an organisation can start extending a hold: one month before the hold date. */
+export function holdExtendableFrom(holdUntil: Date): Date {
+  return addMonths(holdUntil, -1);
 }
 
 /** Payfast won't take less than R5, so a hold extension fee is either free or at least R5. */

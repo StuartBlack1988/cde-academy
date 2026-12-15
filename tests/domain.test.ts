@@ -1,22 +1,28 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, holdFeeProblem, nextAccessEnd, nextHoldUntil } from "../lib/access.ts";
+import { accessLapsed, addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, holdFeeProblem, holdStage, nextEndDate } from "../lib/access.ts";
 import { cleanPermissions, coverageProblem, permissionsOnlyHeldBy } from "../lib/org-permissions.ts";
 import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds } from "../lib/refund-math.ts";
 import { payfastSignature, refundDefinitelyRejected } from "../lib/payfast.ts";
 
 describe("access windows", () => {
-  it("adds months onto a running enrolment", () => {
+  it("adds months onto a running enrolment from its end date", () => {
     const now = new Date("2026-01-15T00:00:00Z");
     const end = new Date("2026-04-01T00:00:00Z");
-    const next = nextAccessEnd(end, 2, now);
-    assert.equal(next.toISOString(), addMonths(end, 2).toISOString());
+    assert.equal(nextEndDate(end, 2, now).toISOString(), addMonths(end, 2).toISOString());
   });
 
-  it("restarts a lapsed enrolment from today", () => {
-    const now = new Date("2026-06-01T00:00:00Z");
-    const end = new Date("2026-03-01T00:00:00Z");
-    assert.equal(nextAccessEnd(end, 1, now).toISOString(), addMonths(now, 1).toISOString());
+  it("charges the lapsed extension fee only once access has run out", () => {
+    const now = new Date("2026-06-15T00:00:00Z");
+    assert.equal(accessLapsed(new Date("2026-06-16T00:00:00Z"), now), false);
+    assert.equal(accessLapsed(new Date("2026-06-15T00:00:00Z"), now), true);
+    assert.equal(accessLapsed(new Date("2026-03-01T00:00:00Z"), now), true);
+  });
+
+  it("restarts a lapsed enrolment from today, however long ago it ended", () => {
+    const now = new Date("2026-06-15T00:00:00Z");
+    assert.equal(nextEndDate(new Date("2026-03-01T00:00:00Z"), 1, now).toISOString(), addMonths(now, 1).toISOString());
+    assert.equal(nextEndDate(new Date("2024-03-01T00:00:00Z"), 1, now).toISOString(), addMonths(now, 1).toISOString());
   });
 
   it("revokes immediately when the course is complete, even with time left", () => {
@@ -256,11 +262,19 @@ describe("deleted accounts", () => {
 
 describe("seat hold extensions", () => {
   const now = new Date("2026-12-14T10:00:00Z");
-  it("extends a running hold from its end date", () => {
-    assert.equal(nextHoldUntil(new Date("2027-01-31T10:00:00Z"), 3, now).toISOString(), addMonths(new Date("2027-01-31T10:00:00Z"), 3).toISOString());
+  it("extends a running hold from its hold date", () => {
+    assert.equal(nextEndDate(new Date("2027-01-15T10:00:00Z"), 3, now).toISOString(), "2027-04-15T10:00:00.000Z");
   });
-  it("extends a lapsed hold from today, so the full extension is usable", () => {
-    assert.equal(nextHoldUntil(new Date("2026-11-01T10:00:00Z"), 3, now).toISOString(), addMonths(now, 3).toISOString());
+  it("reinstates a lapsed hold from today, however long ago it lapsed", () => {
+    assert.equal(nextEndDate(new Date("2026-11-01T10:00:00Z"), 3, now).toISOString(), addMonths(now, 3).toISOString());
+    assert.equal(nextEndDate(new Date("2025-01-01T10:00:00Z"), 3, now).toISOString(), addMonths(now, 3).toISOString());
+  });
+  it("only offers Extend in the last month before the hold date, and Reinstate once it has lapsed", () => {
+    assert.equal(holdStage(new Date("2027-02-01T10:00:00Z"), now), "early");
+    assert.equal(holdStage(new Date("2027-01-14T10:00:00Z"), now), "extendable");
+    assert.equal(holdStage(new Date("2026-12-20T10:00:00Z"), now), "extendable");
+    assert.equal(holdStage(new Date("2026-12-14T10:00:00Z"), now), "lapsed");
+    assert.equal(holdStage(new Date("2026-11-01T10:00:00Z"), now), "lapsed");
   });
   it("allows a free extension or a fee of at least R5", () => {
     assert.equal(holdFeeProblem(0), null);

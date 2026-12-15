@@ -33,7 +33,7 @@ export async function invoiceOrder(order: Order): Promise<void> {
     fresh.type === "manual_payment"
       ? `${fresh.metadata.description ?? "Payment"}${course ? ` (${course.title})` : ""}`
       : fresh.type === "hold_extension"
-        ? `Seat hold extension, ${fresh.metadata.months ?? 1} months: ${course.title}`
+        ? `Seat hold ${fresh.metadata.reinstatement ? "reinstatement" : "extension"}, ${fresh.metadata.months ?? 1} months: ${course.title}`
         : `${course.title} (${fresh.type.replaceAll("_", " ")}${manual && fresh.type === "seat_purchase" ? `, ${fresh.quantity} seats` : ""})`;
   const invoice = await createPaidInvoice({
     contactId,
@@ -41,6 +41,10 @@ export async function invoiceOrder(order: Order): Promise<void> {
     // An admin-recorded payment is invoiced as one line for the amount actually agreed and received.
     quantity: manual ? 1 : fresh.quantity,
     unitAmount: (manual ? fresh.amount_cents : fresh.unit_amount_cents) / 100,
+    extraLines:
+      !manual && fresh.metadata.lapsedFeeCents && fresh.metadata.lapsedEnrolmentIds?.length
+        ? [{ description: "Admin fee: extending access that had ended", quantity: fresh.metadata.lapsedEnrolmentIds.length, unitAmount: fresh.metadata.lapsedFeeCents / 100 }]
+        : undefined,
     reference: fresh.id,
     payment: manual
       ? { via: "bank", date: fresh.paid_at ?? undefined, reference: fresh.payment_reference ?? undefined }

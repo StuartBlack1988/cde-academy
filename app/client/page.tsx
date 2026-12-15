@@ -96,10 +96,15 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
               lapse and the seats can&apos;t be given out. Seats already accepted aren&apos;t affected.
             </p>
             <p className="mt-1 text-sm text-ink/75">
-              You can extend the hold on a course&apos;s seats by {data.holdExtension.months} {data.holdExtension.months === 1 ? "month" : "months"}
+              In the last month before a hold date you can extend the hold on a course&apos;s seats by {data.holdExtension.months}{" "}
+              {data.holdExtension.months === 1 ? "month" : "months"}
               {data.holdExtension.feeCents
                 ? ` for a once-off admin fee of ${rands(data.holdExtension.feeCents)}, however many seats it covers.`
                 : " at no cost."}{" "}
+              An extension counts on from the hold date shown. If a hold has lapsed, you can reinstate it
+              {data.holdExtension.reinstatementFeeCents ? ` for an admin fee of ${rands(data.holdExtension.reinstatementFeeCents)}` : " at no cost"}: the
+              seats are back as soon as it is paid, held for the full {data.holdExtension.months} {data.holdExtension.months === 1 ? "month" : "months"} from
+              that day.{" "}
               <Link href="/terms#seats">Seat hold terms</Link>
             </p>
           </div>
@@ -118,8 +123,8 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
               <tbody>
                 {data.holds.map((hold) => {
                   const days = Math.ceil((new Date(hold.firstHoldUntil).getTime() - Date.now()) / 86_400_000);
-                  const seats = hold.unused + hold.waiting;
-                  const label = `Extend hold on ${seats} ${seats === 1 ? "seat" : "seats"}`;
+                  const seatsLabel = (seats: number) => `${seats} ${seats === 1 ? "seat" : "seats"}`;
+                  const priced = (cents: number) => (cents ? ` · ${rands(cents)}` : "");
                   return (
                     <tr key={hold.courseId}>
                       <td className="font-semibold text-navy">{hold.courseTitle}</td>
@@ -144,24 +149,26 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
                       </td>
                       <td>
                         {can.buy ? (
-                          <div className="flex justify-end">
-                            {data.holdExtension.feeCents ? (
-                              <PayButton
-                                label={`${label} · ${rands(data.holdExtension.feeCents)}`}
-                                endpoint="/api/client"
+                          <div className="grid justify-items-end gap-2">
+                            {hold.extendSeats > 0 ? (
+                              <HoldButton
+                                feeCents={data.holdExtension.feeCents}
                                 body={{ action: "extend-hold", courseId: hold.courseId }}
-                                variant="secondary"
-                              />
-                            ) : (
-                              <ActionForm
-                                endpoint="/api/client"
-                                body={{ action: "extend-hold", courseId: hold.courseId }}
-                                label={label}
+                                label={`Extend hold on ${seatsLabel(hold.extendSeats)}${priced(data.holdExtension.feeCents)}`}
                                 pendingLabel="Extending…"
-                                variant="secondary"
-                                compact
                               />
-                            )}
+                            ) : null}
+                            {hold.reinstateSeats > 0 ? (
+                              <HoldButton
+                                feeCents={data.holdExtension.reinstatementFeeCents}
+                                body={{ action: "reinstate-hold", courseId: hold.courseId }}
+                                label={`Reinstate hold on ${seatsLabel(hold.reinstateSeats)}${priced(data.holdExtension.reinstatementFeeCents)}`}
+                                pendingLabel="Reinstating…"
+                              />
+                            ) : null}
+                            {hold.extendSeats === 0 && hold.reinstateSeats === 0 && hold.extendFrom ? (
+                              <span className="whitespace-nowrap text-xs text-ink/70">You can extend from {seatDate(hold.extendFrom)}</span>
+                            ) : null}
                           </div>
                         ) : null}
                       </td>
@@ -225,14 +232,16 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
                       </td>
                       <td>
                         <div className="grid justify-items-end gap-2">
-                          {can.buy && person.enrolmentId && person.status === "accepted" && person.canExtend ? (
+                          {can.buy && person.enrolmentId && person.accessEndsAt && person.status === "accepted" && person.canExtend ? (
                             <ExtendPay
                               id={person.enrolmentId}
                               learner={person.name}
                               endpoint="/api/client"
                               body={{ action: "extend", courseSlug: person.courseSlug, enrolmentIds: [person.enrolmentId] }}
                               monthPriceCents={person.extensionPriceCents}
+                              lapsedFeeCents={person.lapsedExtensionFeeCents}
                               defaultMonths={person.additionalMonths}
+                              endsAt={person.accessEndsAt}
                             />
                           ) : null}
                           {can.invite && person.status === "invited" ? (
@@ -284,5 +293,14 @@ function SeatStat({ label, value, hint }: { label: string; value: number; hint?:
       <dd className="text-3xl font-semibold text-navy tabular-nums">{value}</dd>
       {hint ? <dd className="text-sm text-ink/70">{hint}</dd> : null}
     </div>
+  );
+}
+
+/** Extend or reinstate a seat hold: through Payfast when there is a fee, straight away when there isn't. */
+function HoldButton({ feeCents, body, label, pendingLabel }: { feeCents: number; body: Record<string, unknown>; label: string; pendingLabel: string }) {
+  return feeCents ? (
+    <PayButton label={label} endpoint="/api/client" body={body} variant="secondary" />
+  ) : (
+    <ActionForm endpoint="/api/client" body={body} label={label} pendingLabel={pendingLabel} variant="secondary" compact />
   );
 }

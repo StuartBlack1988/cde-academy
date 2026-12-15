@@ -8,7 +8,7 @@ import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
 import { createCreditNote, upsertXeroContact } from "../xero";
 import { assertCanEnrol } from "./checkout";
-import { heldPools } from "./holds";
+import { extendablePools } from "./holds";
 import { revokeEnrolment } from "./learners";
 import { assertRole, courseById, type Enrolment, enrolmentFor, messageOf, type Order, orgVatNumber, reloadOrder, settings, snapshot } from "./shared";
 
@@ -89,10 +89,9 @@ export async function recordManualPayment(actor: AppUser, input: ManualPaymentIn
     }
     case "hold_extension": {
       if (!isOrg) throw new Error("Seat holds belong to an organisation.");
-      const pools = await heldPools(organisationId as string, course.id);
-      if (pools.length === 0) throw new Error("This organisation has no untaken seats on this course to hold.");
       const months = input.quantity ?? (await settings()).hold_extension_months;
       if (!Number.isInteger(months) || months < 1 || months > 24) throw new Error("Enter the months to extend the hold by.");
+      const pools = await extendablePools(organisationId as string, course.id, "any");
       Object.assign(metadata, {
         poolIds: pools.map((pool) => pool.id),
         months,

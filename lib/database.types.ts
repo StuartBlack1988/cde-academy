@@ -307,14 +307,14 @@ isOneToOne: true
                   ]
                 },"platform_settings": {
                   Row: {
-                    "hold_extension_fee_cents": number,"hold_extension_months": number,"id": number,"mfa_roles": (Database["public"]['Enums']["user_role"])[],"notification_email_ciphertext": string | null,"queue_locked_until": string | null,"queue_rerun": boolean,"refund_admin_fee_cents": number,"seat_hold_months": number,"site_live": boolean,"xero_bank_account_code": string,"xero_clearing_account_code": string
+                    "hold_extension_fee_cents": number,"hold_extension_months": number,"hold_reinstatement_fee_cents": number,"id": number,"lapsed_extension_fee_cents": number,"mfa_roles": (Database["public"]['Enums']["user_role"])[],"notification_email_ciphertext": string | null,"queue_locked_until": string | null,"queue_rerun": boolean,"refund_admin_fee_cents": number,"seat_hold_months": number,"site_live": boolean,"xero_bank_account_code": string,"xero_clearing_account_code": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "hold_extension_fee_cents"?: number,"hold_extension_months"?: number,"id"?: number,"mfa_roles"?: (Database["public"]['Enums']["user_role"])[],"notification_email_ciphertext"?: string | null,"queue_locked_until"?: string | null,"queue_rerun"?: boolean,"refund_admin_fee_cents"?: number,"seat_hold_months"?: number,"site_live"?: boolean,"xero_bank_account_code"?: string,"xero_clearing_account_code"?: string
+                    "hold_extension_fee_cents"?: number,"hold_extension_months"?: number,"hold_reinstatement_fee_cents"?: number,"id"?: number,"lapsed_extension_fee_cents"?: number,"mfa_roles"?: (Database["public"]['Enums']["user_role"])[],"notification_email_ciphertext"?: string | null,"queue_locked_until"?: string | null,"queue_rerun"?: boolean,"refund_admin_fee_cents"?: number,"seat_hold_months"?: number,"site_live"?: boolean,"xero_bank_account_code"?: string,"xero_clearing_account_code"?: string
                   }
                   Update: {
-                    "hold_extension_fee_cents"?: number,"hold_extension_months"?: number,"id"?: number,"mfa_roles"?: (Database["public"]['Enums']["user_role"])[],"notification_email_ciphertext"?: string | null,"queue_locked_until"?: string | null,"queue_rerun"?: boolean,"refund_admin_fee_cents"?: number,"seat_hold_months"?: number,"site_live"?: boolean,"xero_bank_account_code"?: string,"xero_clearing_account_code"?: string
+                    "hold_extension_fee_cents"?: number,"hold_extension_months"?: number,"hold_reinstatement_fee_cents"?: number,"id"?: number,"lapsed_extension_fee_cents"?: number,"mfa_roles"?: (Database["public"]['Enums']["user_role"])[],"notification_email_ciphertext"?: string | null,"queue_locked_until"?: string | null,"queue_rerun"?: boolean,"refund_admin_fee_cents"?: number,"seat_hold_months"?: number,"site_live"?: boolean,"xero_bank_account_code"?: string,"xero_clearing_account_code"?: string
                   }
                   Relationships: [
                     

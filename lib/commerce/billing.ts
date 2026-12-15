@@ -82,7 +82,12 @@ export async function billingHistory(scope: { organisationId: string } | { userI
                 : "";
     const paid = order.status === "paid";
     const manual = (order.payment_method ?? "payfast") !== "payfast";
-    const label = order.type === "manual_payment" ? (order.metadata?.description ?? "Payment") : (BILLING_KINDS[order.type] ?? humaniseType(order.type));
+    const label =
+      order.type === "manual_payment"
+        ? (order.metadata?.description ?? "Payment")
+        : order.metadata?.reinstatement
+          ? "Seat hold reinstatement"
+          : (BILLING_KINDS[order.type] ?? humaniseType(order.type));
     return {
       id: order.id,
       kind: "order",

@@ -17,7 +17,7 @@ import { admin, logIfFailed } from "@/lib/db";
 import { appOrigin, jsonError, viewer } from "@/lib/http";
 
 const bodySchema = z.object({
-  action: z.enum(["invite", "cancel", "extend", "extend-hold", "billing", "admin-invite", "admin-remove", "resend", "buy-seats"]),
+  action: z.enum(["invite", "cancel", "extend", "extend-hold", "reinstate-hold", "billing", "admin-invite", "admin-remove", "resend", "buy-seats"]),
   poolId: z.string().uuid().optional(),
   courseId: z.string().uuid().optional(),
   assignmentId: z.string().uuid().optional(),
@@ -44,10 +44,11 @@ export async function POST(request: Request) {
       if (!body.courseSlug || !body.quantity) throw new Error("Choose a course and a number of seats");
       return NextResponse.json(await createCheckout(user, { courseSlug: body.courseSlug, kind: "seats", quantity: body.quantity }, origin));
     }
-    if (body.action === "extend-hold") {
+    if (body.action === "extend-hold" || body.action === "reinstate-hold") {
       if (!body.courseId) throw new Error("Choose a course");
-      const result = await holdExtensionCheckout(user, body.courseId, origin);
-      return NextResponse.json(result.free ? { ok: true, message: "Hold extended." } : result);
+      const reinstate = body.action === "reinstate-hold";
+      const result = await holdExtensionCheckout(user, body.courseId, origin, reinstate ? "reinstate" : "extend");
+      return NextResponse.json(result.free ? { ok: true, message: reinstate ? "Hold reinstated." : "Hold extended." } : result);
     }
     if (body.action === "invite") {
       if (!body.poolId || !body.name || !body.email) throw new Error("Name, email, and a seat pool are required");

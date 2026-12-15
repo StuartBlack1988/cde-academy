@@ -72,7 +72,6 @@ const bodySchema = z.object({
   /** What the admin found in Payfast for a refund whose result wasn't known. */
   payfastOutcome: z.enum(["sent", "not_sent"]).optional(),
   enrolmentId: z.string().uuid().optional(),
-  months: z.number().int().positive().max(24).optional(),
   poolId: z.string().uuid().optional(),
   name: z.string().optional(),
   email: z.string().optional(),
@@ -175,12 +174,13 @@ export async function POST(request: Request) {
       await decideRefund(user, body.requestId, body.decision, body.payfastOutcome);
       return NextResponse.json({ ok: true });
     }
-    if (body.action === "months" && body.enrolmentId && body.months) {
-      await grantFreeMonths(user.id, body.enrolmentId, body.months);
+    // The months come from the course (seats) and the admin profile (holds), never from the browser.
+    if (body.action === "months" && body.enrolmentId) {
+      await grantFreeMonths(user.id, body.enrolmentId);
       return NextResponse.json({ ok: true });
     }
-    if (body.action === "hold" && body.poolId && body.months) {
-      await extendHold(body.poolId, body.months);
+    if (body.action === "hold" && body.poolId) {
+      await extendHold(user.id, body.poolId);
       return NextResponse.json({ ok: true });
     }
     if (body.action === "invite") {

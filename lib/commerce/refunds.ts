@@ -52,7 +52,9 @@ async function refundPartsFor(payerId: string, enrolment: Enrolment): Promise<Re
     if (!extra) throw new Error("Order not found");
     if (extra.payer_user_id !== payerId || !extra.pf_payment_id) continue;
     const people = extra.metadata.enrolmentIds?.length || 1;
-    parts.push({ pfPaymentId: extra.pf_payment_id, shareCents: Math.round(extra.amount_cents / people) });
+    // This learner's months only: a lapsed extension admin fee in the same payment is not refundable.
+    const lapsedFees = (extra.metadata.lapsedEnrolmentIds?.length ?? 0) * (extra.metadata.lapsedFeeCents ?? 0);
+    parts.push({ pfPaymentId: extra.pf_payment_id, shareCents: Math.round((extra.amount_cents - lapsedFees) / people) });
   }
   return parts;
 }

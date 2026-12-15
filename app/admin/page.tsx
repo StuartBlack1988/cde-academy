@@ -5,7 +5,7 @@ import { ReferralGate } from "@/components/referral-gate";
 import { PortalHeader, labels } from "@/components/chrome";
 import { CoursesPanel, type AdminCourse } from "@/components/admin-courses";
 import { ActionForm } from "@/components/pay-form";
-import { FreeExtension } from "@/components/admin-seats";
+import { FreeExtension, HoldExtension } from "@/components/admin-seats";
 import { CrudPanel, DriftPanel } from "@/components/admin-crud";
 import { InviteUser } from "@/components/admin-invite";
 import { SourcesPanel, sourceRanges } from "@/components/admin-sources";
@@ -222,7 +222,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
             <RecordPayment options={reconcile} bankCodeSet={Boolean(platform.bankCode)} />
           </section>
         ) : null}
-        {tab === "seats" && holds ? <HoldsPanel requests={holds.requests} pools={holds.pools} /> : null}
+        {tab === "seats" && holds ? <HoldsPanel requests={holds.requests} pools={holds.pools} extensionMonths={holds.extensionMonths} /> : null}
         {tab === "seats" ? <SeatsPanel seats={seats} /> : null}
         {tab === "seats" && drift ? <DriftPanel drift={drift} /> : null}
         {crud ? <CrudPanel {...crud} openRunId={query.run} /> : null}
@@ -288,26 +288,28 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
 
 const shortDate = formatDate;
 
-function HoldsPanel({ requests, pools }: { requests: AdminHoldRequest[]; pools: AdminHoldPool[] }) {
+function HoldsPanel({ requests, pools, extensionMonths }: { requests: AdminHoldRequest[]; pools: AdminHoldPool[]; extensionMonths: number }) {
   return (
     <section className="card grid gap-6">
       <div className="grid gap-3">
         <div>
-          <h2 className="text-xl font-semibold text-navy">Seat hold extension requests</h2>
+          <h2 className="text-xl font-semibold text-navy">Seat hold extensions and reinstatements</h2>
           <p className="text-sm text-ink/75">
-            Organisations extending the hold on a course&apos;s seats nobody has taken up yet, newest first. The fee is set in your profile&apos;s
-            admin section and covers all the seats in one request.
+            Organisations extending the hold on a course&apos;s untaken seats (in the last month before the hold date) or reinstating a hold that
+            has lapsed, newest first. Both take effect as soon as they are paid, and you are emailed about each reinstatement. The two fees are
+            set in your profile&apos;s admin section; each covers all the seats in one request.
           </p>
         </div>
         {requests.length === 0 ? (
-          <p>No organisation has asked to extend a seat hold yet.</p>
+          <p>No organisation has extended or reinstated a seat hold yet.</p>
         ) : (
-          <TableWrap label="Seat hold extension requests">
+          <TableWrap label="Seat hold extensions and reinstatements">
             <table>
               <thead>
                 <tr>
                   <th>Requested</th>
                   <th>Organisation</th>
+                  <th>Type</th>
                   <th>Course</th>
                   <th>Seats covered</th>
                   <th className="num">Fee</th>
@@ -320,6 +322,7 @@ function HoldsPanel({ requests, pools }: { requests: AdminHoldRequest[]; pools: 
                   <tr key={request.id}>
                     <td className="whitespace-nowrap">{shortDate(request.createdAt)}</td>
                     <td>{request.organisation}</td>
+                    <td>{request.reinstatement ? "Reinstatement" : "Extension"}</td>
                     <td className="min-w-48 !whitespace-normal">{request.courseTitle}</td>
                     <td className="!whitespace-normal">
                       {request.unused + request.waiting} seats
@@ -345,8 +348,9 @@ function HoldsPanel({ requests, pools }: { requests: AdminHoldRequest[]; pools: 
         <div>
           <h3 className="text-lg font-semibold text-navy">Extend a seat hold</h3>
           <p className="text-sm text-ink/75">
-            Seat purchases that still hold seats nobody has taken up, soonest to lapse first. Extending here is free for the organisation: a
-            running hold moves on from its end date, a lapsed one from today.
+            Seat purchases that still hold seats nobody has taken up, soonest to lapse first. Extending here, or reinstating a lapsed hold, is
+            free for the organisation and works at any time. It adds the hold extension months set in your profile&apos;s admin section: a running
+            hold moves on from its hold date, and a lapsed one is reinstated from today.
           </p>
         </div>
         {pools.length === 0 ? (
@@ -361,7 +365,7 @@ function HoldsPanel({ requests, pools }: { requests: AdminHoldRequest[]; pools: 
                   <th className="num">Not assigned</th>
                   <th className="num">Awaiting acceptance</th>
                   <th>Held until</th>
-                  <th><span className="sr-only">Extend</span></th>
+                  <th className="text-right">Extend</th>
                 </tr>
               </thead>
               <tbody>
@@ -382,10 +386,8 @@ function HoldsPanel({ requests, pools }: { requests: AdminHoldRequest[]; pools: 
                         </div>
                       ) : null}
                     </td>
-                    <td>
-                      <ActionForm endpoint="/api/admin" body={{ action: "hold", poolId: pool.id }} label="Extend" pendingLabel="Extending…" variant="secondary" compact>
-                        <Field scope={`hold-${pool.id}`} name="months" label="Months" defaultValue="3" />
-                      </ActionForm>
+                    <td className="text-right">
+                      <HoldExtension poolId={pool.id} organisation={pool.organisation} course={pool.courseTitle} months={extensionMonths} holdUntil={pool.holdUntil} />
                     </td>
                   </tr>
                 ))}
@@ -451,7 +453,7 @@ function SeatsPanel({ seats }: { seats: AdminSeat[] }) {
                   </td>
                   <td className="text-right">
                     {seat.enrolmentId && seat.canExtend ? (
-                      <FreeExtension enrolmentId={seat.enrolmentId} learner={seat.name} course={seat.courseTitle} months={seat.additionalMonths} />
+                      <FreeExtension enrolmentId={seat.enrolmentId} learner={seat.name} course={seat.courseTitle} months={seat.additionalMonths} endsAt={seat.accessEndsAt} />
                     ) : (
                       <span className="text-ink/75">{seat.enrolmentId ? "Refunded" : "Not taken up"}</span>
                     )}
@@ -566,7 +568,7 @@ async function UserEdit({ detail }: { detail: Awaited<ReturnType<typeof adminUse
                       <td className="whitespace-nowrap">{seatDate(course.accessEndsAt)}</td>
                       <td className="text-right">
                         {course.canExtend ? (
-                          <FreeExtension enrolmentId={course.enrolmentId} learner={user.name} course={course.courseTitle} months={course.additionalMonths} />
+                          <FreeExtension enrolmentId={course.enrolmentId} learner={user.name} course={course.courseTitle} months={course.additionalMonths} endsAt={course.accessEndsAt} />
                         ) : (
                           <span className="text-ink/75">Refunded, cannot extend</span>
                         )}
@@ -578,36 +580,11 @@ async function UserEdit({ detail }: { detail: Awaited<ReturnType<typeof adminUse
           </TableWrap>
         )}
         <p className="text-sm text-ink/75">
-          The extension button adds the course&apos;s additional months (set on the course) of free access. A running course is extended from its end date, one that has ended from today, and the
-          learner&apos;s TalentLMS access reopens.
+          The extension button adds the course&apos;s additional months (set on the course) of free access, added to the date access ends, or to today
+          if it has already ended, and the learner&apos;s TalentLMS access reopens.
         </p>
       </div>
     </section>
-  );
-}
-
-// `scope` keeps ids unique when the same field name appears in more than one form on a page.
-function Field({
-  scope,
-  name,
-  label,
-  defaultValue = "",
-  type = "text",
-  autoComplete,
-}: {
-  scope: string;
-  name: string;
-  label: string;
-  defaultValue?: string;
-  type?: string;
-  autoComplete?: string;
-}) {
-  const id = `${scope}-${name}`;
-  return (
-    <div>
-      <label htmlFor={id}>{label}</label>
-      <input id={id} name={name} type={type} defaultValue={defaultValue} autoComplete={autoComplete} />
-    </div>
   );
 }
 

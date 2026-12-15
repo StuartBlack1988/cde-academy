@@ -58,6 +58,14 @@ export type Order = {
     poolIds?: string[];
     unused?: number;
     waiting?: number;
+    /**
+     * individual_extension / org_extension: the learners whose access had already ended, and the
+     * lapsed extension admin fee charged once for each of them (not refundable).
+     */
+    lapsedEnrolmentIds?: string[];
+    lapsedFeeCents?: number;
+    /** hold_extension: true when it reinstates holds that had already lapsed (the admins are emailed). */
+    reinstatement?: boolean;
     /** manual_payment: what the payment was for, as it appears on the invoice. */
     description?: string;
   };
@@ -120,7 +128,9 @@ export async function settings() {
     xero_clearing_account_code: string;
     refund_admin_fee_cents: number;
     hold_extension_fee_cents: number;
+    hold_reinstatement_fee_cents: number;
     hold_extension_months: number;
+    lapsed_extension_fee_cents: number;
   };
 }
 

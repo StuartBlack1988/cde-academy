@@ -1,8 +1,11 @@
-/** Seat holds: how long unused seats are kept, and paid extensions of the hold. */
-import { nextHoldUntil } from "../access";
+/** Seat holds: how long unused seats are kept, and paid extensions and reinstatements of the hold. */
+import { holdExtendableFrom, holdStage, nextEndDate } from "../access";
 import { type AppUser, assertOrgPermission } from "../accounts";
-import { admin, must } from "../db";
-import { internal } from "../errors";
+import { admin, logIfFailed, must } from "../db";
+import { forLog, internal } from "../errors";
+import { noticeEmail } from "../emails";
+import { formatDate } from "../format";
+import { sendMail } from "../mailer";
 import { type PayfastFields, payfastProcessUrl } from "../payfast";
 import { checkoutFields } from "./checkout";
 import { courseById, type Order, settings } from "./shared";
@@ -28,8 +31,35 @@ export async function heldPools(organisationId: string, courseId: string) {
     .filter((pool) => pool.unused + pool.waiting > 0);
 }
 
+/**
+ * What an organisation can do with a hold: "extend" covers the holds in their last month,
+ * "reinstate" the ones that have lapsed. "any" (an admin recording a payment) takes either.
+ */
+export type HoldAction = "extend" | "reinstate" | "any";
+
+/** The held pools that action covers: holds in their last month for "extend", lapsed ones for "reinstate". */
+export async function extendablePools(organisationId: string, courseId: string, action: HoldAction = "any") {
+  const all = await heldPools(organisationId, courseId);
+  if (all.length === 0) throw new Error("No seats on this course are waiting to be taken up, so there's nothing to hold.");
+  const now = new Date();
+  const pools = all.filter((pool) => {
+    const stage = holdStage(new Date(pool.holdUntil), now);
+    return action === "any" ? true : action === "extend" ? stage === "extendable" : stage === "lapsed";
+  });
+  if (pools.length === 0) {
+    if (action === "reinstate") throw new Error("None of these seats' holds have lapsed, so there's nothing to reinstate.");
+    const from = all.map((pool) => holdExtendableFrom(new Date(pool.holdUntil)).toISOString()).sort()[0];
+    throw new Error(
+      all.every((pool) => holdStage(new Date(pool.holdUntil), now) === "lapsed")
+        ? "This hold has lapsed. Reinstate it instead."
+        : `You can extend this hold from ${formatDate(from)}, a month before it ends.`,
+    );
+  }
+  return pools;
+}
+
 /** Moves each pool's hold on by `months`, idempotently per order: targets are recorded once, in the audit log, before any pool changes. */
-async function extendPools(poolIds: string[], months: number, actorId: string, orderId: string): Promise<Record<string, string>> {
+async function extendPools(poolIds: string[], months: number, actorId: string, orderId: string): Promise<{ holds: Record<string, string>; first: boolean }> {
   const { data: recorded } = await admin()
     .from("audit_log")
     .select("detail")
@@ -38,10 +68,12 @@ async function extendPools(poolIds: string[], months: number, actorId: string, o
     .limit(1)
     .maybeSingle();
   let holds = (recorded?.detail as { holds?: Record<string, string> } | undefined)?.holds;
+  const first = !holds;
   const { data: pools } = await admin().from("seat_pools").select("id, hold_until").in("id", poolIds);
   if (!holds) {
+    // A running hold moves on from its hold date; a lapsed one is reinstated from today (when the payment lands).
     const now = new Date();
-    holds = Object.fromEntries((pools ?? []).map((pool) => [pool.id as string, nextHoldUntil(new Date(pool.hold_until as string), months, now).toISOString()]));
+    holds = Object.fromEntries((pools ?? []).map((pool) => [pool.id as string, nextEndDate(new Date(pool.hold_until as string), months, now).toISOString()]));
     const { error } = await admin().from("audit_log").insert({ actor_id: actorId, action: "seat_hold_extended", detail: { orderId, months, holds } });
     if (error) throw internal(error);
   }
@@ -52,28 +84,30 @@ async function extendPools(poolIds: string[], months: number, actorId: string, o
       if (error) throw internal(error);
     }
   }
-  return holds;
+  return { holds, first };
 }
 
 /**
- * An organisation extends the hold on one course's seats nobody has taken up yet. One flat
- * admin fee covers all of them. With a fee this starts a Payfast checkout (the holds move once
- * the payment is confirmed); with no fee it extends straight away.
+ * An organisation extends the hold on one course's seats nobody has taken up yet ("extend", in
+ * the last month before the hold date), or reinstates holds that have lapsed ("reinstate"). One
+ * flat admin fee covers all of them either way. With a fee this starts a Payfast checkout (the holds
+ * move once the payment is confirmed); with no fee it happens straight away. The admins are emailed
+ * about each reinstatement.
  */
 export async function holdExtensionCheckout(
   user: AppUser,
   courseId: string,
   origin: string,
+  action: "extend" | "reinstate" = "extend",
 ): Promise<{ free: true } | { free: false; url: string; fields: PayfastFields; orderId: string }> {
   assertOrgPermission(user, "buy_seats");
-  if (!user.organisationId) throw new Error("Only an organisation admin can extend a seat hold");
+  if (!user.organisationId) throw new Error(`Only an organisation admin can ${action} a seat hold`);
   if (!user.emailConfirmed) throw new Error("Confirm your email before paying. Use the link we sent you.");
-  const pools = await heldPools(user.organisationId, courseId);
-  if (pools.length === 0) throw new Error("No seats on this course are waiting to be taken up, so there's nothing to hold.");
   const config = await settings();
-  const course = await courseById(courseId);
-  const fee = config.hold_extension_fee_cents;
   const months = config.hold_extension_months;
+  const pools = await extendablePools(user.organisationId, courseId, action);
+  const course = await courseById(courseId);
+  const fee = action === "reinstate" ? config.hold_reinstatement_fee_cents : config.hold_extension_fee_cents;
   const free = fee === 0;
   const { data: order, error } = await admin()
     .from("orders")
@@ -94,11 +128,12 @@ export async function holdExtensionCheckout(
         months,
         unused: pools.reduce((sum, pool) => sum + pool.unused, 0),
         waiting: pools.reduce((sum, pool) => sum + pool.waiting, 0),
+        ...(action === "reinstate" ? { reinstatement: true } : {}),
       },
     })
     .select("*")
     .single();
-  if (error || !order) throw internal(error, "Could not start the extension");
+  if (error || !order) throw internal(error, action === "reinstate" ? "Could not start the reinstatement" : "Could not start the extension");
   if (free) {
     await applyHoldExtension(order as Order);
     await must(admin().from("orders").update({ provision_status: "complete", provision_error: null }).eq("id", order.id));
@@ -111,7 +146,38 @@ export async function holdExtensionCheckout(
 export async function applyHoldExtension(order: Order): Promise<void> {
   const poolIds = order.metadata.poolIds ?? [];
   if (poolIds.length === 0) throw new Error("Hold extension has no seat purchases");
-  await extendPools(poolIds, order.metadata.months ?? 1, order.payer_user_id, order.id);
+  const { holds, first } = await extendPools(poolIds, order.metadata.months ?? 1, order.payer_user_id, order.id);
+  // Once per order: a retry finds the holds already recorded and sends nothing.
+  if (first && order.metadata.reinstatement) await notifyReinstated(order, holds);
+}
+
+/** Tells the admins that an organisation reinstated a lapsed seat hold. Never throws. */
+async function notifyReinstated(order: Order, holds: Record<string, string>): Promise<void> {
+  try {
+    const [{ data: org }, course, { systemNotificationRecipients }] = await Promise.all([
+      admin().from("organisations").select("name").eq("id", order.organisation_id ?? "").maybeSingle(),
+      courseById(order.course_id),
+      import("../profile"),
+    ]);
+    const base = process.env.APP_URL?.trim().replace(/\/$/, "");
+    const seats = (order.metadata.unused ?? 0) + (order.metadata.waiting ?? 0);
+    const until = Object.values(holds).sort()[0];
+    const paid = order.amount_cents ? ` They paid the seat hold admin fee of R${(order.amount_cents / 100).toFixed(2)}.` : " There was no fee.";
+    const detail = `${(org?.name as string | undefined) ?? "An organisation"} reinstated the lapsed hold on ${seats} ${seats === 1 ? "seat" : "seats"} for ${course.title}, now held until ${until ? formatDate(until) : "the new date"}.${paid}`;
+    for (const to of await systemNotificationRecipients()) {
+      await sendMail({
+        to,
+        ...noticeEmail({
+          subject: "A seat hold was reinstated",
+          heading: "Seat hold reinstated",
+          message: base ? `${detail} See ${base}/admin?tab=seats.` : detail,
+          origin: base,
+        }),
+      });
+    }
+  } catch (error) {
+    console.error(`Reinstatement email for order ${order.id} failed`, forLog(error));
+  }
 }
 
 export type AdminHoldRequest = {
@@ -122,6 +188,8 @@ export type AdminHoldRequest = {
   unused: number;
   waiting: number;
   months: number;
+  /** Reinstated lapsed holds, rather than extending running ones. */
+  reinstatement: boolean;
   feeCents: number;
   status: string;
   provisionStatus: string;
@@ -139,10 +207,11 @@ export type AdminHoldPool = {
 };
 
 /** The admin Seats tab: organisations' hold extension requests, and the seat purchases still holding seats. */
-export async function adminHolds(): Promise<{ requests: AdminHoldRequest[]; pools: AdminHoldPool[] }> {
-  const [{ data: orders }, { data: pools }] = await Promise.all([
+export async function adminHolds(): Promise<{ requests: AdminHoldRequest[]; pools: AdminHoldPool[]; extensionMonths: number }> {
+  const [{ data: orders }, { data: pools }, config] = await Promise.all([
     admin().from("orders").select("*").eq("type", "hold_extension").order("created_at", { ascending: false }).limit(100),
     admin().from("seat_pools").select("*").order("hold_until").limit(300),
+    settings(),
   ]);
   const poolIds = (pools ?? []).map((pool) => pool.id as string);
   const orderIds = (orders ?? []).map((order) => order.id as string);
@@ -165,6 +234,7 @@ export async function adminHolds(): Promise<{ requests: AdminHoldRequest[]; pool
     if (detail.orderId && dates.length) newHold.set(detail.orderId, dates[0]);
   }
   return {
+    extensionMonths: config.hold_extension_months,
     requests: ((orders ?? []) as (Order & { created_at: string })[]).map((order) => ({
       id: order.id,
       createdAt: order.created_at,
@@ -173,6 +243,7 @@ export async function adminHolds(): Promise<{ requests: AdminHoldRequest[]; pool
       unused: order.metadata.unused ?? 0,
       waiting: order.metadata.waiting ?? 0,
       months: order.metadata.months ?? 1,
+      reinstatement: Boolean(order.metadata.reinstatement),
       feeCents: order.amount_cents,
       status: order.status,
       provisionStatus: order.provision_status,
@@ -192,15 +263,31 @@ export async function adminHolds(): Promise<{ requests: AdminHoldRequest[]; pool
   };
 }
 
-/** What the Terms say about seat holds, from the current settings. */
-export async function seatHoldTerms(): Promise<{ holdMonths: number; feeCents: number; extensionMonths: number }> {
+/** What the Terms say about seat holds and lapsed extensions, from the current settings. */
+export async function seatHoldTerms(): Promise<{ holdMonths: number; feeCents: number; reinstatementFeeCents: number; extensionMonths: number; lapsedExtensionFeeCents: number }> {
   const config = await settings();
-  return { holdMonths: config.seat_hold_months, feeCents: config.hold_extension_fee_cents, extensionMonths: config.hold_extension_months };
+  return {
+    holdMonths: config.seat_hold_months,
+    feeCents: config.hold_extension_fee_cents,
+    reinstatementFeeCents: config.hold_reinstatement_fee_cents,
+    extensionMonths: config.hold_extension_months,
+    lapsedExtensionFeeCents: config.lapsed_extension_fee_cents,
+  };
 }
 
-export async function extendHold(poolId: string, months: number): Promise<void> {
-  const { data: pool } = await admin().from("seat_pools").select("hold_until").eq("id", poolId).single();
+/**
+ * Admin → Seats: extends a seat purchase's hold for free, by the hold extension months in the admin
+ * profile, from the date the hold ends (or ended), not from today.
+ */
+export async function extendHold(actorId: string, poolId: string): Promise<string> {
+  const { data: pool } = await admin().from("seat_pools").select("hold_until").eq("id", poolId).maybeSingle();
   if (!pool) throw new Error("Seat purchase not found");
-  const next = nextHoldUntil(new Date(pool.hold_until as string), months, new Date());
-  await must(admin().from("seat_pools").update({ hold_until: next.toISOString() }).eq("id", poolId), "Could not extend the hold");
+  const months = (await settings()).hold_extension_months;
+  const next = nextEndDate(new Date(pool.hold_until as string), months, new Date()).toISOString();
+  // Only from the date just read, so a second click (or two admins at once) can't add the months twice.
+  const { data: moved, error } = await admin().from("seat_pools").update({ hold_until: next }).eq("id", poolId).eq("hold_until", pool.hold_until).select("id");
+  if (error) throw internal(error, "Could not extend the hold");
+  if (!moved?.length) throw new Error("This hold was just changed. Refresh the page and try again.");
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: actorId, action: "seat_hold_extended_free", detail: { poolId, months, from: pool.hold_until, to: next } }), "Audit log");
+  return next;
 }

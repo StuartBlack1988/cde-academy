@@ -1,5 +1,5 @@
 /** Starting a Payfast checkout and accepting Payfast's payment notification (ITN). */
-import { canExtend, enrolledMessage, enrolmentBlock } from "../access";
+import { accessLapsed, canExtend, enrolledMessage, enrolmentBlock } from "../access";
 import { type AppUser, assertOrgPermission } from "../accounts";
 import { emailHash } from "../crypto";
 import { admin, type DbEnum } from "../db";
@@ -29,6 +29,10 @@ export async function createCheckout(
   if (!courseRow || (!courseRow.published && !isExtension)) throw new Error("Course not found");
   const course = courseRow as Course;
   const months = input.months && input.months > 0 ? input.months : 1;
+  const hold = await settings();
+  const now = new Date();
+  // Learners whose access has already ended: each one adds the lapsed extension admin fee.
+  let lapsed: string[] = [];
   let type: DbEnum<"order_type"> = "individual_enrolment";
   let quantity = 1;
   let unit = course.individual_price_cents;
@@ -50,6 +54,7 @@ export async function createCheckout(
     const enrolment = await ownIndividualEnrolment(user.id, input.enrolmentIds?.[0]);
     if (enrolment.course_id !== course.id) throw new Error("That enrolment is for a different course");
     if (!canExtend(snapshot(enrolment, false))) throw new Error("This enrolment cannot be extended");
+    if (accessLapsed(new Date(enrolment.access_ends_at), now)) lapsed = [enrolment.id];
     type = "individual_extension";
     quantity = months;
     unit = course.extension_price_cents;
@@ -66,6 +71,7 @@ export async function createCheckout(
       if (row.course_id !== course.id) throw new Error("One of those learners is on a different course");
       if (!canExtend(snapshot(row, false))) throw new Error("A refunded learner cannot be extended");
     }
+    lapsed = (rows as Enrolment[]).filter((row) => accessLapsed(new Date(row.access_ends_at), now)).map((row) => row.id);
     type = "org_extension";
     quantity = ids.length * months;
     unit = course.extension_price_cents;
@@ -74,7 +80,8 @@ export async function createCheckout(
     metadata.months = months;
   }
 
-  const hold = await settings();
+  const lapsedFee = lapsed.length ? hold.lapsed_extension_fee_cents : 0;
+  if (lapsedFee) Object.assign(metadata, { lapsedEnrolmentIds: lapsed, lapsedFeeCents: lapsedFee });
   const { data: order, error } = await admin()
     .from("orders")
     .insert({
@@ -84,7 +91,7 @@ export async function createCheckout(
       type,
       quantity,
       unit_amount_cents: unit,
-      amount_cents: unit * quantity,
+      amount_cents: unit * quantity + lapsed.length * lapsedFee,
       refund_percent: course.refund_percent,
       access_months: type === "seat_purchase" || type === "individual_enrolment" ? course.access_months : null,
       metadata,

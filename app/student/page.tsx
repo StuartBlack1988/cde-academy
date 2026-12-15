@@ -113,14 +113,17 @@ function MyCourses({ data }: { data: Data }) {
 
             {enrolment.canExtend ? (
               <div className="grid gap-2 border-t border-line pt-4">
-                <p className="text-sm">Extend your access for {rands(enrolment.extensionPriceCents)} a month.</p>
+                <p className="text-sm">Extend your access for {rands(enrolment.extensionPriceCents)} a month. The months are added to the date your access ends, or to today if it has already ended
+                  {enrolment.lapsedExtensionFeeCents ? `, which adds a once-off ${rands(enrolment.lapsedExtensionFeeCents)} admin fee` : ""}.</p>
                 <ExtendPay
                   id={enrolment.id}
                   learner={data.name}
                   endpoint="/api/student"
                   body={{ action: "extend", enrolmentId: enrolment.id, courseSlug: enrolment.courseSlug }}
                   monthPriceCents={enrolment.extensionPriceCents}
+                  lapsedFeeCents={enrolment.lapsedExtensionFeeCents}
                   defaultMonths={enrolment.additionalMonths}
+                  endsAt={enrolment.accessEndsAt}
                   align="start"
                 />
               </div>

@@ -76,6 +76,17 @@ export default async function TermsPage() {
                 Finishing the course ends TalentLMS access immediately. Running out of time does the same, until an extension is paid. A processed
                 refund ends access for that person only.
               </p>
+              <p>
+                An extension adds its months to the date access ends, at the course&apos;s monthly extension price. If access has already ended,
+                the months start from the day the extension is paid for, so you always get the full period
+                {hold?.lapsedExtensionFeeCents ? (
+                  <>
+                    , and a once-off admin fee of <strong>{money(hold.lapsedExtensionFeeCents)}</strong> is added for each learner. That fee is not
+                    refundable
+                  </>
+                ) : null}
+                . The new end date and the total are shown before you pay.
+              </p>
             </section>
 
             <section id="seats" aria-labelledby="seats-heading" className="grid scroll-mt-24 gap-3">
@@ -92,30 +103,38 @@ export default async function TermsPage() {
                 that have not been accepted lapse. Seats that were already accepted are not affected: those learners keep their access for the
                 course&apos;s full access period.
               </p>
-              <h3 className="text-xl font-semibold text-navy">Extending a seat hold</h3>
+              <h3 className="text-xl font-semibold text-navy">Extending or reinstating a seat hold</h3>
               <ul className="list-disc space-y-2 pl-6">
                 <li>
                   An organisation admin with the Buy seats permission can extend the hold for a course from the Seats tab
-                  {hold ? `, by ${months(hold.extensionMonths)} each time` : ""}.
+                  {hold ? `, by ${months(hold.extensionMonths)} each time` : ""}, in the last month before the hold date.
+                </li>
+                <li>
+                  After the hold date has passed, the hold can be reinstated from the same tab, on the same terms as an extension. The seats are
+                  held again as soon as it is paid.
                 </li>
                 <li>
                   An extension covers every seat for that course that has not been taken up yet: seats never assigned, and seats invited but not yet
                   accepted. Accepted seats are not part of it.
                 </li>
                 <li>
-                  {hold && hold.feeCents ? (
+                  {hold && (hold.feeCents || hold.reinstatementFeeCents) ? (
                     <>
-                      Each extension costs a once-off admin fee of <strong>{money(hold.feeCents)}</strong>, however many seats it covers. It is paid
-                      through Payfast, and the new hold date applies once the payment is confirmed. The fee is not refundable.
+                      An extension costs a once-off admin fee of <strong>{hold.feeCents ? money(hold.feeCents) : "nothing"}</strong>, and a
+                      reinstatement <strong>{hold.reinstatementFeeCents ? money(hold.reinstatementFeeCents) : "nothing"}</strong>, however many seats
+                      it covers. A fee is paid through Payfast, and the new hold date applies once the payment is confirmed. Fees are not refundable.
                     </>
                   ) : (
                     <>
-                      Extensions currently carry no fee. If an admin fee is introduced, it is shown here and on the Seats tab before you extend, and
-                      it is charged once per extension, however many seats it covers.
+                      Extensions and reinstatements currently carry no fee. If an admin fee is introduced, it is shown here and on the Seats tab
+                      before you extend or reinstate, and it is charged once each time, however many seats it covers.
                     </>
                   )}
                 </li>
-                <li>A hold that is still running is extended from its current hold date. A hold that has lapsed is extended from the day you extend it.</li>
+                <li>
+                  An extension counts on from the current hold date. A reinstatement counts from the day it is paid, however long ago the hold
+                  lapsed, so you always get the full period you paid for.
+                </li>
               </ul>
             </section>
 
