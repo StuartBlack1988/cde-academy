@@ -1,8 +1,7 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
-import { readJson } from "@/lib/read-json";
+import { useSubmit } from "@/lib/use-submit";
+import { FormStatus } from "./ui";
 
 type Checkout = { url: string; fields: Record<string, string> };
 
@@ -11,57 +10,46 @@ export function PayButton({
   body,
   endpoint,
   variant = "primary",
+  accessibleLabel,
 }: {
   label: string;
   body: Record<string, unknown>;
   endpoint: string;
   variant?: "primary" | "secondary";
+  /** A fuller name for screen readers, where the visible label repeats (one per table row). */
+  accessibleLabel?: string;
 }) {
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
+  const { post, busy, error } = useSubmit();
 
   return (
     <div>
       <button
         type="button"
         className={variant === "secondary" ? "secondary" : ""}
-        disabled={pending}
-        aria-busy={pending}
+        disabled={busy}
+        aria-busy={busy}
+        aria-label={busy ? undefined : accessibleLabel}
         onClick={async () => {
-          if (pending) return;
-          setError("");
-          setPending(true);
-          try {
-            const response = await fetch(endpoint, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(body),
-            });
-            const json = await readJson<Checkout & { error?: string }>(response);
-            if (!response.ok || !json.url) throw new Error(json.error ?? "Payment could not start");
-            const form = document.createElement("form");
-            form.method = "post";
-            form.action = json.url;
-            Object.entries(json.fields).forEach(([name, value]) => {
-              const input = document.createElement("input");
-              input.type = "hidden";
-              input.name = name;
-              input.value = value;
-              form.appendChild(input);
-            });
-            document.body.appendChild(form);
-            form.submit();
-          } catch (cause) {
-            setError(cause instanceof Error ? cause.message : "Payment could not start");
-            setPending(false);
-          }
+          // Stays busy on success: the browser is about to leave for Payfast.
+          const checkout = await post<Checkout>(endpoint, body, { leaving: true });
+          if (!checkout) return;
+          const form = document.createElement("form");
+          form.method = "post";
+          form.action = checkout.url;
+          Object.entries(checkout.fields).forEach(([name, value]) => {
+            const input = document.createElement("input");
+            input.type = "hidden";
+            input.name = name;
+            input.value = value;
+            form.appendChild(input);
+          });
+          document.body.appendChild(form);
+          form.submit();
         }}
       >
-        {pending ? "Opening Payfast…" : label}
+        {busy ? "Opening Payfast…" : label}
       </button>
-      <div aria-live="polite" className="empty:hidden">
-        {error ? <p className="field-error" role="alert">{error}</p> : null}
-      </div>
+      <FormStatus error={error} />
     </div>
   );
 }
@@ -70,6 +58,7 @@ export function ActionForm({
   endpoint,
   body,
   label,
+  accessibleLabel,
   pendingLabel = "Saving…",
   confirmText,
   children,
@@ -81,6 +70,8 @@ export function ActionForm({
   endpoint: string;
   body: Record<string, unknown>;
   label: string;
+  /** A fuller name for screen readers, where the visible label repeats ("Resend" in every row). */
+  accessibleLabel?: string;
   pendingLabel?: string;
   confirmText?: string;
   children?: React.ReactNode;
@@ -91,12 +82,7 @@ export function ActionForm({
   /** Clear the fields after a successful submit (for "send another" forms like invites). */
   resetOnSuccess?: boolean;
 }) {
-  const router = useRouter();
-  const [error, setError] = useState("");
-  const [done, setDone] = useState("");
-  const [sending, setSending] = useState(false);
-  const [refreshing, startRefresh] = useTransition();
-  const busy = sending || refreshing;
+  const { post, busy, error, message, setMessage } = useSubmit();
   const tone = variant ?? (danger ? "danger" : "primary");
 
   return (
@@ -107,35 +93,16 @@ export function ActionForm({
         event.preventDefault();
         if (busy) return;
         if (confirmText && !window.confirm(confirmText)) return;
-        setError("");
-        setDone("");
         const element = event.currentTarget;
-        const form = new FormData(element);
         const extra: Record<string, unknown> = {};
-        form.forEach((value, key) => {
+        new FormData(element).forEach((value, key) => {
           extra[key] = value;
         });
-        setSending(true);
-        try {
-          const response = await fetch(endpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...body, ...coerce(extra) }),
-          });
-          const json = await readJson<{ error?: string; message?: string }>(response);
-          if (!response.ok) {
-            setError(json.error ?? "That did not work. Please try again.");
-            return;
-          }
-          setDone(json.message ?? "Saved");
-          if (resetOnSuccess) element.reset();
-          // Re-render the server data in place, so the confirmation stays on screen.
-          startRefresh(() => router.refresh());
-        } catch {
-          setError("Could not reach the server. Check your connection and try again.");
-        } finally {
-          setSending(false);
-        }
+        // Re-render the server data in place, so the confirmation stays on screen.
+        const reply = await post(endpoint, { ...body, ...coerce(extra) }, { refresh: true });
+        if (!reply) return;
+        if (!reply.message) setMessage("Saved.");
+        if (resetOnSuccess) element.reset();
       }}
     >
       {children}
@@ -143,12 +110,11 @@ export function ActionForm({
         className={[tone === "primary" ? "" : tone, compact ? "" : "justify-self-start"].join(" ").trim() || undefined}
         type="submit"
         disabled={busy}
+        aria-label={busy ? undefined : accessibleLabel}
       >
         {busy ? pendingLabel : label}
       </button>
-      <div aria-live="polite" className="text-sm empty:hidden">
-        {error ? <p className="field-error" role="alert">{error}</p> : done ? <p className="font-medium text-emerald-800" role="status">{done}</p> : null}
-      </div>
+      <FormStatus error={error} message={message} className="text-sm" />
     </form>
   );
 }

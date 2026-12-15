@@ -1,8 +1,7 @@
-import { rands } from "@/components/chrome";
+import { formatDate, rands } from "@/lib/format";
 import { Badge, StatusBadge, TableWrap } from "@/components/ui";
 import type { BillingRow } from "@/lib/commerce";
 
-const date = (iso: string) => new Date(iso).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" });
 
 /** Payments and refunds in one table, the same in the organisation and student portals. */
 export function BillingTable({ rows, emptyText }: { rows: BillingRow[]; emptyText: string }) {
@@ -31,7 +30,7 @@ export function BillingTable({ rows, emptyText }: { rows: BillingRow[]; emptyTex
           <tbody>
             {rows.map((row) => (
               <tr key={`${row.kind}-${row.id}`}>
-                <td className="whitespace-nowrap">{date(row.date)}</td>
+                <td className="whitespace-nowrap">{formatDate(row.date)}</td>
                 <td className="min-w-56 !whitespace-normal">
                   <span className="block font-semibold text-navy">{row.title}</span>
                   <span className="block text-sm text-ink/75">{row.courseTitle}</span>
@@ -52,7 +51,7 @@ export function BillingTable({ rows, emptyText }: { rows: BillingRow[]; emptyTex
                 <td>
                   {row.invoiceStatus === "ready" && row.invoiceOrderId ? (
                     <a className="btn secondary whitespace-nowrap px-3 py-1 text-sm no-underline" href={`/api/billing/invoice/${row.invoiceOrderId}`} target="_blank" rel="noopener">
-                      View invoice<span className="sr-only"> for {row.title}, {date(row.date)} (opens in a new tab)</span>
+                      View invoice<span className="sr-only"> for {row.title}, {formatDate(row.date)} (opens in a new tab)</span>
                     </a>
                   ) : row.invoiceStatus === "preparing" ? (
                     <span className="text-sm text-ink/70">Being prepared</span>

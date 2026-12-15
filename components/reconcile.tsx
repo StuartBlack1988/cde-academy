@@ -1,8 +1,9 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useId, useState, useTransition } from "react";
-import { readJson } from "@/lib/read-json";
+import { useId, useState } from "react";
+import { todaySast } from "@/lib/format";
+import { useSubmit } from "@/lib/use-submit";
+import { FormStatus } from "./ui";
 
 type Options = {
   organisations: { id: string; name: string }[];
@@ -10,49 +11,27 @@ type Options = {
   courses: { id: string; title: string; individualPriceCents: number; seatPriceCents: number; extensionPriceCents: number }[];
 };
 
-const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Johannesburg" });
+const today = () => todaySast();
 const toCents = (value: FormDataEntryValue | null) => Math.round(Number(String(value ?? "").replace(/[\s,R]/g, "")) * 100);
 const optional = (value: FormDataEntryValue | null) => String(value ?? "").trim() || undefined;
 
 /** Posts to the admin API and refreshes the page, keeping the message and busy state. */
 function useAdminPost() {
-  const router = useRouter();
-  const [busy, setBusy] = useState(false);
-  const [refreshing, startRefresh] = useTransition();
-  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const { post, busy, error, message, setMessage } = useSubmit();
+  const result = error ? { ok: false, message: error } : message ? { ok: true, message } : null;
   return {
-    busy: busy || refreshing,
+    busy,
     result,
     async send(body: Record<string, unknown>): Promise<boolean> {
-      setBusy(true);
-      setResult(null);
-      try {
-        const response = await fetch("/api/admin", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-        const json = (await readJson(response).catch(() => ({}))) as { error?: string; message?: string };
-        if (!response.ok) {
-          setResult({ ok: false, message: json.error ?? "Something went wrong" });
-          return false;
-        }
-        setResult({ ok: true, message: json.message ?? "Saved" });
-        startRefresh(() => router.refresh());
-        return true;
-      } catch {
-        setResult({ ok: false, message: "Couldn't reach the server. Check your connection and try again." });
-        return false;
-      } finally {
-        setBusy(false);
-      }
+      const reply = await post("/api/admin", body, { refresh: true });
+      if (reply && !reply.message) setMessage("Saved.");
+      return Boolean(reply);
     },
   };
 }
 
 function Result({ result }: { result: { ok: boolean; message: string } | null }) {
-  if (!result) return null;
-  return (
-    <p role={result.ok ? "status" : "alert"} className={`text-sm font-medium ${result.ok ? "text-emerald-800" : "text-red-800"}`}>
-      {result.message}
-    </p>
-  );
+  return <FormStatus error={result && !result.ok ? result.message : undefined} message={result?.ok ? result.message : undefined} className="text-sm" />;
 }
 
 const KINDS = {

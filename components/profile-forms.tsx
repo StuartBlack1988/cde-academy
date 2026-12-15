@@ -1,56 +1,31 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useId, useRef, useState, useTransition } from "react";
+import { useId, useRef, useState } from "react";
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, ORG_PERMISSIONS, orgPermissionInfo, type OrgPermission } from "@/lib/org-permissions";
 import type { DeletionCheck } from "@/lib/profile";
-import { TableWrap } from "./ui";
-import { readJson } from "@/lib/read-json";
+import { useSubmit } from "@/lib/use-submit";
+import { Modal } from "./modal";
+import { FormStatus, TableWrap } from "./ui";
 
 type Result = { ok: boolean; message: string };
 
 /** Posts one action to /api/profile, then refreshes the page so the server view shows the change. */
 function useProfileAction() {
-  const router = useRouter();
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<Result | null>(null);
-  const [, startRefresh] = useTransition();
+  const { post, busy, error, message, setMessage, clear } = useSubmit();
 
   async function run(body: Record<string, unknown>): Promise<boolean> {
-    if (busy) return false;
-    setBusy(true);
-    setResult(null);
-    try {
-      const response = await fetch("/api/profile", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const json = (await readJson(response).catch(() => ({}))) as { error?: string; message?: string };
-      if (!response.ok) {
-        setResult({ ok: false, message: json.error ?? "That did not work. Please try again." });
-        return false;
-      }
-      setResult({ ok: true, message: json.message ?? "Saved." });
-      startRefresh(() => router.refresh());
-      return true;
-    } catch {
-      setResult({ ok: false, message: "Could not reach the server. Check your connection and try again." });
-      return false;
-    } finally {
-      setBusy(false);
-    }
+    const reply = await post("/api/profile", body, { refresh: true });
+    if (!reply) return false;
+    if (!reply.message) setMessage("Saved.");
+    return true;
   }
 
-  return { busy, result, run, clear: () => setResult(null) };
+  const result: Result | null = error ? { ok: false, message: error } : message ? { ok: true, message } : null;
+  return { busy, result, run, clear };
 }
 
 function Feedback({ result }: { result: Result | null }) {
-  return (
-    <div aria-live="polite" className="empty:hidden">
-      {result ? <p role={result.ok ? "status" : "alert"} className={result.ok ? "font-medium text-emerald-800" : "field-error"}>{result.message}</p> : null}
-    </div>
-  );
+  return <FormStatus error={result && !result.ok ? result.message : undefined} message={result?.ok ? result.message : undefined} />;
 }
 
 function SaveButton({ busy, label = "Save changes", busyLabel = "Saving…" }: { busy: boolean; label?: string; busyLabel?: string }) {
@@ -1146,8 +1121,7 @@ export function DeleteAccount({ blocked, warnings, handoff }: DeletionCheck) {
   const dialog = useRef<HTMLDialogElement>(null);
   const headingId = useId();
   const [typed, setTyped] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const { post, busy, error, clear } = useSubmit();
 
   const consequences = (
     <ul className="grid list-disc gap-1.5 pl-5 text-sm">
@@ -1158,26 +1132,9 @@ export function DeleteAccount({ blocked, warnings, handoff }: DeletionCheck) {
   );
 
   async function remove() {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      const response = await fetch("/api/profile", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "delete-account", confirmation: typed }),
-      });
-      const json = (await readJson(response).catch(() => ({}))) as { error?: string };
-      if (!response.ok) {
-        setError(json.error ?? "Your account could not be deleted. Please try again.");
-        setBusy(false);
-        return;
-      }
-      window.location.assign("/?account=deleted");
-    } catch {
-      setError("Could not reach the server. Check your connection and try again.");
-      setBusy(false);
-    }
+    // Stays busy: the page is about to change.
+    const reply = await post("/api/profile", { action: "delete-account", confirmation: typed }, { leaving: true });
+    if (reply) window.location.assign("/?account=deleted");
   }
 
   return (
@@ -1199,18 +1156,14 @@ export function DeleteAccount({ blocked, warnings, handoff }: DeletionCheck) {
           disabled={Boolean(blocked)}
           onClick={() => {
             setTyped("");
-            setError("");
+            clear();
             dialog.current?.showModal();
           }}
         >
           Delete my account
         </button>
       </div>
-      <dialog
-        ref={dialog}
-        aria-labelledby={headingId}
-        className="m-auto w-full max-w-md rounded-2xl border border-line p-0 shadow-xl backdrop:bg-navy/40"
-      >
+      <Modal dialog={dialog} size="sm" labelledBy={headingId}>
         <form
           className="grid gap-4 p-6"
           onSubmit={(event) => {
@@ -1229,9 +1182,7 @@ export function DeleteAccount({ blocked, warnings, handoff }: DeletionCheck) {
             </label>
             <input id="delete-confirm" value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" spellCheck={false} />
           </div>
-          <div aria-live="polite" className="empty:hidden">
-            {error ? <p className="field-error" role="alert">{error}</p> : null}
-          </div>
+          <FormStatus error={error} />
           <div className="flex justify-end gap-2">
             <button type="button" className="secondary" onClick={() => dialog.current?.close()}>
               Keep my account
@@ -1241,7 +1192,7 @@ export function DeleteAccount({ blocked, warnings, handoff }: DeletionCheck) {
             </button>
           </div>
         </form>
-      </dialog>
+      </Modal>
     </div>
   );
 }

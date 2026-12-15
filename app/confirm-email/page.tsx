@@ -2,35 +2,20 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
+import { Suspense } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
-import { readJson } from "@/lib/read-json";
+import { FormStatus } from "@/components/ui";
+import { useSubmit } from "@/lib/use-submit";
 
 /** Opened from the email-change link. A button (not the page load) confirms, so link scanners can't. */
 function ConfirmEmail() {
   const params = useSearchParams();
   const token = params.get("token") ?? "";
-  const [error, setError] = useState("");
-  const [done, setDone] = useState("");
-  const [sending, setSending] = useState(false);
+  const { post, busy: sending, error, message: done, setMessage } = useSubmit();
 
   async function confirm() {
-    setSending(true);
-    setError("");
-    try {
-      const response = await fetch("/api/profile/confirm-email", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token }),
-      });
-      const json = (await readJson(response).catch(() => ({}))) as { error?: string; message?: string };
-      if (!response.ok) setError(json.error ?? "That did not work. Please try again.");
-      else setDone(json.message ?? "Your email address was changed.");
-    } catch {
-      setError("Could not reach the server. Check your connection and try again.");
-    } finally {
-      setSending(false);
-    }
+    const reply = await post("/api/profile/confirm-email", { token });
+    if (reply && !reply.message) setMessage("Your email address was changed.");
   }
 
   return (
@@ -54,9 +39,7 @@ function ConfirmEmail() {
         ) : (
           <>
             <p>Confirm that you want to use this email address for your CDE Academy account.</p>
-            <div aria-live="polite" className="empty:hidden">
-              {error ? <p className="field-error" role="alert">{error}</p> : null}
-            </div>
+            <FormStatus error={error} />
             <div>
               <button type="button" onClick={confirm} disabled={sending} aria-busy={sending}>
                 {sending ? "Confirming…" : "Confirm email address"}

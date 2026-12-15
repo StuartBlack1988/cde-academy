@@ -24,14 +24,14 @@ export type Database = {
                   ]
                 },"course_feedback": {
                   Row: {
-                    "academy_comment_ciphertext": string | null,"academy_rating": number | null,"course_comment_ciphertext": string | null,"course_id": string,"course_rating": number | null,"created_at": string,"enrolment_id": string,"id": string,"skipped": boolean,"testimonial_ciphertext": string | null,"testimonial_consent": boolean,"user_id": string
+                    "academy_comment_ciphertext": string | null,"academy_rating": number | null,"course_comment_ciphertext": string | null,"course_id": string,"course_rating": number | null,"created_at": string,"enrolment_id": string | null,"id": string,"skipped": boolean,"testimonial_ciphertext": string | null,"testimonial_consent": boolean,"user_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "academy_comment_ciphertext"?: string | null,"academy_rating"?: number | null,"course_comment_ciphertext"?: string | null,"course_id": string,"course_rating"?: number | null,"created_at"?: string,"enrolment_id": string,"id"?: string,"skipped"?: boolean,"testimonial_ciphertext"?: string | null,"testimonial_consent"?: boolean,"user_id": string
+                    "academy_comment_ciphertext"?: string | null,"academy_rating"?: number | null,"course_comment_ciphertext"?: string | null,"course_id": string,"course_rating"?: number | null,"created_at"?: string,"enrolment_id"?: string | null,"id"?: string,"skipped"?: boolean,"testimonial_ciphertext"?: string | null,"testimonial_consent"?: boolean,"user_id"?: string | null
                   }
                   Update: {
-                    "academy_comment_ciphertext"?: string | null,"academy_rating"?: number | null,"course_comment_ciphertext"?: string | null,"course_id"?: string,"course_rating"?: number | null,"created_at"?: string,"enrolment_id"?: string,"id"?: string,"skipped"?: boolean,"testimonial_ciphertext"?: string | null,"testimonial_consent"?: boolean,"user_id"?: string
+                    "academy_comment_ciphertext"?: string | null,"academy_rating"?: number | null,"course_comment_ciphertext"?: string | null,"course_id"?: string,"course_rating"?: number | null,"created_at"?: string,"enrolment_id"?: string | null,"id"?: string,"skipped"?: boolean,"testimonial_ciphertext"?: string | null,"testimonial_consent"?: boolean,"user_id"?: string | null
                   }
                   Relationships: [
                     {

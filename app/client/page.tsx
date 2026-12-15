@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ReferralGate } from "@/components/referral-gate";
-import { PortalHeader, rands } from "@/components/chrome";
+import { PortalHeader } from "@/components/chrome";
 import { ActionForm, PayButton } from "@/components/pay-form";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, ProgressCell, seatDate } from "@/components/seats";
@@ -9,6 +9,7 @@ import { BuySeats, InviteStudents } from "@/components/client-seats";
 import { billingHistory, clientPortal, clientReport } from "@/lib/commerce";
 import { BillingTable } from "@/components/billing";
 import { ProgressReportView } from "@/components/progress-report";
+import { rands } from "@/lib/format";
 import { viewer } from "@/lib/http";
 import { Notice, StatusBadge, TableWrap } from "@/components/ui";
 
@@ -236,8 +237,8 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
                           ) : null}
                           {can.invite && person.status === "invited" ? (
                             <div className="flex flex-wrap justify-end gap-2">
-                              <ActionForm endpoint="/api/client" body={{ action: "resend", assignmentId: person.id }} label="Resend" pendingLabel="Sending…" variant="secondary" compact />
-                              <ActionForm endpoint="/api/client" body={{ action: "cancel", assignmentId: person.id }} label="Cancel invite" confirmText="Cancel this invite and free the seat?" variant="secondary" compact />
+                              <ActionForm endpoint="/api/client" body={{ action: "resend", assignmentId: person.id }} label="Resend" accessibleLabel={`Resend the invite to ${person.name}`} pendingLabel="Sending…" variant="secondary" compact />
+                              <ActionForm endpoint="/api/client" body={{ action: "cancel", assignmentId: person.id }} label="Cancel invite" accessibleLabel={`Cancel the invite to ${person.name}`} confirmText="Cancel this invite and free the seat?" variant="secondary" compact />
                             </div>
                           ) : null}
                         </div>

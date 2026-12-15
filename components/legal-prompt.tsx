@@ -1,8 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import { readJson } from "@/lib/read-json";
+import { useRef, useState } from "react";
+import { useSubmit } from "@/lib/use-submit";
+import { Modal } from "./modal";
+import { FormStatus } from "./ui";
 import { LegalCheckboxes } from "./legal-checkboxes";
 
 /**
@@ -13,58 +15,32 @@ import { LegalCheckboxes } from "./legal-checkboxes";
 export function LegalPrompt({ updated }: { updated: boolean }) {
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    const element = dialog.current;
-    if (element && !element.open) element.showModal();
-  }, []);
+  const { post, busy, error } = useSubmit();
+  const [leaving, setLeaving] = useState(false);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
     const form = new FormData(event.currentTarget);
-    setBusy(true);
-    setError("");
-    try {
-      const response = await fetch("/api/profile", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "accept-legal",
-          acceptedTerms: form.get("acceptedTerms") === "on",
-          acceptedPrivacy: form.get("acceptedPrivacy") === "on",
-        }),
-      });
-      const json = (await readJson(response)) as { error?: string };
-      if (!response.ok) {
-        setError(json.error ?? "That did not work. Please try again.");
-        setBusy(false);
-        return;
-      }
-      dialog.current?.close();
-      router.refresh();
-    } catch {
-      setError("Could not reach the server. Check your connection and try again.");
-      setBusy(false);
-    }
+    const reply = await post(
+      "/api/profile",
+      { action: "accept-legal", acceptedTerms: form.get("acceptedTerms") === "on", acceptedPrivacy: form.get("acceptedPrivacy") === "on" },
+      { leaving: true },
+    );
+    if (!reply) return;
+    dialog.current?.close();
+    router.refresh();
   }
 
   async function logOut() {
+    setLeaving(true);
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
     router.push("/login");
     router.refresh();
   }
 
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="legal-title"
-      className="m-auto w-[min(32rem,calc(100vw-2rem))] rounded-2xl border border-line bg-white p-0 text-ink shadow-2xl backdrop:bg-deep/60"
-      // Escape would close it without an answer.
-      onCancel={(event) => event.preventDefault()}
-    >
+    // It can't be dismissed: Escape would close it without an answer.
+    <Modal dialog={dialog} labelledBy="legal-title" autoOpen dismiss="none">
       <form className="grid gap-4 p-6" onSubmit={submit}>
         <h2 id="legal-title" className="text-xl font-semibold text-navy">
           {updated ? "Our Terms and Privacy notice have changed" : "Before you carry on"}
@@ -75,18 +51,16 @@ export function LegalPrompt({ updated }: { updated: boolean }) {
             : "Please read our Terms and Privacy notice and accept them to use CDE Academy."}
         </p>
         <LegalCheckboxes idPrefix="legal-prompt" />
-        <div aria-live="polite" className="empty:hidden">
-          {error ? <p className="field-error" role="alert">{error}</p> : null}
-        </div>
+        <FormStatus error={error} />
         <div className="flex justify-end gap-2">
-          <button type="button" className="secondary" disabled={busy} onClick={logOut}>
-            Log out
+          <button type="button" className="secondary" disabled={busy || leaving} aria-busy={leaving} onClick={logOut}>
+            {leaving ? "Logging out…" : "Log out"}
           </button>
           <button type="submit" disabled={busy} aria-busy={busy}>
             {busy ? "Saving…" : "Accept and continue"}
           </button>
         </div>
       </form>
-    </dialog>
+    </Modal>
   );
 }

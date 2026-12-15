@@ -535,11 +535,19 @@ export async function deleteAccount(user: AppUser, confirmation: string, origin:
       .eq("user_id", user.id),
     "Could not delete the account",
   );
-  // Course feedback: their words and testimonial go; the star ratings stay, no longer linked to anything they wrote.
+  // Course feedback: their words and testimonial go; the star ratings stay for the course totals, with the
+  // links to them and their enrolment (and so their orders) cleared, so the ratings are anonymous.
   await must(
     admin()
       .from("course_feedback")
-      .update({ course_comment_ciphertext: null, academy_comment_ciphertext: null, testimonial_ciphertext: null, testimonial_consent: false })
+      .update({
+        course_comment_ciphertext: null,
+        academy_comment_ciphertext: null,
+        testimonial_ciphertext: null,
+        testimonial_consent: false,
+        user_id: null,
+        enrolment_id: null,
+      })
       .eq("user_id", user.id),
     "Could not delete the account",
   );

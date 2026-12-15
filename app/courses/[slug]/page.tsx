@@ -1,12 +1,13 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { PublicFooter, months, rands } from "@/components/chrome";
+import { PublicFooter, months } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
 import { ArrowRightIcon, BookIcon, CheckIcon, ClockIcon, QuoteIcon, ShieldIcon, UsersIcon } from "@/components/icons";
 import { PayButton } from "@/components/pay-form";
 import { Notice, SectionIntro, initials } from "@/components/ui";
 import { getPublishedCourse, refundAdminFeeCents } from "@/lib/commerce";
 import { isSupabaseConfigured } from "@/lib/db";
+import { rands } from "@/lib/format";
 import { viewer } from "@/lib/http";
 import { pricesIncludeVat } from "@/lib/xero";
 

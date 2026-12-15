@@ -2,6 +2,7 @@ import Link from "next/link";
 import { PublicFooter } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
 import { PageHero } from "@/components/ui";
+import { formatDateLong, randsInText } from "@/lib/format";
 import { refundAdminFeeCents, seatHoldTerms } from "@/lib/commerce";
 import { isSupabaseConfigured } from "@/lib/db";
 import { TERMS_VERSION } from "@/lib/legal";
@@ -12,10 +13,9 @@ export const metadata = { title: "Terms" };
 // Rendered on each visit, so the fees and hold lengths below are always the ones set in the admin profile.
 export const dynamic = "force-dynamic";
 
-const updated = new Date(`${TERMS_VERSION}T12:00:00Z`).toLocaleDateString("en-ZA", { day: "numeric", month: "long", year: "numeric" });
+const updated = formatDateLong(`${TERMS_VERSION}T12:00:00Z`);
 
-const money = (cents: number) =>
-  `R${(cents / 100).toLocaleString("en-ZA", { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
+const money = randsInText;
 
 export default async function TermsPage() {
   const configured = isSupabaseConfigured();

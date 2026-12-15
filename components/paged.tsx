@@ -47,13 +47,25 @@ export function Paged({ children, pageSize, label, empty }: { children: ReactNod
       </ul>
       {pages > 1 ? (
         <div className="flex items-center justify-between gap-2 text-sm">
-          <button type="button" className="secondary px-3 py-1 text-sm" disabled={page === 0} onClick={() => setStart(shown - fit)}>
+          <button
+            type="button"
+            className="secondary px-3 py-1 text-sm"
+            // aria-disabled rather than disabled, which would drop keyboard focus to the page on the first page.
+            aria-disabled={page === 0}
+            onClick={() => page > 0 && setStart(shown - fit)}
+          >
             Previous<span className="sr-only"> {label}</span>
           </button>
           <span aria-live="polite" className="text-ink/75">
             {page + 1} of {pages}
           </span>
-          <button type="button" className="secondary px-3 py-1 text-sm" disabled={page >= pages - 1} onClick={() => setStart(shown + fit)}>
+          <button
+            type="button"
+            className="secondary px-3 py-1 text-sm"
+            // aria-disabled rather than disabled, which would drop keyboard focus to the page on the last page.
+            aria-disabled={page >= pages - 1}
+            onClick={() => page < pages - 1 && setStart(shown + fit)}
+          >
             Next<span className="sr-only"> {label}</span>
           </button>
         </div>
@@ -89,8 +101,8 @@ export function Switcher({ labels, children, title }: { labels: string[]; childr
   );
 }
 
-/** A comment cut to a few lines, opened in full with a click. */
-export function Clamped({ text }: { text: string }) {
+/** A comment cut to a few lines, opened in full with a click. `label` names it for screen readers ("comment from 3 Dec 2026"). */
+export function Clamped({ text, label }: { text: string; label?: string }) {
   const [open, setOpen] = useState(false);
   const long = text.length > 180;
   return (
@@ -99,6 +111,7 @@ export function Clamped({ text }: { text: string }) {
       {long ? (
         <button type="button" className="mt-0.5 border-0 bg-transparent p-0 text-sm font-semibold text-navy underline shadow-none" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? "Show less" : "Read all"}
+          {label ? <span className="sr-only"> of the {label}</span> : null}
         </button>
       ) : null}
     </span>

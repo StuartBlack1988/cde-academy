@@ -1,8 +1,9 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition } from "react";
-import { readJson } from "@/lib/read-json";
+import { useRef, useState } from "react";
+import { useSubmit } from "@/lib/use-submit";
+import { Modal } from "./modal";
+import { FormStatus } from "./ui";
 
 const roleChoices = [
   { value: "admin", label: "Admin", hint: "Runs this site: courses, orders, users and settings." },
@@ -14,20 +15,15 @@ type RoleValue = (typeof roleChoices)[number]["value"];
 
 /** "Invite" button next to the Users heading; opens a dialog to invite someone with any mix of roles. */
 export function InviteUser() {
-  const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const [roles, setRoles] = useState<Set<RoleValue>>(new Set());
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
-  const [sending, setSending] = useState(false);
-  const [, startRefresh] = useTransition();
+  const { post, busy: sending, error, message, setError, setMessage, clear } = useSubmit();
 
   function open() {
     form.current?.reset();
     setRoles(new Set());
-    setError("");
-    setMessage("");
+    clear();
     dialog.current?.showModal();
   }
 
@@ -52,35 +48,21 @@ export function InviteUser() {
       setError("Choose at least one role.");
       return;
     }
-    setError("");
-    setMessage("");
-    setSending(true);
-    try {
-      const response = await fetch("/api/admin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "invite",
-          name: String(data.get("name") ?? ""),
-          email: String(data.get("email") ?? ""),
-          roles: [...roles],
-          organisationName: roles.has("client") ? String(data.get("organisationName") ?? "") : undefined,
-        }),
-      });
-      const json = (await readJson(response).catch(() => ({}))) as { error?: string; message?: string };
-      if (!response.ok) {
-        setError(json.error ?? "That did not work. Please try again.");
-        return;
-      }
-      setMessage(json.message ?? "Invitation sent.");
-      form.current?.reset();
-      setRoles(new Set());
-      startRefresh(() => router.refresh());
-    } catch {
-      setError("Could not reach the server. Check your connection and try again.");
-    } finally {
-      setSending(false);
-    }
+    const reply = await post(
+      "/api/admin",
+      {
+        action: "invite",
+        name: String(data.get("name") ?? ""),
+        email: String(data.get("email") ?? ""),
+        roles: [...roles],
+        organisationName: roles.has("client") ? String(data.get("organisationName") ?? "") : undefined,
+      },
+      { refresh: true },
+    );
+    if (!reply) return;
+    if (!reply.message) setMessage("Invitation sent.");
+    form.current?.reset();
+    setRoles(new Set());
   }
 
   return (
@@ -88,15 +70,7 @@ export function InviteUser() {
       <button type="button" onClick={open}>
         Invite
       </button>
-      <dialog
-        ref={dialog}
-        aria-labelledby="invite-heading"
-        className="m-auto w-full max-w-md rounded-2xl border border-line p-0 shadow-xl backdrop:bg-navy/40"
-        onClick={(event) => {
-          // A click on the backdrop (the dialog element itself) closes it.
-          if (event.target === event.currentTarget) close();
-        }}
-      >
+      <Modal dialog={dialog} size="sm" labelledBy="invite-heading">
         <form ref={form} onSubmit={submit} className="grid gap-4 p-6" noValidate>
           <div className="flex items-start justify-between gap-4">
             <h2 id="invite-heading" className="text-xl font-semibold text-navy">
@@ -140,9 +114,7 @@ export function InviteUser() {
           <p className="text-sm text-ink/75">
             New people get an email to set a password. Someone who already has an account gets the new roles and an email saying so.
           </p>
-          <div aria-live="polite" className="empty:hidden">
-            {error ? <p className="field-error" role="alert">{error}</p> : message ? <p className="font-medium text-emerald-800" role="status">{message}</p> : null}
-          </div>
+          <FormStatus error={error} message={message} />
           <div className="flex justify-end gap-2">
             <button type="button" className="secondary" onClick={close}>
               Cancel
@@ -152,7 +124,7 @@ export function InviteUser() {
             </button>
           </div>
         </form>
-      </dialog>
+      </Modal>
     </>
   );
 }

@@ -1,8 +1,8 @@
 import type { CpdRow } from "@/lib/cpd";
+import { formatDate } from "@/lib/format";
 import { TableWrap } from "./ui";
 
-const when = (value: string) =>
-  new Date(value).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric", timeZone: "Africa/Johannesburg" });
+const when = formatDate;
 
 /** Course completions for the weekly HPCSA CEU submission, with each learner's registration numbers. */
 export function CpdPanel({ rows, from, to }: { rows: CpdRow[]; from: string; to: string }) {

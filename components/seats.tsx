@@ -1,6 +1,7 @@
 // Cells shared by the Seats tables in the admin, organisation and student portals.
 
 import { Badge } from "./ui";
+import { formatDate } from "@/lib/format";
 
 /** What Completion needs from a course row (see UserCourse in lib/commerce.ts). */
 type CourseCompletion = { completedAt: string | null; progress: number };
@@ -37,9 +38,8 @@ export function ProgressCell({ percent }: { percent: number | null }) {
   );
 }
 
-export function seatDate(value: string): string {
-  return new Date(value).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" });
-}
+/** Kept as a name for seat dates; the shared date format, in South African time. */
+export const seatDate = formatDate;
 
 /** A course's completion: completed (with the date), in progress (with the percentage) or not started. */
 export function Completion({ course }: { course: CourseCompletion }) {

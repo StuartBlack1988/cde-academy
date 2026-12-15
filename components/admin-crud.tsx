@@ -2,7 +2,7 @@ import { ActionForm } from "@/components/pay-form";
 import { CrudRuns } from "@/components/admin-crud-runs";
 import { TableWrap } from "@/components/ui";
 import type { CrudRunView, DriftView } from "@/lib/crud";
-import { stamp } from "@/lib/sast-format";
+import { formatStamp as stamp } from "@/lib/format";
 
 export function CrudPanel({
   runs,

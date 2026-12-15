@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { PayButton } from "./pay-form";
+import { rands } from "@/lib/format";
 
 const choices = [1, 2, 3, 6, 12];
 
@@ -29,7 +30,7 @@ export function ExtendPay({
   const [months, setMonths] = useState(defaultMonths);
   const options = choices.includes(defaultMonths) ? choices : [...choices, defaultMonths].sort((a, b) => a - b);
   const selectId = `extend-${id}`;
-  const total = `R${((monthPriceCents * months) / 100).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const total = rands(monthPriceCents * months);
   return (
     <div className={`flex flex-wrap items-start gap-2 ${align === "end" ? "justify-end" : "justify-start"}`}>
       <label htmlFor={selectId} className="sr-only">
@@ -38,11 +39,11 @@ export function ExtendPay({
       <select id={selectId} className="w-auto py-1.5 text-sm" value={months} onChange={(event) => setMonths(Number(event.target.value))}>
         {options.map((count) => (
           <option key={count} value={count}>
-            {count} mo
+            {count} {count === 1 ? "month" : "months"}
           </option>
         ))}
       </select>
-      <PayButton label={`Extend · ${total}`} endpoint={endpoint} body={{ ...body, months }} variant="secondary" />
+      <PayButton label={`Extend · ${total}`} accessibleLabel={`Extend access for ${learner} by ${months} ${months === 1 ? "month" : "months"}, ${total}`} endpoint={endpoint} body={{ ...body, months }} variant="secondary" />
     </div>
   );
 }

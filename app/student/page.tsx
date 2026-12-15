@@ -1,13 +1,14 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ReferralGate } from "@/components/referral-gate";
-import { PortalHeader, months, rands } from "@/components/chrome";
+import { PortalHeader, months } from "@/components/chrome";
 import { ActionForm, PayButton } from "@/components/pay-form";
 import { RefundRequest } from "@/components/refund-request";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, seatDate } from "@/components/seats";
 import { assertRole, billingHistory, studentPortal } from "@/lib/commerce";
 import { BillingTable } from "@/components/billing";
+import { rands } from "@/lib/format";
 import { viewer } from "@/lib/http";
 import { Chip, Notice, StatusBadge } from "@/components/ui";
 

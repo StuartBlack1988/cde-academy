@@ -2,8 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
+import { Modal } from "./modal";
 import { Badge, TableWrap } from "./ui";
-import { readJson } from "@/lib/read-json";
+import { useSubmit } from "@/lib/use-submit";
+import { rands } from "@/lib/format";
 
 export type AdminCourse = {
   id: string;
@@ -74,10 +76,6 @@ function toDraft(course: AdminCourse): Draft {
 
 function centsToRands(cents: number): string {
   return (cents / 100).toFixed(2);
-}
-
-function rands(cents: number): string {
-  return `R${(cents / 100).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 export function slugify(text: string): string {
@@ -221,8 +219,7 @@ function CourseDialog({ course, onClose }: { course: AdminCourse | null; onClose
   // A new course's slug follows its title until the admin types a slug of their own.
   const [slugTouched, setSlugTouched] = useState(Boolean(course));
   const [errors, setErrors] = useState<Errors>({});
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
+  const { post, busy: saving, error, setError } = useSubmit();
   const [refreshing, startRefresh] = useTransition();
   const busy = saving || refreshing;
   const isNew = !course;
@@ -260,28 +257,13 @@ function CourseDialog({ course, onClose }: { course: AdminCourse | null; onClose
       if (first) document.getElementById(`course-${first}`)?.focus();
       return;
     }
-    setSaving(true);
-    try {
-      const response = await fetch("/api/admin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(isNew ? { action: "course-create", course: result.course } : { action: "course", id: course.id, course: result.course }),
-      });
-      const json = (await readJson(response).catch(() => ({}))) as { error?: string };
-      if (!response.ok) {
-        setError(json.error ?? "That did not work. Please try again.");
-        return;
-      }
-      const message = isNew ? `Added “${result.course.title}”.` : `Saved “${result.course.title}”.`;
-      startRefresh(() => {
-        router.refresh();
-        onClose(message);
-      });
-    } catch {
-      setError("Could not reach the server. Check your connection and try again.");
-    } finally {
-      setSaving(false);
-    }
+    const reply = await post("/api/admin", isNew ? { action: "course-create", course: result.course } : { action: "course", id: course.id, course: result.course });
+    if (!reply) return;
+    const message = isNew ? `Added “${result.course.title}”.` : `Saved “${result.course.title}”.`;
+    startRefresh(() => {
+      router.refresh();
+      onClose(message);
+    });
   }
 
   const field = (key: keyof Draft) => ({
@@ -293,21 +275,15 @@ function CourseDialog({ course, onClose }: { course: AdminCourse | null; onClose
     errors[key] ? <p id={`course-${key}-error`} className="field-error mt-1 text-sm">{errors[key]}</p> : null;
 
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="course-dialog-title"
-      className="m-auto w-[min(48rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-hidden rounded-2xl border border-line bg-white p-0 text-ink shadow-2xl backdrop:bg-deep/60"
-      onCancel={(event) => {
-        event.preventDefault();
-        requestClose();
-      }}
+    <Modal
+      dialog={dialog}
+      size="xl"
+      labelledBy="course-dialog-title"
+      scroll={false}
+      onRequestClose={requestClose}
       // Browsers may close the dialog without a cancel event (e.g. repeated Escape); keep our state in step.
       onClose={() => {
         if (!dialog.current?.open) onClose();
-      }}
-      onClick={(event) => {
-        // A click on the backdrop lands on the dialog element itself.
-        if (event.target === event.currentTarget) requestClose();
       }}
     >
       <form onSubmit={submit} noValidate className="flex max-h-[calc(100dvh-2rem)] flex-col" aria-busy={busy}>
@@ -447,6 +423,6 @@ function CourseDialog({ course, onClose }: { course: AdminCourse | null; onClose
           </div>
         </footer>
       </form>
-    </dialog>
+    </Modal>
   );
 }

@@ -2,11 +2,12 @@ import Link from "next/link";
 import { PublicFooter } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
 import { PageHero } from "@/components/ui";
+import { formatDateLong } from "@/lib/format";
 import { INFORMATION_REGULATOR, PRIVACY_VERSION, RESPONSIBLE_PARTY } from "@/lib/legal";
 
 export const metadata = { title: "Privacy" };
 
-const updated = new Date(`${PRIVACY_VERSION}T12:00:00Z`).toLocaleDateString("en-ZA", { day: "numeric", month: "long", year: "numeric" });
+const updated = formatDateLong(`${PRIVACY_VERSION}T12:00:00Z`);
 
 /**
  * Who receives personal information from us, what, why and where. Keep in step with docs/popia-operators.md.
@@ -118,9 +119,9 @@ export default function PrivacyPage() {
                 </li>
                 <li>
                   <strong>Course feedback:</strong> optional. When you complete a course we ask once for star ratings of the course and of CDE
-                  Academy, comments and a short testimonial; you can answer any of them or skip. Our team uses them to improve the courses, and
-                  sees them with your name. We publish your testimonial, with your name, only if you tick the box that allows it, and we remove it
-                  when you ask.
+                  Academy, comments and a short testimonial; you can answer any of them or skip. Our team uses them to improve the courses. It
+                  sees your ratings and comments without your name, and your testimonial with your name. We publish your testimonial, with your
+                  name, only if you tick the box that allows it, and we stop publishing or delete it when you ask.
                 </li>
                 <li>
                   <strong>Technical data:</strong> your IP address, and records of actions such as sign-ins, role changes, payments, refunds and
@@ -227,7 +228,7 @@ export default function PrivacyPage() {
                 <li>An account whose password was never set (so it was never used) is removed after 30 days.</li>
                 <li>
                   When you delete your account (Profile, Delete account): your name, email address, registration numbers, referral answer and
-                  feedback comments and testimonial are removed straight away (star ratings stay, linked to nothing that identifies you), and your TalentLMS record is anonymised.
+                  feedback comments and testimonial are removed straight away (star ratings stay in the course totals, with the link to you removed), and your TalentLMS record is anonymised.
                 </li>
                 <li>
                   Payments, invoices and refunds: five years after the transaction, as the Tax Administration Act requires. Invoices in Xero keep the

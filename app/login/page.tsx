@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
+import { Suspense } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
-import { readJson } from "@/lib/read-json";
+import { FormStatus } from "@/components/ui";
+import { useSubmit } from "@/lib/use-submit";
 
 /** The page to return to after logging in, only if it is on this site (never another origin). */
 function safeNext(value: string | null): string | null {
@@ -20,8 +21,7 @@ function safeNext(value: string | null): string | null {
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { post, busy, error } = useSubmit();
   const idle = params.get("reason") === "idle";
 
   return (
@@ -33,28 +33,14 @@ function LoginForm() {
           className="grid gap-3"
           onSubmit={async (event) => {
             event.preventDefault();
-            if (busy) return;
-            setError("");
-            setBusy(true);
             const form = new FormData(event.currentTarget);
-            let json: { error?: string; roles?: string[]; mfa?: "enrol" | "verify" | null };
-            let ok = false;
-            try {
-              const response = await fetch("/api/auth/login", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ username: form.get("username"), password: form.get("password") }),
-              });
-              ok = response.ok;
-              json = (await readJson(response)) as typeof json;
-            } catch {
-              json = { error: "We couldn't reach the server. Check your connection and try again." };
-            }
-            if (!ok) {
-              setError(json.error ?? "Could not log in");
-              setBusy(false);
-              return;
-            }
+            // Stays busy on success: the page is about to change.
+            const json = await post<{ roles?: string[]; mfa?: "enrol" | "verify" | null }>(
+              "/api/auth/login",
+              { username: form.get("username"), password: form.get("password") },
+              { leaving: true },
+            );
+            if (!json) return;
             const roles = json.roles ?? [];
             const next = safeNext(params.get("next"));
             if (json.mfa) {
@@ -89,11 +75,7 @@ function LoginForm() {
               aria-describedby={error ? "login-error" : undefined}
             />
           </div>
-          {error ? (
-            <p id="login-error" className="field-error" role="alert">
-              {error}
-            </p>
-          ) : null}
+          <FormStatus error={error} errorId="login-error" />
           <button type="submit" disabled={busy} aria-busy={busy}>
             {busy ? "Logging in…" : "Log in"}
           </button>

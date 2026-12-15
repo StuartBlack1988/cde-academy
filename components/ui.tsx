@@ -141,6 +141,26 @@ export function Notice({ tone = "info", children }: { tone?: "info" | "success" 
   );
 }
 
+/**
+ * The message area under a form: the error (announced at once) or the success message, in one
+ * live region that takes no space when empty. Pair with useSubmit (lib/use-submit.ts).
+ */
+export function FormStatus({ error, message, errorId, className = "" }: { error?: string; message?: string; errorId?: string; className?: string }) {
+  return (
+    <div aria-live="polite" className={`empty:hidden ${className}`.trim()}>
+      {error ? (
+        <p id={errorId} className="field-error" role="alert">
+          {error}
+        </p>
+      ) : message ? (
+        <p className="font-medium text-emerald-800" role="status">
+          {message}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function initials(name: string) {
   const parts = name.replace(/^Dr\.?\s+/i, "").split(/\s+/).filter(Boolean);
   return ((parts[0]?.[0] ?? "") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();

@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
 import { LegalCheckboxes } from "@/components/legal-checkboxes";
-import { readJson } from "@/lib/read-json";
+import { FormStatus } from "@/components/ui";
+import { useSubmit } from "@/lib/use-submit";
 
 type Role = "student" | "client";
 
@@ -31,20 +32,10 @@ export function RegisterForm({ sources }: { sources: Source[] }) {
   const [role, setRole] = useState<Role>("student");
   const [sourceId, setSourceId] = useState("");
   const source = sources.find((item) => item.id === sourceId);
-  const [error, setError] = useState("");
-  const [submitting, setSubmittingState] = useState(false);
-  // State updates land on the next render; the ref stops a fast double-click sending twice.
-  const inFlight = useRef(false);
-  const setSubmitting = (value: boolean) => {
-    inFlight.current = value;
-    setSubmittingState(value);
-  };
+  const { post, busy: submitting, error } = useSubmit();
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current) return;
-    setError("");
-    setSubmitting(true);
     const form = new FormData(event.currentTarget);
     const registration: Registration = {
       role,
@@ -57,26 +48,12 @@ export function RegisterForm({ sources }: { sources: Source[] }) {
       acceptedTerms: form.get("acceptedTerms") === "on",
       acceptedPrivacy: form.get("acceptedPrivacy") === "on",
     };
-    try {
-      const response = await fetch("/api/auth/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(registration),
-      });
-      const json = (await readJson(response)) as { error?: string; devLink?: string };
-      if (!response.ok) {
-        setError(json.error ?? "Could not register");
-        setSubmitting(false);
-        return;
-      }
-      if (json.devLink) sessionStorage.setItem(DEV_LINK_KEY, json.devLink);
-      else sessionStorage.removeItem(DEV_LINK_KEY);
-      // Stay disabled: the page is about to change.
-      router.push("/register/check-email");
-    } catch {
-      setError("Could not reach the server. Check your connection and try again.");
-      setSubmitting(false);
-    }
+    // Stays busy on success: the page is about to change.
+    const json = await post<{ devLink?: string }>("/api/auth/register", registration, { leaving: true });
+    if (!json) return;
+    if (json.devLink) sessionStorage.setItem(DEV_LINK_KEY, json.devLink);
+    else sessionStorage.removeItem(DEV_LINK_KEY);
+    router.push("/register/check-email");
   }
 
   return (
@@ -149,7 +126,7 @@ export function RegisterForm({ sources }: { sources: Source[] }) {
             </div>
           ) : null}
           <LegalCheckboxes />
-          {error ? <p className="field-error" role="alert">{error}</p> : null}
+          <FormStatus error={error} />
           <button type="submit" disabled={submitting}>
             {submitting ? "Creating account…" : "Create account"}
           </button>

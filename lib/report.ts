@@ -99,23 +99,7 @@ export const paceLabel: Record<Pace, string> = {
   at_risk: "At risk",
 };
 
-const ZONE = "Africa/Johannesburg";
-
-export function reportDate(value: string): string {
-  return new Date(value).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric", timeZone: ZONE });
-}
-
-export function reportDateTime(value: string): string {
-  return new Date(value).toLocaleString("en-ZA", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-    timeZone: ZONE,
-  });
-}
+export { formatDate as reportDate, formatDateTime as reportDateTime } from "./format.ts";
 
 /** "None", "1 (+3 mo)". */
 export function extensionLabel(count: number, months: number): string {

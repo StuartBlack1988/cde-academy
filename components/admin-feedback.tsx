@@ -1,30 +1,31 @@
 import Link from "next/link";
 import type { FeedbackReport } from "@/lib/feedback";
 import type { RatingSummary } from "@/lib/feedback-math";
+import { formatDate, todaySast } from "@/lib/format";
 import { Clamped, Paged, Switcher } from "./paged";
+import { ActionForm } from "./pay-form";
 
 export type FeedbackView = "sources" | "course";
 
-function iso(date: Date) {
-  return date.toISOString().slice(0, 10);
-}
+/** "All time" starts before any data the site can hold. */
+const ALL_TIME_FROM = "2000-01-01";
 
-/** Quick date ranges for the filter. */
-export function sourceRanges(today = new Date()) {
-  const year = today.getUTCFullYear();
-  const month = today.getUTCMonth();
+/** Quick date ranges for the filter, ending today in South Africa (the reports read dates in SAST). */
+export function sourceRanges(now = new Date()) {
+  const today = todaySast(now);
+  const [year, month] = today.split("-").map(Number);
+  const firstOfMonth = (monthsBack: number) => new Date(Date.UTC(year, month - 1 - monthsBack, 1)).toISOString().slice(0, 10);
   return [
-    { label: "This month", from: iso(new Date(Date.UTC(year, month, 1))), to: iso(today) },
-    { label: "Last 3 months", from: iso(new Date(Date.UTC(year, month - 2, 1))), to: iso(today) },
-    { label: "Last 12 months", from: iso(new Date(Date.UTC(year, month - 11, 1))), to: iso(today) },
-    { label: "This year", from: `${year}-01-01`, to: iso(today) },
-    { label: "All time", from: "2024-01-01", to: iso(today) },
+    { label: "This month", from: firstOfMonth(0), to: today },
+    { label: "Last 3 months", from: firstOfMonth(2), to: today },
+    { label: "Last 12 months", from: firstOfMonth(11), to: today },
+    { label: "This year", from: `${year}-01-01`, to: today },
+    { label: "All time", from: ALL_TIME_FROM, to: today },
   ];
 }
 
 const percent = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : "—");
-const shortDate = (value: string) =>
-  new Date(value).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric", timeZone: "Africa/Johannesburg" });
+const shortDate = formatDate;
 
 /** The Feedback tab's two views. */
 export function FeedbackNav({ view, from, to }: { view: FeedbackView; from: string; to: string }) {
@@ -178,7 +179,7 @@ function RatingBars({ title, summary }: { title: string; summary: RatingSummary 
                   </span>
                 </td>
                 <td className="w-20 border-0 py-0.5 pl-2 text-right tabular-nums">
-                  {count} <span className="text-ink/60">{percent(count, summary.total)}</span>
+                  {count} <span className="text-ink/75">{percent(count, summary.total)}</span>
                 </td>
               </tr>
             );
@@ -212,7 +213,7 @@ function CommentList({ items, label, showCourse }: { items: FeedbackReport["cour
               {shortDate(item.at)}
             </span>
           </span>
-          <Clamped text={item.text} />
+          <Clamped text={item.text} label={`comment from ${shortDate(item.at)}`} />
         </li>
       ))}
     </Paged>
@@ -270,16 +271,47 @@ export function CourseFeedbackPanel({ report }: { report: FeedbackReport }) {
                     {item.consent ? "✓ May publish" : "Don't publish"}
                   </span>
                 </span>
-                <Clamped text={item.text} />
+                <Clamped text={item.text} label={`testimonial from ${item.name}`} />
                 <span className="mt-0.5 block truncate text-xs text-ink/70" title={showCourse ? item.course : undefined}>
                   {showCourse ? `${item.course} · ` : ""}
                   {shortDate(item.at)}
                 </span>
+                <TestimonialActions id={item.id} name={item.name} consent={item.consent} />
               </li>
             ))}
           </Paged>
         </div>
       </div>
     </section>
+  );
+}
+
+/** For a learner who asks: stop publishing their testimonial, or delete it. Both are recorded in the audit log. */
+function TestimonialActions({ id, name, consent }: { id: string; name: string; consent: boolean }) {
+  return (
+    <span className="mt-1 flex flex-wrap justify-end gap-2">
+      {consent ? (
+        <ActionForm
+          endpoint="/api/admin"
+          body={{ action: "testimonial", id, testimonialChange: "withdraw-consent" }}
+          label="Stop publishing"
+          accessibleLabel={`Stop publishing ${name}'s testimonial`}
+          pendingLabel="Saving…"
+          confirmText={`Stop publishing ${name}'s testimonial? It stays here for the team, marked "Don't publish". Take it off the website too if it's there.`}
+          variant="secondary"
+          compact
+        />
+      ) : null}
+      <ActionForm
+        endpoint="/api/admin"
+        body={{ action: "testimonial", id, testimonialChange: "remove" }}
+        label="Remove"
+        accessibleLabel={`Remove ${name}'s testimonial`}
+        pendingLabel="Removing…"
+        confirmText={`Delete ${name}'s testimonial for good? Their ratings and comments stay. Take it off the website too if it's there.`}
+        variant="secondary"
+        compact
+      />
+    </span>
   );
 }

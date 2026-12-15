@@ -1,11 +1,11 @@
 import Link from "next/link";
 import type { SourcesReport } from "@/lib/referrals";
+import { formatDate, randsWhole } from "@/lib/format";
 import { FeedbackNav, RangeFilter, Stat } from "./admin-feedback";
 import { Paged } from "./paged";
 
 export { sourceRanges } from "./admin-feedback";
 
-const rands = (cents: number) => `R${Math.round(cents / 100).toLocaleString("en-ZA")}`;
 const percent = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : "—");
 const monthName = (month: string) =>
   new Date(`${month}-01T00:00:00Z`).toLocaleDateString("en-ZA", {
@@ -118,7 +118,7 @@ export function SourcesPanel({ report }: { report: SourcesReport }) {
         <Stat label="Signups" value={String(report.totalSignups)} hint="Test accounts left out" />
         <Stat label="Answered the question" value={percent(report.answered, report.totalSignups)} hint={`${report.answered} people`} />
         <Stat label="Became paying customers" value={String(customers)} hint={`${percent(customers, report.totalSignups)} of signups`} />
-        <Stat label="Paid, less refunds" value={rands(revenue)} hint="All their paid orders, less refunds" />
+        <Stat label="Paid, less refunds" value={randsWhole(revenue)} hint="All their paid orders, less refunds" />
       </dl>
 
       <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(0,5fr)_minmax(0,2fr)] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
@@ -177,7 +177,7 @@ export function SourcesPanel({ report }: { report: SourcesReport }) {
                       </td>
                       <td className="num">{row.customers}</td>
                       <td className="num max-sm:hidden">{percent(row.customers, row.signups)}</td>
-                      <td className="num">{rands(row.revenueCents)}</td>
+                      <td className="num">{randsWhole(row.revenueCents)}</td>
                       <td className="num">
                         {row.completers} <span className="text-xs text-ink/75 max-sm:hidden">({percent(row.completers, row.signups)})</span>
                       </td>
@@ -205,11 +205,7 @@ export function SourcesPanel({ report }: { report: SourcesReport }) {
                   <span className="flex flex-wrap justify-between gap-2 text-xs text-ink/70">
                     <span className="font-semibold">{item.label}</span>
                     <span>
-                      {new Date(item.at).toLocaleDateString("en-ZA", {
-                        day: "numeric",
-                        month: "short",
-                        year: "numeric",
-                      })}
+                      {formatDate(item.at)}
                     </span>
                   </span>
                   {item.detail}

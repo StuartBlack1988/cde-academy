@@ -255,7 +255,7 @@ html {
     font-size: 0.8rem;
   }
 
-  button:disabled, .btn[aria-disabled="true"] {
+  button:disabled, button[aria-disabled="true"], .btn[aria-disabled="true"] {
     opacity: 0.6;
     cursor: not-allowed;
   }

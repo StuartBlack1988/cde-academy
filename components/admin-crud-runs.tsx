@@ -4,7 +4,7 @@ import { Fragment, useEffect, useState } from "react";
 import { StatusBadge, TableWrap, humanise } from "@/components/ui";
 import type { CrudItemView, CrudRunView, RunCourseView } from "@/lib/crud";
 import { formatDuration } from "@/lib/lms-sync";
-import { day, stamp, time } from "@/lib/sast-format";
+import { formatDay as day, formatStamp as stamp, formatTime as time } from "@/lib/format";
 
 const triggerLabels: Record<string, string> = { cron: "Scheduled", manual: "Run now", monitor: "Daily check" };
 

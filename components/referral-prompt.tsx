@@ -1,8 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import { readJson } from "@/lib/read-json";
+import { useRef, useState } from "react";
+import { useSubmit } from "@/lib/use-submit";
+import { Modal } from "./modal";
+import { FormStatus } from "./ui";
 
 type Source = { id: string; label: string; asksDetail: boolean };
 
@@ -11,50 +13,19 @@ export function ReferralPrompt({ sources }: { sources: Source[] }) {
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const [sourceId, setSourceId] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const { post, busy, error } = useSubmit();
   const source = sources.find((item) => item.id === sourceId);
 
-  useEffect(() => {
-    const element = dialog.current;
-    if (element && !element.open) element.showModal();
-  }, []);
-
   async function send(body: { sourceId: string | null; detail?: string }) {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      const response = await fetch("/api/profile", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "referral", ...body }),
-      });
-      const json = (await readJson(response).catch(() => ({}))) as { error?: string };
-      if (!response.ok) {
-        setError(json.error ?? "That did not work. Please try again.");
-        setBusy(false);
-        return;
-      }
-      dialog.current?.close();
-      router.refresh();
-    } catch {
-      setError("Could not reach the server. Check your connection and try again.");
-      setBusy(false);
-    }
+    const reply = await post("/api/profile", { action: "referral", ...body }, { leaving: true });
+    if (!reply) return;
+    dialog.current?.close();
+    router.refresh();
   }
 
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="referral-title"
-      className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-2xl border border-line bg-white p-0 text-ink shadow-2xl backdrop:bg-deep/60"
-      onCancel={(event) => {
-        // Escape counts as skipping, so the question doesn't keep coming back.
-        event.preventDefault();
-        send({ sourceId: null });
-      }}
-    >
+    // Escape counts as skipping, so the question doesn't keep coming back.
+    <Modal dialog={dialog} size="sm" labelledBy="referral-title" autoOpen dismiss={() => send({ sourceId: null })}>
       <form
         className="grid gap-4 p-6"
         onSubmit={(event) => {
@@ -84,9 +55,7 @@ export function ReferralPrompt({ sources }: { sources: Source[] }) {
             <input id="referral-detail" name="detail" maxLength={200} autoComplete="off" />
           </div>
         ) : null}
-        <div aria-live="polite" className="empty:hidden">
-          {error ? <p className="field-error" role="alert">{error}</p> : null}
-        </div>
+        <FormStatus error={error} />
         <div className="flex justify-end gap-2">
           <button type="button" className="secondary" disabled={busy} onClick={() => send({ sourceId: null })}>
             Skip
@@ -96,6 +65,6 @@ export function ReferralPrompt({ sources }: { sources: Source[] }) {
           </button>
         </div>
       </form>
-    </dialog>
+    </Modal>
   );
 }

@@ -3,6 +3,8 @@
 // All text passed in is plain text and is escaped here, so names and other
 // user input can never inject HTML or links into an email.
 
+import { formatDateLong, rands } from "./format.ts";
+
 export type Email = { subject: string; html: string; text: string };
 
 type Block =
@@ -35,19 +37,9 @@ export function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-/** Matches the site: R7 820,00 */
-export function formatRands(cents: number): string {
-  return `R${(cents / 100).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
-function formatDate(value: Date | string): string {
-  return new Date(value).toLocaleDateString("en-ZA", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-    timeZone: "Africa/Johannesburg",
-  });
-}
+/** Emails show money and dates as the site does (lib/format.ts), dates in full. */
+export const formatRands = rands;
+const formatDate = formatDateLong;
 
 /** The site's address for links, from APP_URL unless the caller knows it from the request. */
 function siteUrl(origin?: string): string | null {

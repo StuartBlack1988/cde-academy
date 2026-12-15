@@ -3,46 +3,28 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { readJson } from "@/lib/read-json";
+import { useSubmit } from "@/lib/use-submit";
+import { FormStatus } from "./ui";
 
 type Setup = { factorId: string; qrCode: string; secret: string };
-
-async function post(body: object): Promise<{ ok: boolean; json: Record<string, unknown> & { error?: string } }> {
-  try {
-    const response = await fetch("/api/auth/mfa", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    return { ok: response.ok, json: (await readJson(response)) as Record<string, unknown> & { error?: string } };
-  } catch {
-    return { ok: false, json: { error: "Could not reach the server. Check your connection and try again." } };
-  }
-}
 
 /** Sets up an authenticator app (mode "enrol") or asks for its code (mode "verify"), then opens `next`. */
 export function MfaForm({ mode, next, otherPortals }: { mode: "enrol" | "verify"; next: string; otherPortals: boolean }) {
   const router = useRouter();
   const [setup, setSetup] = useState<Setup | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const { post, busy, error } = useSubmit();
 
   async function start() {
-    setBusy(true);
-    setError("");
-    const { ok, json } = await post({ action: "enrol" });
-    setBusy(false);
-    if (!ok) return setError(json.error ?? "Could not start the set-up.");
-    setSetup(json as unknown as Setup);
+    const reply = await post<Setup>("/api/auth/mfa", { action: "enrol" });
+    if (reply) setSetup(reply);
   }
 
   async function verify(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
     const code = String(new FormData(event.currentTarget).get("code") ?? "");
-    setBusy(true);
-    setError("");
-    const { ok, json } = await post({ action: "verify", code, factorId: setup?.factorId });
-    if (!ok) {
-      setBusy(false);
-      return setError(json.error ?? "That did not work. Try again.");
-    }
+    // Stays busy on success: the page is about to change.
+    const reply = await post("/api/auth/mfa", { action: "verify", code, factorId: setup?.factorId }, { leaving: true });
+    if (!reply) return;
     router.push(next);
     router.refresh();
   }
@@ -64,9 +46,7 @@ export function MfaForm({ mode, next, otherPortals }: { mode: "enrol" | "verify"
           aria-describedby={error ? "mfa-error" : undefined}
         />
       </div>
-      <div aria-live="polite" className="empty:hidden">
-        {error ? <p id="mfa-error" className="field-error" role="alert">{error}</p> : null}
-      </div>
+      <FormStatus error={error} errorId="mfa-error" />
       <button type="submit" disabled={busy} aria-busy={busy}>
         {busy ? "Checking…" : "Continue"}
       </button>
@@ -100,9 +80,7 @@ export function MfaForm({ mode, next, otherPortals }: { mode: "enrol" | "verify"
             The Admin portal shows everyone&apos;s personal information, so admins sign in with a password and a code from an authenticator app on
             their phone. It takes about a minute.
           </p>
-          <div aria-live="polite" className="empty:hidden">
-            {error ? <p className="field-error" role="alert">{error}</p> : null}
-          </div>
+          <FormStatus error={error} />
           <button type="button" onClick={start} disabled={busy} aria-busy={busy}>
             {busy ? "Starting…" : "Set up an authenticator app"}
           </button>

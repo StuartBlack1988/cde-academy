@@ -1,46 +1,12 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useEffect, useId, useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useSubmit } from "@/lib/use-submit";
+import { Modal } from "./modal";
 import { PayButton } from "./pay-form";
-import { readJson } from "@/lib/read-json";
+import { FormStatus } from "./ui";
+import { formatDate, rands } from "@/lib/format";
 
-const rands = (cents: number) => `R${(cents / 100).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-/** A native modal dialog with a heading, a Close button and backdrop-click to close. */
-function Modal({
-  dialog,
-  title,
-  children,
-}: {
-  dialog: React.RefObject<HTMLDialogElement | null>;
-  title: string;
-  children: React.ReactNode;
-}) {
-  const headingId = useId();
-  return (
-    <dialog
-      ref={dialog}
-      aria-labelledby={headingId}
-      className="m-auto w-full max-w-md rounded-2xl border border-line p-0 shadow-xl backdrop:bg-navy/40"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) dialog.current?.close();
-      }}
-    >
-      <div className="grid gap-4 p-6">
-        <div className="flex items-start justify-between gap-4">
-          <h2 id={headingId} className="text-xl font-semibold text-navy">
-            {title}
-          </h2>
-          <button type="button" className="secondary px-3 py-1 text-sm" onClick={() => dialog.current?.close()}>
-            Close
-          </button>
-        </div>
-        {children}
-      </div>
-    </dialog>
-  );
-}
 
 type BuyCourse = { slug: string; title: string; seatPriceCents: number };
 
@@ -69,7 +35,7 @@ export function BuySeats({ courses, openFor }: { courses: BuyCourse[]; /** A cou
       >
         Buy seats
       </button>
-      <Modal dialog={dialog} title="Buy seats">
+      <Modal dialog={dialog} title="Buy seats" size="sm">
         {course ? (
           <div className="grid gap-4">
             {courses.length > 1 ? (
@@ -143,48 +109,31 @@ type InviteTarget = { poolId: string; courseTitle: string; seatsLeft: number; ho
 
 /** "Invite students": choose the course, then name and email; the seat comes from the purchase that lapses first. */
 export function InviteStudents({ targets }: { targets: InviteTarget[] }) {
-  const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const [poolId, setPoolId] = useState(targets[0]?.poolId ?? "");
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
-  const [sending, setSending] = useState(false);
-  const [, startRefresh] = useTransition();
+  const { post, busy: sending, error, message, setMessage, clear } = useSubmit();
   const target = targets.find((item) => item.poolId === poolId) ?? targets[0];
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (sending || !target) return;
     const data = new FormData(event.currentTarget);
-    setSending(true);
-    setError("");
-    setMessage("");
-    try {
-      const response = await fetch("/api/client", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "invite",
-          poolId: target.poolId,
-          name: String(data.get("name") ?? ""),
-          email: String(data.get("email") ?? ""),
-          confirmShare: data.get("confirmShare") === "on",
-        }),
-      });
-      const json = (await readJson(response).catch(() => ({}))) as { error?: string };
-      if (!response.ok) {
-        setError(json.error ?? "That did not work. Please try again.");
-        return;
-      }
-      setMessage(`Invitation sent to ${String(data.get("email"))}.`);
-      form.current?.reset();
-      startRefresh(() => router.refresh());
-    } catch {
-      setError("Could not reach the server. Check your connection and try again.");
-    } finally {
-      setSending(false);
-    }
+    const email = String(data.get("email") ?? "");
+    const reply = await post(
+      "/api/client",
+      {
+        action: "invite",
+        poolId: target.poolId,
+        name: String(data.get("name") ?? ""),
+        email,
+        confirmShare: data.get("confirmShare") === "on",
+      },
+      { refresh: true },
+    );
+    if (!reply) return;
+    setMessage(`Invitation sent to ${email}.`);
+    form.current?.reset();
   }
 
   if (targets.length === 0) {
@@ -201,15 +150,14 @@ export function InviteStudents({ targets }: { targets: InviteTarget[] }) {
         type="button"
         className="secondary"
         onClick={() => {
-          setError("");
-          setMessage("");
+          clear();
           form.current?.reset();
           dialog.current?.showModal();
         }}
       >
         Invite students
       </button>
-      <Modal dialog={dialog} title="Invite a student">
+      <Modal dialog={dialog} title="Invite a student" size="sm">
         <form ref={form} className="grid gap-4" onSubmit={submit}>
           {targets.length > 1 ? (
             <div>
@@ -227,7 +175,7 @@ export function InviteStudents({ targets }: { targets: InviteTarget[] }) {
           )}
           <p className="text-sm text-ink/75">
             {target.seatsLeft} {target.seatsLeft === 1 ? "seat" : "seats"} free. Seats must be accepted by{" "}
-            {new Date(target.holdUntil).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" })}. Their{" "}
+            {formatDate(target.holdUntil)}. Their{" "}
             {target.accessMonths}-month access starts when they accept.
           </p>
           <div>
@@ -245,9 +193,7 @@ export function InviteStudents({ targets }: { targets: InviteTarget[] }) {
               who shared it, and that we will see their progress on this course.
             </label>
           </div>
-          <div aria-live="polite" className="empty:hidden">
-            {error ? <p className="field-error" role="alert">{error}</p> : message ? <p className="font-medium text-emerald-800" role="status">{message}</p> : null}
-          </div>
+          <FormStatus error={error} message={message} />
           <div className="flex justify-end gap-2">
             <button type="button" className="secondary" onClick={() => dialog.current?.close()}>
               {message ? "Done" : "Cancel"}

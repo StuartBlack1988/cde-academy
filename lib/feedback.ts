@@ -2,11 +2,12 @@
 
 import { type AppUser, loadUsers } from "./accounts";
 import { decryptString, encryptString } from "./crypto";
-import { admin } from "./db";
+import { admin, logIfFailed } from "./db";
 import { internal } from "./errors";
 import { cleanFeedback, type FeedbackInput, type RatingSummary, summariseRatings } from "./feedback-math";
 
-const open = (value: string | null) => {
+/** Decrypts a feedback text column; one unreadable value becomes "" rather than failing the whole page or export. */
+export const openFeedbackText = (value: string | null) => {
   if (!value) return "";
   try {
     return decryptString(value);
@@ -116,11 +117,11 @@ export async function feedbackReport(from: string, to: string, courseId = ""): P
   const answered = feedback.filter((row) => !row.skipped);
   const titles = new Map(courseList.map((item) => [item.id, item.title]));
   const comment = (row: (typeof answered)[number], ciphertext: string | null, rating: number | null): FeedbackComment[] => {
-    const text = open(ciphertext);
+    const text = openFeedbackText(ciphertext);
     return text ? [{ id: row.id, rating, text, at: row.created_at, course: titles.get(row.course_id) ?? "" }] : [];
   };
   const withTestimonial = answered.filter((row) => row.testimonial_ciphertext);
-  const people = new Map((await loadUsers(withTestimonial.map((row) => row.user_id))).map((person) => [person.id, person]));
+  const people = new Map((await loadUsers(withTestimonial.flatMap((row) => (row.user_id ? [row.user_id] : [])))).map((person) => [person.id, person]));
 
   return {
     from,
@@ -135,10 +136,27 @@ export async function feedbackReport(from: string, to: string, courseId = ""): P
     courseComments: answered.flatMap((row) => comment(row, row.course_comment_ciphertext, row.course_rating)),
     academyComments: answered.flatMap((row) => comment(row, row.academy_comment_ciphertext, row.academy_rating)),
     testimonials: withTestimonial.flatMap((row) => {
-      const text = open(row.testimonial_ciphertext);
-      const person = people.get(row.user_id);
+      const text = openFeedbackText(row.testimonial_ciphertext);
+      const person = row.user_id ? people.get(row.user_id) : undefined;
       if (!text || !person || person.deleted) return [];
       return [{ id: row.id, name: person.name, text, consent: row.testimonial_consent, at: row.created_at, course: titles.get(row.course_id) ?? "" }];
     }),
   };
+}
+
+/**
+ * An admin acting on a learner's request about their testimonial: "withdraw-consent" keeps the words for
+ * the team but stops them being published; "remove" deletes the words too. Both are recorded in the audit log.
+ */
+export async function changeTestimonial(adminUser: AppUser, feedbackId: string, change: "withdraw-consent" | "remove"): Promise<string> {
+  const { data: row } = await admin().from("course_feedback").select("id, testimonial_ciphertext").eq("id", feedbackId).maybeSingle();
+  if (!row?.testimonial_ciphertext) throw new Error("That testimonial was not found.");
+  const update = change === "remove" ? { testimonial_ciphertext: null, testimonial_consent: false } : { testimonial_consent: false };
+  const { error } = await admin().from("course_feedback").update(update).eq("id", feedbackId);
+  if (error) throw internal(error, "Could not change the testimonial. Please try again.");
+  await logIfFailed(
+    admin().from("audit_log").insert({ actor_id: adminUser.id, action: change === "remove" ? "testimonial_removed" : "testimonial_consent_withdrawn", detail: { feedbackId } }),
+    "Audit log",
+  );
+  return change === "remove" ? "Testimonial removed." : "It won't be published.";
 }

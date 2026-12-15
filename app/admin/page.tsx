@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { ReferralGate } from "@/components/referral-gate";
-import { PortalHeader, labels, rands } from "@/components/chrome";
+import { PortalHeader, labels } from "@/components/chrome";
 import { CoursesPanel, type AdminCourse } from "@/components/admin-courses";
 import { ActionForm } from "@/components/pay-form";
 import { FreeExtension } from "@/components/admin-seats";
@@ -22,6 +22,7 @@ import { sourcesReport } from "@/lib/referrals";
 import { RecordPayment, RecordRefund } from "@/components/reconcile";
 import { loadPlatformSettings } from "@/lib/profile";
 import { adminHolds, adminHome, adminRefunds, manualPaymentOptions, adminSeats, adminUserDetail, type AdminHoldPool, type AdminHoldRequest, type AdminOrderView, type AdminRefund, type AdminSeat } from "@/lib/commerce";
+import { addDays, formatDate, rands, todaySast } from "@/lib/format";
 import { viewer } from "@/lib/http";
 import { Completion, LmsBadge, seatDate } from "@/components/seats";
 import { StatusBadge, TableWrap, humanise } from "@/components/ui";
@@ -59,9 +60,9 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   const feedbackView: FeedbackView = query.view === "course" ? "course" : "sources";
   const day = /^\d{4}-\d{2}-\d{2}$/;
   // CPD defaults to the last week, for the weekly HPCSA submission; Sources to the last 12 months.
-  const today = new Date();
+  const today = todaySast();
   const defaultRange =
-    tab === "cpd" ? { from: new Date(today.getTime() - 7 * 24 * 3600 * 1000).toISOString().slice(0, 10), to: today.toISOString().slice(0, 10) } : sourceRanges()[2];
+    tab === "cpd" ? { from: addDays(today, -7), to: today } : sourceRanges()[2];
   const from = query.from && day.test(query.from) ? query.from : defaultRange.from;
   const to = query.to && day.test(query.to) ? query.to : defaultRange.to;
   // Opening someone's details is recorded, so access to personal information can be traced (POPIA s 19).
@@ -84,6 +85,13 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       : Promise.resolve(null as FeedbackReport | null),
   ]);
   const courses = data.courses as AdminCourse[];
+  // The Course feedback view shows testimonials with the writer's name, so opening it is recorded (POPIA s 19).
+  if (feedback) {
+    await logIfFailed(
+      admin().from("audit_log").insert({ actor_id: user.id, action: "feedback_viewed", detail: { from: feedback.from, to: feedback.to, courseId: feedback.courseId || null } }),
+      "Audit log",
+    );
+  }
   // The Feedback tab is a dashboard that fills the screen below the header, with no page scroll on a desktop.
   if (tab === "feedback") {
     return (
@@ -155,7 +163,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                         </span>
                       ) : null}
                     </td>
-                    <td className="whitespace-nowrap">{new Date(order.createdAt).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" })}</td>
+                    <td className="whitespace-nowrap">{formatDate(order.createdAt)}</td>
                     <td className="num">{rands(order.amountCents)}</td>
                     <td><StatusBadge status={order.status} prefix="Payment" /></td>
                     <td className="!whitespace-normal">
@@ -277,7 +285,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   );
 }
 
-const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" });
+const shortDate = formatDate;
 
 function HoldsPanel({ requests, pools }: { requests: AdminHoldRequest[]; pools: AdminHoldPool[] }) {
   return (

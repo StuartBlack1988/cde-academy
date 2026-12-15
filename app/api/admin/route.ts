@@ -19,6 +19,7 @@ import { completeTalentSync, startRun } from "@/lib/crud";
 import { appOrigin, jsonError, viewer } from "@/lib/http";
 import { TALENT_SYNC_JOB } from "@/lib/lms-sync";
 import { forLog } from "@/lib/errors";
+import { changeTestimonial } from "@/lib/feedback";
 import { resetAdminMfa } from "@/lib/profile";
 import { admin, logIfFailed } from "@/lib/db";
 
@@ -57,7 +58,9 @@ function parseCourse(value: unknown) {
 }
 
 const bodySchema = z.object({
-  action: z.enum(["course", "course-create", "settings", "refund", "months", "hold", "invite", "resend", "crud-run", "retry-order", "reset-mfa"]),
+  action: z.enum(["course", "course-create", "settings", "refund", "months", "hold", "invite", "resend", "crud-run", "retry-order", "reset-mfa", "testimonial"]),
+  /** For "testimonial": what the learner asked for. */
+  testimonialChange: z.enum(["withdraw-consent", "remove"]).optional(),
   orderId: z.string().uuid().optional(),
   id: z.string().uuid().optional(),
   course: z.unknown().optional(),
@@ -159,6 +162,9 @@ export async function POST(request: Request) {
     }
     if (body.action === "reset-mfa" && body.id) {
       return NextResponse.json({ ok: true, message: await resetAdminMfa(user, body.id) });
+    }
+    if (body.action === "testimonial" && body.id && body.testimonialChange) {
+      return NextResponse.json({ ok: true, message: await changeTestimonial(user, body.id, body.testimonialChange) });
     }
     if (body.action === "retry-order" && body.orderId) {
       await retryOrder(user, body.orderId);

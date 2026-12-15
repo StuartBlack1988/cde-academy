@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { PublicFooter, months, rands } from "@/components/chrome";
+import { rands } from "@/lib/format";
+import { PublicFooter, months } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
 import { isSupabaseConfigured } from "@/lib/db";
 import { listPublishedCourses } from "@/lib/commerce";
