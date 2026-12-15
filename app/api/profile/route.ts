@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { handOverPermissions, inviteOrgAdmin, removeOrgAdmin, saveRefundAdminFee, setOrgAdminPermissions } from "@/lib/commerce";
 import { orgPermissionInfo } from "@/lib/org-permissions";
-import { findByEmail, inviteUser } from "@/lib/accounts";
+import { assertLegalTicked, findByEmail, inviteUser, recordLegalAcceptance } from "@/lib/accounts";
 import { emailHash, normaliseEmail } from "@/lib/crypto";
 import { admin, logIfFailed } from "@/lib/db";
 import { appOrigin, jsonError, limit, viewer } from "@/lib/http";
@@ -54,6 +54,7 @@ const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("org-admin-permissions"), userId: z.string().uuid(), permissions }),
   z.object({ action: z.literal("delete-account"), confirmation: z.string().max(20) }),
   z.object({ action: z.literal("org-handover"), userId: z.string().uuid() }),
+  z.object({ action: z.literal("accept-legal"), acceptedTerms: z.boolean(), acceptedPrivacy: z.boolean() }),
   z.object({ action: z.literal("referral"), sourceId: z.string().uuid().nullable(), detail: z.string().max(200).optional() }),
   z.object({ action: z.literal("referral-source-add"), label: z.string().max(60), asksDetail: z.boolean() }),
   z.object({ action: z.literal("referral-source-remove"), id: z.string().uuid() }),
@@ -148,6 +149,10 @@ export async function POST(request: Request) {
       case "refund-admin-fee":
         await saveRefundAdminFee(user, body.cents);
         return NextResponse.json({ message: "Refund admin fee saved. New refund calculations use it straight away." });
+      case "accept-legal":
+        assertLegalTicked(body);
+        await recordLegalAcceptance(user.id);
+        return NextResponse.json({ message: "Thank you." });
       case "referral":
         await recordReferral(user.id, { sourceId: body.sourceId, detail: body.detail });
         return NextResponse.json({ message: body.sourceId ? "Thanks for letting us know." : "No problem." });

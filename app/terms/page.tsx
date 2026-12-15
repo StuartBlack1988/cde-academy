@@ -4,12 +4,15 @@ import { SiteHeader } from "@/components/site-header";
 import { PageHero } from "@/components/ui";
 import { refundAdminFeeCents, seatHoldTerms } from "@/lib/commerce";
 import { isSupabaseConfigured } from "@/lib/db";
+import { TERMS_VERSION } from "@/lib/legal";
 import { refundQuote } from "@/lib/refund-math";
 
 export const metadata = { title: "Terms" };
 
 // Rendered on each visit, so the fees and hold lengths below are always the ones set in the admin profile.
 export const dynamic = "force-dynamic";
+
+const updated = new Date(`${TERMS_VERSION}T12:00:00Z`).toLocaleDateString("en-ZA", { day: "numeric", month: "long", year: "numeric" });
 
 const money = (cents: number) =>
   `R${(cents / 100).toLocaleString("en-ZA", { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
@@ -31,6 +34,36 @@ export default async function TermsPage() {
         <PageHero eyebrow="Legal" title="Terms" lead="How course access, seats and refunds work." />
         <div className="relative px-4">
           <article className="mx-auto -mt-6 grid max-w-3xl gap-8 rounded-2xl border border-line bg-white p-6 text-lg leading-relaxed shadow-sm sm:p-10">
+            <p className="text-base text-ink/75">Last updated {updated}.</p>
+
+            <section aria-labelledby="agreement-heading" className="grid gap-3">
+              <h2 id="agreement-heading" className="text-2xl font-semibold text-navy">
+                Agreeing to these terms
+              </h2>
+              <p>
+                These terms apply to everyone who uses CDE Academy. You accept them by ticking the box when you register or accept a seat. If we
+                change them in a way that matters, we update the date above and ask you to accept the new version the next time you log in. If you
+                don&apos;t accept, you can still delete your account from your Profile.
+              </p>
+            </section>
+
+            <section aria-labelledby="account-heading" className="grid gap-3">
+              <h2 id="account-heading" className="text-2xl font-semibold text-navy">
+                Your account
+              </h2>
+              <ul className="list-disc space-y-2 pl-6">
+                <li>Give your real name and an email address that you use. Course certificates and invoices show them.</li>
+                <li>
+                  Keep your password to yourself. An account and its course access are for one person and can&apos;t be shared or passed on.
+                </li>
+                <li>Tell us straight away at Academy@CDEDiabetes.co.za if you think someone else has used your account.</li>
+                <li>
+                  You can delete your account at any time from your Profile. Any open course access ends then, and it is not refunded, so ask for a
+                  refund first if you want one.
+                </li>
+              </ul>
+            </section>
+
             <section aria-labelledby="access-heading" className="grid gap-3">
               <h2 id="access-heading" className="text-2xl font-semibold text-navy">
                 Course access
@@ -86,6 +119,24 @@ export default async function TermsPage() {
               </ul>
             </section>
 
+            <section aria-labelledby="org-duties-heading" className="grid gap-3">
+              <h2 id="org-duties-heading" className="text-2xl font-semibold text-navy">
+                Organisations and the people they invite
+              </h2>
+              <p>When an organisation admin invites a learner or another admin, the organisation confirms that:</p>
+              <ul className="list-disc space-y-2 pl-6">
+                <li>it may share that person&apos;s name and email address with us for this purpose;</li>
+                <li>
+                  it uses the progress reports only to manage the training it paid for, keeps them secure, and shares them only with people in the
+                  organisation who need them.
+                </li>
+              </ul>
+              <p>
+                We tell each invited person who shared their details and what the organisation will see. Learners on organisation seats can read what
+                that covers in our <Link href="/privacy#org-heading">Privacy notice</Link>.
+              </p>
+            </section>
+
             <section id="refunds" aria-labelledby="refunds-heading" className="grid scroll-mt-24 gap-3">
               <h2 id="refunds-heading" className="text-2xl font-semibold text-navy">
                 Refund policy
@@ -123,6 +174,17 @@ export default async function TermsPage() {
                 When you ask, the Student portal shows the amount worked out at that moment before you confirm. An administrator reviews each
                 request. Approved refunds are paid back through Payfast to the way you paid, and your access to the course ends when the refund is
                 processed. Until then your access stays open.
+              </p>
+            </section>
+
+            <section aria-labelledby="privacy-heading" className="grid gap-3">
+              <h2 id="privacy-heading" className="text-2xl font-semibold text-navy">
+                Your personal information
+              </h2>
+              <p>
+                We handle your personal information as our <Link href="/privacy">Privacy notice</Link> describes, under the Protection of Personal
+                Information Act, 2013. It explains what we keep, who receives it (some of it outside South Africa), how long we keep it, and your
+                rights.
               </p>
             </section>
 

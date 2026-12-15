@@ -12,6 +12,8 @@ import {
   saveBillingEmail,
 } from "@/lib/commerce";
 import { assertOrgPermission } from "@/lib/accounts";
+import { emailHash, normaliseEmail } from "@/lib/crypto";
+import { admin, logIfFailed } from "@/lib/db";
 import { appOrigin, jsonError, viewer } from "@/lib/http";
 
 const bodySchema = z.object({
@@ -27,6 +29,8 @@ const bodySchema = z.object({
   courseSlug: z.string().optional(),
   quantity: z.number().int().positive().max(1000).optional(),
   months: z.number().int().positive().max(24).optional(),
+  /** The organisation admin confirmed it may share the invitee's name and email (POPIA s 12). */
+  confirmShare: z.boolean().optional(),
 });
 
 export async function POST(request: Request) {
@@ -47,7 +51,16 @@ export async function POST(request: Request) {
     }
     if (body.action === "invite") {
       if (!body.poolId || !body.name || !body.email) throw new Error("Name, email, and a seat pool are required");
+      if (!body.confirmShare) throw new Error("Tick the box to confirm your organisation may share this person's details.");
       await inviteLearner(user, { poolId: body.poolId, name: body.name, email: body.email }, origin);
+      await logIfFailed(
+        admin().from("audit_log").insert({
+          actor_id: user.id,
+          action: "learner_invited",
+          detail: { poolId: body.poolId, email_hash: emailHash(normaliseEmail(body.email)), shareConfirmed: true },
+        }),
+        "Audit log",
+      );
       return NextResponse.json({ ok: true });
     }
     if (body.action === "cancel" && body.assignmentId) {

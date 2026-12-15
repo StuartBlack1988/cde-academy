@@ -414,7 +414,8 @@ async function activeOrgStudents(orgId: string): Promise<number> {
 export async function deletionCheck(user: AppUser): Promise<DeletionCheck> {
   const warnings = [
     "You will be logged out and can't log in again. Your username and email can't be used to get this account back.",
-    "Your name, email and registration numbers are removed. Payment, invoice and refund records are kept, as the law requires.",
+    "Your name, email, registration numbers and \u201cHow did you hear about us?\u201d answer are removed, here and on TalentLMS, where your course record is anonymised.",
+    "Payment, invoice and refund records are kept for 5 years, as tax law requires. Invoices in our accounting system (Xero) keep the name and email they were issued to.",
   ];
   let blocked: string | null = null;
   let handoff: DeletionCheck["handoff"] = null;
@@ -498,13 +499,52 @@ export async function deleteAccount(user: AppUser, confirmation: string, origin:
       pending_email_hash: null,
       pending_email_token_hash: null,
       pending_email_expires_at: null,
+      // Free text that often names people.
+      referral_detail: null,
+      referral_label: null,
+      referral_source_id: null,
+      // Their TalentLMS user is anonymised by eraseDeletedLmsUsers, here and on later worker passes until it works.
+      lms_erasure_pending: true,
       deleted_at: new Date().toISOString(),
     })
     .eq("id", user.id);
   if (error) throw internal(error);
+  // Seats they accepted still carried their name and email for the organisation to see.
+  await must(
+    admin()
+      .from("seat_assignments")
+      .update({ name_ciphertext: encryptString("Deleted account"), email_ciphertext: encryptString(placeholder), email_hash: emailHash(placeholder) })
+      .eq("user_id", user.id),
+    "Could not delete the account",
+  );
   // Close the login: a new email nobody owns, and a ban so existing sessions can't refresh.
   const auth = await admin().auth.admin.updateUserById(user.id, { email: placeholder, ban_duration: "876000h" });
   if (auth.error) throw internal(auth.error);
   await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "account_deleted", detail: { roles: user.roles } }), "Audit log");
   await sendMail({ to: user.email, ...accountDeletedEmail({ name: user.name, origin }) }).catch(() => undefined);
+  await eraseDeletedLmsUsers([user.id]).catch((lmsError) => console.error("TalentLMS erasure failed; the worker retries it", lmsError));
+}
+
+/**
+ * Anonymises the TalentLMS users of deleted accounts (all pending ones, or just `userIds`), and
+ * clears each account's flag once every one of its TalentLMS users is done. Run by deleteAccount
+ * and on every worker pass, so a TalentLMS outage only delays it. Idempotent.
+ */
+export async function eraseDeletedLmsUsers(userIds?: string[]): Promise<void> {
+  const { talentConfigured, anonymiseTalentUser } = await import("./talent");
+  if (!talentConfigured()) return;
+  let query = admin().from("profiles").select("id").eq("lms_erasure_pending", true).limit(50);
+  if (userIds) query = query.in("id", userIds);
+  const { data: pending } = await query;
+  for (const { id } of pending ?? []) {
+    const { data: rows } = await admin().from("enrolments").select("talentlms_user_id").eq("user_id", id).not("talentlms_user_id", "is", null);
+    const talentIds = [...new Set((rows ?? []).map((row) => row.talentlms_user_id as string))];
+    try {
+      for (const talentId of talentIds) await anonymiseTalentUser(talentId);
+    } catch (error) {
+      console.error(`TalentLMS erasure for deleted account ${id} failed`, error instanceof Error ? error.message : error);
+      continue;
+    }
+    await logIfFailed(admin().from("profiles").update({ lms_erasure_pending: false }).eq("id", id), "Clearing the TalentLMS erasure flag");
+  }
 }

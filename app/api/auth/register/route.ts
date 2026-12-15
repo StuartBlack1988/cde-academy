@@ -12,6 +12,9 @@ const bodySchema = z.object({
   organisationName: z.string().optional(),
   referralSourceId: z.string().uuid().optional(),
   referralDetail: z.string().max(200).optional(),
+  // Both boxes must be ticked; registerAccount refuses otherwise, with a message for the person.
+  acceptedTerms: z.boolean().default(false),
+  acceptedPrivacy: z.boolean().default(false),
 });
 
 /**

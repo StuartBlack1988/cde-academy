@@ -164,7 +164,13 @@ export function InviteStudents({ targets }: { targets: InviteTarget[] }) {
       const response = await fetch("/api/client", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "invite", poolId: target.poolId, name: String(data.get("name") ?? ""), email: String(data.get("email") ?? "") }),
+        body: JSON.stringify({
+          action: "invite",
+          poolId: target.poolId,
+          name: String(data.get("name") ?? ""),
+          email: String(data.get("email") ?? ""),
+          confirmShare: data.get("confirmShare") === "on",
+        }),
       });
       const json = (await readJson(response).catch(() => ({}))) as { error?: string };
       if (!response.ok) {
@@ -231,6 +237,13 @@ export function InviteStudents({ targets }: { targets: InviteTarget[] }) {
           <div>
             <label htmlFor="invite-student-email">Email</label>
             <input id="invite-student-email" name="email" type="email" required autoComplete="off" />
+          </div>
+          <div className="flex items-start gap-2">
+            <input id="invite-confirm-share" name="confirmShare" type="checkbox" required className="mt-1 h-4 w-4 shrink-0" />
+            <label htmlFor="invite-confirm-share" className="m-0 text-sm font-normal">
+              I confirm that our organisation may share this person&apos;s name and email with CDE Academy to give them this seat. They will be told
+              who shared it, and that we will see their progress on this course.
+            </label>
           </div>
           <div aria-live="polite" className="empty:hidden">
             {error ? <p className="field-error" role="alert">{error}</p> : message ? <p className="font-medium text-emerald-800" role="status">{message}</p> : null}

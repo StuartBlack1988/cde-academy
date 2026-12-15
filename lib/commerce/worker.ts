@@ -99,6 +99,10 @@ async function runQueuePass(): Promise<void> {
   await retryCredits();
   await renewQueueLease();
   await recordOrderRefundCredits();
+  await renewQueueLease();
+  // Deleted accounts whose TalentLMS user still holds their name and email.
+  const { eraseDeletedLmsUsers } = await import("../profile");
+  await eraseDeletedLmsUsers().catch((error) => console.error("TalentLMS erasure pass failed", error));
 }
 
 /**

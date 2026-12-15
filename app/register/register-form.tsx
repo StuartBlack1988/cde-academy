@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { PublicFooter, PublicHeader } from "@/components/chrome";
+import { LegalCheckboxes } from "@/components/legal-checkboxes";
 import { readJson } from "@/lib/read-json";
 
 type Role = "student" | "client";
@@ -16,6 +17,8 @@ type Registration = {
   organisationName?: string;
   referralSourceId?: string;
   referralDetail?: string;
+  acceptedTerms: boolean;
+  acceptedPrivacy: boolean;
 };
 
 type Source = { id: string; label: string; asksDetail: boolean };
@@ -51,6 +54,8 @@ export function RegisterForm({ sources }: { sources: Source[] }) {
       organisationName: role === "client" ? String(form.get("organisationName") ?? "") : undefined,
       referralSourceId: sourceId || undefined,
       referralDetail: source?.asksDetail ? String(form.get("referralDetail") ?? "") : undefined,
+      acceptedTerms: form.get("acceptedTerms") === "on",
+      acceptedPrivacy: form.get("acceptedPrivacy") === "on",
     };
     try {
       const response = await fetch("/api/auth/register", {
@@ -143,6 +148,7 @@ export function RegisterForm({ sources }: { sources: Source[] }) {
               <input id="referralDetail" name="referralDetail" maxLength={200} autoComplete="off" />
             </div>
           ) : null}
+          <LegalCheckboxes />
           {error ? <p className="field-error" role="alert">{error}</p> : null}
           <button type="submit" disabled={submitting}>
             {submitting ? "Creating account…" : "Create account"}

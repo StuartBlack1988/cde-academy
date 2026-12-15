@@ -10,6 +10,7 @@ import {
 } from "./crypto";
 import { alreadyRegisteredEmail, passwordSetEmail, rolesAddedEmail, setPasswordEmail, type SetPasswordReason } from "./emails";
 import { sendMail } from "./mailer";
+import { acceptanceColumns, legalAccepted } from "./legal";
 import { cleanPermissions, ORG_PERMISSIONS, orgPermissionInfo, type OrgPermission } from "./org-permissions";
 
 export type Role = "admin" | "client" | "student";
@@ -28,6 +29,8 @@ export type AppUser = {
   deleted: boolean;
   /** They answered (or skipped) "How did you hear about us?", so it isn't asked again. */
   referralAnswered: boolean;
+  /** They accepted the current Terms and Privacy notice (lib/legal.ts); if not, the portals ask before anything else. */
+  legalAccepted: boolean;
 };
 
 type ProfileRow = {
@@ -39,6 +42,8 @@ type ProfileRow = {
   email_confirmed: boolean;
   deleted_at?: string | null;
   referral_answered_at?: string | null;
+  terms_version?: string | null;
+  privacy_version?: string | null;
 };
 
 type MemberRow = { organisation_id: unknown; permissions?: unknown };
@@ -96,6 +101,7 @@ function toAppUser(profile: ProfileRow, roles: { role: unknown }[], member: Memb
     orgPermissions: organisationId && Array.isArray(member?.permissions) ? cleanPermissions(member.permissions) : [],
     deleted: Boolean(profile.deleted_at),
     referralAnswered: Boolean(profile.referral_answered_at),
+    legalAccepted: legalAccepted({ termsVersion: profile.terms_version, privacyVersion: profile.privacy_version }),
   };
 }
 
@@ -133,8 +139,12 @@ export async function registerAccount(input: {
   organisationName?: string;
   referralSourceId?: string;
   referralDetail?: string;
+  /** Both boxes on the form were ticked. Checked before anything else, for new and existing emails alike. */
+  acceptedTerms: boolean;
+  acceptedPrivacy: boolean;
   origin: string;
 }): Promise<{ message: string; devLink?: string }> {
+  assertLegalTicked(input);
   const email = normaliseEmail(input.email);
   const username = input.username.trim().toLowerCase();
   // Checked before the email, and for every email alike, so a taken username can't be used to
@@ -170,7 +180,7 @@ export async function registerAccount(input: {
     throw new Error(created.error?.message ?? "Could not create the account");
   }
   const userId = created.data.user.id;
-  await createProfile(userId, { username, name: input.name.trim(), email }, [input.role]);
+  await createProfile(userId, { username, name: input.name.trim(), email, acceptedLegal: true }, [input.role]);
   if (input.role === "client") {
     await attachOrganisation(userId, input.organisationName?.trim() || `${input.name}'s organisation`);
   }
@@ -257,7 +267,7 @@ export async function confirmPassword(input: {
  */
 export async function createProfile(
   userId: string,
-  person: { username: string; name: string; email: string; emailConfirmed?: boolean },
+  person: { username: string; name: string; email: string; emailConfirmed?: boolean; acceptedLegal?: boolean },
   roles: Role[],
 ): Promise<void> {
   try {
@@ -268,6 +278,7 @@ export async function createProfile(
       email_ciphertext: encryptString(person.email),
       email_hash: emailHash(person.email),
       email_confirmed: person.emailConfirmed ?? false,
+      ...(person.acceptedLegal ? acceptanceColumns() : {}),
     });
     if (error?.code === "23505" && error.message.includes("username")) throw new Error("That username is taken. Choose another.");
     if (error) throw internal(error, "Could not create the account");
@@ -348,6 +359,22 @@ export async function inviteUser(
 }
 
 export { attachOrganisation };
+
+/** Throws unless both the Terms and the Privacy boxes were ticked. */
+export function assertLegalTicked(input: { acceptedTerms?: boolean; acceptedPrivacy?: boolean }): void {
+  if (!input.acceptedTerms) throw new Error("Tick the box to accept the Terms.");
+  if (!input.acceptedPrivacy) throw new Error("Tick the box to accept the Privacy notice.");
+}
+
+/** Records that the person accepted the current Terms and Privacy notice. */
+export async function recordLegalAcceptance(userId: string): Promise<void> {
+  const columns = acceptanceColumns();
+  await must(admin().from("profiles").update(columns).eq("id", userId), "Could not save your acceptance. Try again.");
+  await logIfFailed(
+    admin().from("audit_log").insert({ actor_id: userId, action: "legal_accepted", detail: { termsVersion: columns.terms_version, privacyVersion: columns.privacy_version } }),
+    "Audit log",
+  );
+}
 
 /** Throws unless the person is an organisation admin with this permission. */
 export function assertOrgPermission(user: AppUser, permission: OrgPermission): void {

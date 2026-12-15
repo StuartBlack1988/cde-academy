@@ -150,6 +150,21 @@ export async function removeFromTalentCourse(userId: string, courseId: string): 
   await call("removeuserfromcourse", { user_id: userId, course_id: courseId }, "POST");
 }
 
+/**
+ * Replaces a TalentLMS user's name, email and login with placeholders and deactivates them, for an
+ * account deleted here (POPIA s 24). The record stays so course history counts stay right, but it no
+ * longer identifies anyone. Safe to repeat. example.com is reserved, so nothing is ever delivered.
+ */
+export async function anonymiseTalentUser(userId: string): Promise<void> {
+  const placeholder = `deleted-${userId}`;
+  await call(
+    "edituser",
+    { user_id: userId, first_name: "Deleted", last_name: "Learner", email: `${placeholder}@example.com`, login: placeholder },
+    "POST",
+  );
+  await setTalentUserActive(userId, false);
+}
+
 export async function setTalentUserActive(userId: string, active: boolean): Promise<void> {
   await call("usersetstatus", { user_id: userId, status: active ? "active" : "inactive" }, "POST");
 }

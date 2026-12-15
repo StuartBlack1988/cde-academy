@@ -147,6 +147,19 @@ ${footerLinks}<a href="mailto:${CONTACT}" style="color:${COLOURS.navy};">${CONTA
   return { subject: input.subject, html, text };
 }
 
+/**
+ * For someone whose details another person gave us (POPIA s 18): who supplied them, why, and where
+ * to read the Privacy notice or ask for them to be removed.
+ */
+function suppliedByNote(by: string, origin?: string): Block {
+  const base = siteUrl(origin);
+  return note(
+    `${by} gave us your name and email address so we could set this up. We use them only to run your CDE Academy account. ${
+      base ? `Read how we handle your information at ${base}/privacy.` : "Our Privacy notice is on the CDE Academy website."
+    } If you did not expect this, email ${CONTACT} and we will remove your details.`,
+  );
+}
+
 function loginBlock(origin?: string, label = "Log in"): Block[] {
   const base = siteUrl(origin);
   return base ? [button(label, `${base}/login`)] : [];
@@ -222,6 +235,11 @@ export function setPasswordEmail(input: {
           ? "The link works once and expires after an hour. If you did not ask for this, you can ignore this email: your password stays the same."
           : "The link works once and expires after an hour. If it has expired, use Request a new password on the login page.",
       ),
+      ...(input.reason === "admin-invite" || input.reason === "invite"
+        ? [suppliedByNote("A CDE Academy administrator", input.origin)]
+        : input.reason === "client-admin-invite"
+          ? [suppliedByNote(`An organisation admin${input.organisation ? ` at ${input.organisation}` : ""}`, input.origin)]
+          : []),
     ],
   });
 }
@@ -493,6 +511,10 @@ export function seatInviteEmail(input: {
           ? "You already have a CDE Academy account with this email. Log in with your existing password, then open this link."
           : "You will choose a username and password when you accept.",
       ),
+      note(
+        `Once you accept, ${input.organisation} will see your name, email address, progress, completion and access dates for this course. It does not see your password or any other course you take.`,
+      ),
+      suppliedByNote(input.organisation, input.origin),
     ],
   });
 }
