@@ -47,3 +47,13 @@ Environment variables are listed in `.env.example`; local values live in `.env.l
 ## Database
 
 Schema changes are SQL files in `supabase/migrations/`, numbered in order (`001_init.sql` holds the schema, RLS policies, the `is_admin()`/`my_org()` helpers, the `platform_settings` row and the seed course). Every new table needs `enable row level security` and a select policy in the same style; `002_api_grants.sql` grants the anon/authenticated roles table access, so RLS is the only thing limiting rows. Singleton tables (`platform_settings`, `xero_connections`) use `id = 1`.
+
+## Before launch
+
+The site is not live yet: production data is test data. At launch, on paid Vercel (Pro) and Supabase plans:
+
+- **Move the 10-minute worker back to Vercel cron.** pg_cron only calls `/api/cron/queue` because Vercel's Hobby plan allows daily crons alone. On Pro:
+  1. Add `{ "path": "/api/cron/queue", "schedule": "*/10 * * * *" }` to `vercel.json` and deploy.
+  2. In a new migration: `select cron.unschedule('process-queues');`, `drop function public.queue_cron_token_ok(text);`, and delete the Vault secrets `queue_cron_token` and `queue_cron_url` (`delete from vault.secrets where name in (...)`).
+  3. Remove `scheduleTokenValid` from `app/api/cron/queue/route.ts` so only `CRON_SECRET` is accepted, and update the worker notes above.
+- **Switch Payfast from sandbox to live.** Payfast is in sandbox mode unless `PAYFAST_PROCESS_URL` is set to `https://www.payfast.co.za/eng/process` (ITN validation follows it); set the live `PAYFAST_MERCHANT_ID`, `PAYFAST_MERCHANT_KEY` and `PAYFAST_PASSPHRASE` too. Check that Xero, TalentLMS and Resend point at the live accounts, and clear the test data.
