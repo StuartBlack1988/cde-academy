@@ -1,5 +1,5 @@
 import { decryptString, encryptString } from "./crypto";
-import { admin, must } from "./db";
+import { admin, logIfFailed, must } from "./db";
 
 /** An outside service that hasn't answered by then is treated as down, so a hung call can't hold the worker. */
 const OUTBOUND_TIMEOUT_MS = 20_000;
@@ -9,6 +9,9 @@ type Connection = {
   tenant_id: string;
   pays_tax: boolean;
   sales_tax_type: string | null;
+  /** The access token every server instance shares, and when it stops being usable. */
+  access_token_ciphertext: string | null;
+  access_expires_at: string | null;
 };
 
 type Token = {
@@ -29,48 +32,96 @@ async function connection(): Promise<Connection> {
   return data as Connection;
 }
 
-let cachedToken: { token: Token; expiresAt: number } | null = null;
+/** A shared access token is replaced this long before Xero says it expires. */
+const EXPIRY_MARGIN_MS = 2 * 60 * 1000;
+/** Longer than one refresh can take (the Xero call times out after 20 seconds). */
+const REFRESH_LOCK_SECONDS = 30;
+/** How long an instance waits for another one's refresh before giving up. */
+const REFRESH_WAIT_MS = 35_000;
 
+function sharedAccessToken(row: Connection): string | null {
+  if (!row.access_token_ciphertext || !row.access_expires_at) return null;
+  if (new Date(row.access_expires_at).getTime() - EXPIRY_MARGIN_MS <= Date.now()) return null;
+  return decryptString(row.access_token_ciphertext);
+}
+
+function toToken(accessToken: string, row: Connection): Token {
+  return { accessToken, tenantId: row.tenant_id, paysTax: row.pays_tax, taxType: row.sales_tax_type };
+}
+
+/**
+ * An access token for Xero. One token is shared by every server instance through the
+ * xero_connections row. Xero rotates the refresh token each time it is used, so only the
+ * instance holding the refresh lock may refresh; the others wait for its new token.
+ */
 async function token(): Promise<Token> {
-  if (cachedToken && cachedToken.expiresAt > Date.now()) return cachedToken.token;
-  const row = await connection();
-  const response = await fetch("https://identity.xero.com/connect/token", {
-    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: decryptString(row.refresh_token_ciphertext),
-      client_id: process.env.XERO_CLIENT_ID ?? "",
-      client_secret: process.env.XERO_CLIENT_SECRET ?? "",
-    }),
-  });
-  const json = (await response.json()) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string };
-  if (!response.ok || !json.access_token) {
-    throw new Error(json.error ?? "Xero token refresh failed");
+  const deadline = Date.now() + REFRESH_WAIT_MS;
+  for (;;) {
+    const row = await connection();
+    const shared = sharedAccessToken(row);
+    if (shared) return toToken(shared, row);
+    const { data: locked, error } = await admin().rpc("xero_try_refresh_lock", { p_seconds: REFRESH_LOCK_SECONDS });
+    if (error) throw new Error(`Could not refresh the Xero connection: ${error.message}`);
+    if (locked) return refreshAccessToken();
+    if (Date.now() > deadline) throw new Error("Xero is busy reconnecting. Try again in a minute.");
+    await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-  if (json.refresh_token) {
-    // Xero has already retired the old refresh token, so losing this one disconnects Xero.
+}
+
+/** Refreshes the shared token. Only called while holding the refresh lock, which it releases. */
+async function refreshAccessToken(): Promise<Token> {
+  let released = false;
+  try {
+    // Another instance may have finished a refresh just before this one took the lock.
+    const row = await connection();
+    const shared = sharedAccessToken(row);
+    if (shared) return toToken(shared, row);
+    const response = await fetch("https://identity.xero.com/connect/token", {
+      signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: decryptString(row.refresh_token_ciphertext),
+        client_id: process.env.XERO_CLIENT_ID ?? "",
+        client_secret: process.env.XERO_CLIENT_SECRET ?? "",
+      }),
+    });
+    const json = (await response.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string };
+    if (!response.ok || !json.access_token) {
+      throw new Error(json.error ?? "Xero token refresh failed");
+    }
+    const expiresAt = new Date(Date.now() + (json.expires_in ?? 1800) * 1000);
+    // Xero has already retired the old refresh token, so losing the new one disconnects Xero.
+    // Saved with the access token and the lock release in one write.
     await must(
       admin()
         .from("xero_connections")
         .update({
-          refresh_token_ciphertext: encryptString(json.refresh_token),
+          ...(json.refresh_token ? { refresh_token_ciphertext: encryptString(json.refresh_token) } : {}),
+          access_token_ciphertext: encryptString(json.access_token),
+          access_expires_at: expiresAt.toISOString(),
+          refresh_locked_until: null,
           updated_at: new Date().toISOString(),
         })
         .eq("id", 1),
       "Could not save the Xero connection",
     );
+    released = true;
+    return toToken(json.access_token, row);
+  } finally {
+    if (!released) {
+      await logIfFailed(admin().from("xero_connections").update({ refresh_locked_until: null }).eq("id", 1), "Releasing the Xero refresh lock");
+    }
   }
-  const fresh = {
-    accessToken: json.access_token,
-    tenantId: row.tenant_id,
-    paysTax: row.pays_tax,
-    taxType: row.sales_tax_type,
-  };
-  // Access tokens last 30 minutes; keep one for a little less, per server instance.
-  cachedToken = { token: fresh, expiresAt: Date.now() + Math.max(60, (json.expires_in ?? 1800) - 120) * 1000 };
-  return fresh;
+}
+
+/** Stops every instance using the shared access token, e.g. after Xero refused it. */
+async function forgetAccessToken(): Promise<void> {
+  await logIfFailed(
+    admin().from("xero_connections").update({ access_token_ciphertext: null, access_expires_at: null }).eq("id", 1),
+    "Clearing the Xero access token",
+  );
 }
 
 /** For the admin Connections tab: checks the stored connection still works by reading the organisation's name. */
@@ -78,7 +129,7 @@ export async function xeroStatus(): Promise<{ organisation: string; paysTax: boo
   const auth = await token();
   const response = await xeroFetch("/Organisation", { method: "GET" }, auth);
   if (!response.ok) {
-    cachedToken = null;
+    if (response.status === 401) await forgetAccessToken();
     throw new Error(`Xero answered ${response.status}`);
   }
   const json = (await response.json()) as { Organisations?: { Name?: string; PaysTax?: boolean }[] };
@@ -338,7 +389,6 @@ export async function createCreditNote(input: {
 }
 
 export async function exchangeXeroCode(code: string, redirectUri: string): Promise<void> {
-  cachedToken = null;
   const response = await fetch("https://identity.xero.com/connect/token", {
     signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     method: "POST",
@@ -390,6 +440,10 @@ export async function exchangeXeroCode(code: string, redirectUri: string): Promi
     pays_tax: Boolean(orgJson.Organisations?.[0]?.PaysTax),
     sales_tax_type: sales[0]?.TaxType ?? null,
     tax_rates: sales.map((rate) => ({ name: rate.Name, taxType: rate.TaxType })),
+    // A new connection: the old shared access token belongs to the previous one.
+    access_token_ciphertext: null,
+    access_expires_at: null,
+    refresh_locked_until: null,
     updated_at: new Date().toISOString(),
   }), "Could not save the Xero connection");
 }

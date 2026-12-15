@@ -91,14 +91,15 @@ type Order = {
     waiting?: number;
     /** manual_payment: what the payment was for, as it appears on the invoice. */
     description?: string;
-    /**
-     * individual_enrolment paid while the payer was already enrolled on the course (e.g. two
-     * checkouts open at once). Nothing is provisioned; an admin refunds or arranges it.
-     */
-    duplicateOfEnrolmentId?: string;
-    provisionError?: string;
-    invoiceError?: string;
   };
+  /** Why provisioning or invoicing last failed; cleared when the step succeeds. */
+  provision_error: string | null;
+  invoice_error: string | null;
+  /**
+   * individual_enrolment paid while the payer was already enrolled on the course (e.g. two
+   * checkouts open at once). Nothing is provisioned; an admin refunds or arranges it.
+   */
+  duplicate_of_enrolment: string | null;
   /** payfast, or how an admin-recorded payment arrived (eft, cash, other). */
   payment_method?: string;
   paid_at?: string | null;
@@ -411,7 +412,7 @@ async function runQueuePass(): Promise<void> {
   for (const order of (orders ?? []) as Order[]) {
     // A duplicate purchase waits for an admin; retrying it would change nothing.
     const provisionDue =
-      !order.metadata.duplicateOfEnrolmentId &&
+      !order.duplicate_of_enrolment &&
       retryDue({ status: order.provision_status, failures: order.provision_failures, retryAt: order.provision_retry_at }, now);
     const invoiceDue = retryDue({ status: order.invoice_status, failures: order.invoice_failures, retryAt: order.invoice_retry_at }, now);
     if (!provisionDue && !invoiceDue) continue;
@@ -419,21 +420,21 @@ async function runQueuePass(): Promise<void> {
     if (provisionDue) {
       try {
         await provisionOrder(order);
-        await must(admin().from("orders").update({ provision_status: "complete", provision_failures: 0, provision_retry_at: null }).eq("id", order.id));
+        await must(
+          admin().from("orders").update({ provision_status: "complete", provision_error: null, provision_failures: 0, provision_retry_at: null }).eq("id", order.id),
+        );
       } catch (error) {
         const duplicate = error instanceof DuplicatePurchase;
-        // Kept on `order` too, so an invoicing failure below doesn't write over it.
-        order.metadata = duplicate
-          ? { ...order.metadata, duplicateOfEnrolmentId: error.enrolmentId, provisionError: error.message }
-          : { ...order.metadata, provisionError: messageOf(error) };
         // A duplicate isn't retried at all, so it doesn't count towards giving up.
         const failures = duplicate ? order.provision_failures : order.provision_failures + 1;
+        // Only this step's own columns are written, so nothing else on the order is undone.
         await logIfFailed(
           admin()
             .from("orders")
             .update({
               provision_status: "failed",
-              metadata: order.metadata,
+              provision_error: messageOf(error),
+              ...(duplicate ? { duplicate_of_enrolment: error.enrolmentId } : {}),
               provision_failures: failures,
               provision_retry_at: nextRetryAt(failures, new Date())?.toISOString() ?? null,
             })
@@ -454,7 +455,7 @@ async function runQueuePass(): Promise<void> {
             .from("orders")
             .update({
               invoice_status: "failed",
-              metadata: { ...order.metadata, invoiceError: messageOf(error) },
+              invoice_error: messageOf(error),
               invoice_failures: failures,
               invoice_retry_at: nextRetryAt(failures, new Date())?.toISOString() ?? null,
             })
@@ -590,7 +591,7 @@ async function notifyDuplicatePurchase(order: Order, message: string): Promise<v
 function retryState(order: Order): { retryNote: string | null; canRetry: boolean } {
   if (order.status !== "paid") return { retryNote: null, canRetry: false };
   const steps = [
-    !order.metadata?.duplicateOfEnrolmentId && order.provision_status === "failed"
+    !order.duplicate_of_enrolment && order.provision_status === "failed"
       ? { failures: order.provision_failures ?? 0, retryAt: order.provision_retry_at ?? null }
       : null,
     order.invoice_status === "failed" ? { failures: order.invoice_failures ?? 0, retryAt: order.invoice_retry_at ?? null } : null,
@@ -637,7 +638,7 @@ export async function retryOrder(actor: AppUser, orderId: string): Promise<void>
   const order = await reloadOrder(orderId);
   if (order.status !== "paid") throw new Error("Only a paid order can be retried.");
   const update: Record<string, unknown> = {};
-  if (order.provision_status !== "complete" && !order.metadata.duplicateOfEnrolmentId) {
+  if (order.provision_status !== "complete" && !order.duplicate_of_enrolment) {
     Object.assign(update, { provision_failures: 0, provision_retry_at: null });
   }
   if (order.invoice_status !== "complete") Object.assign(update, { invoice_failures: 0, invoice_retry_at: null });
@@ -741,7 +742,10 @@ async function invoiceOrder(order: Order): Promise<void> {
   });
   // If this fails the next run finds the invoice in Xero by its reference instead of making another.
   await must(
-    admin().from("orders").update({ invoice_status: "complete", xero_invoice_id: invoice.invoiceId, invoice_failures: 0, invoice_retry_at: null }).eq("id", fresh.id),
+    admin()
+      .from("orders")
+      .update({ invoice_status: "complete", xero_invoice_id: invoice.invoiceId, invoice_error: null, invoice_failures: 0, invoice_retry_at: null })
+      .eq("id", fresh.id),
   );
   await sendMail({
     to,
@@ -1942,9 +1946,9 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
       amountCents: order.amount_cents,
       status: order.status,
       provisionStatus: order.provision_status,
-      provisionError: order.provision_status === "failed" ? (order.metadata?.provisionError ?? null) : null,
+      provisionError: order.provision_status === "failed" ? order.provision_error : null,
       invoiceStatus: order.invoice_status,
-      invoiceError: order.invoice_status === "failed" ? (order.metadata?.invoiceError ?? null) : null,
+      invoiceError: order.invoice_status === "failed" ? order.invoice_error : null,
       ...retryState(order),
       xeroInvoiceId: order.xero_invoice_id,
       method: order.payment_method ?? "payfast",
@@ -2378,7 +2382,7 @@ export async function holdExtensionCheckout(
   if (error || !order) throw internal(error, "Could not start the extension");
   if (free) {
     await applyHoldExtension(order as Order);
-    await must(admin().from("orders").update({ provision_status: "complete" }).eq("id", order.id));
+    await must(admin().from("orders").update({ provision_status: "complete", provision_error: null }).eq("id", order.id));
     return { free: true };
   }
   const fields = checkoutFields(order as Order, course, user, origin, "/client?tab=seats&paid=1");
