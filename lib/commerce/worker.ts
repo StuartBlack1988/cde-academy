@@ -3,7 +3,7 @@ import { decideAccess } from "../access";
 import { type AppUser, loadUser, loadUsers } from "../accounts";
 import { admin, type DbFunction, logIfFailed, must, type TableUpdate } from "../db";
 import { noticeEmail } from "../emails";
-import { internal } from "../errors";
+import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
 import { zar } from "../payfast";
 import { gaveUp, nextRetryAt, retryDue } from "../retry";
@@ -76,7 +76,7 @@ export async function withQueueLock<T>(work: (renew: () => Promise<void>) => Pro
     const released = await queueRpc<boolean>("queue_unlock", { p_force: false }).catch(() => false);
     if (!released) {
       await queueRpc<boolean>("queue_unlock", { p_force: true }).catch(() => false);
-      after(() => processQueues().catch((error) => console.error("Queue rerun after sync failed", error)));
+      after(() => processQueues().catch((error) => console.error("Queue rerun after sync failed", forLog(error))));
     }
   }
 }
@@ -102,7 +102,11 @@ async function runQueuePass(): Promise<void> {
   await renewQueueLease();
   // Deleted accounts whose TalentLMS user still holds their name and email.
   const { eraseDeletedLmsUsers } = await import("../profile");
-  await eraseDeletedLmsUsers().catch((error) => console.error("TalentLMS erasure pass failed", error));
+  await eraseDeletedLmsUsers().catch((error) => console.error("TalentLMS erasure pass failed", forLog(error)));
+  await renewQueueLease();
+  // Learners who finished a course get their CPD details by email.
+  const { sendPendingCompletionEmails } = await import("../cpd");
+  await sendPendingCompletionEmails().catch((error) => console.error("Completion emails failed", forLog(error)));
 }
 
 /**
@@ -204,7 +208,7 @@ async function notifyGaveUp(order: Order, step: string, problem: string, failure
       });
     }
   } catch (error) {
-    console.error(`Gave-up email for order ${order.id} failed`, error);
+    console.error(`Gave-up email for order ${order.id} failed`, forLog(error));
   }
 }
 

@@ -1126,7 +1126,11 @@ export function RegistrationForm({ hpcsaNumber, nursingNumber }: { hpcsaNumber: 
           <input id="nursing-number" name="nursingNumber" defaultValue={nursingNumber} maxLength={30} autoComplete="off" />
         </div>
       </div>
-      <p className="text-sm text-ink/70">Add whichever applies to you. They are stored encrypted.</p>
+      <p className="text-sm text-ink/70">
+        Add whichever applies to you. They are used only for your CPD credits: when you complete a course we send your HPCSA number to the HPCSA
+        in our weekly CEU submission, and your completion email includes both numbers so you can apply for nursing CPD points yourself. They are
+        stored encrypted.
+      </p>
       <Feedback result={action.result} />
       <div>
         <SaveButton busy={action.busy} />

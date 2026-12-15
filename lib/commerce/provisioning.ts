@@ -3,7 +3,7 @@ import { addMonths, canExtend, nextAccessEnd } from "../access";
 import { loadUser } from "../accounts";
 import { admin, logIfFailed, must } from "../db";
 import { noticeEmail } from "../emails";
-import { internal } from "../errors";
+import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
 import { zar } from "../payfast";
 import { enrolTalent, ensureTalentUser, setTalentUserActive } from "../talent";
@@ -102,7 +102,7 @@ export async function notifyDuplicatePurchase(order: Order, message: string): Pr
       });
     }
   } catch (error) {
-    console.error(`Duplicate purchase email for order ${order.id} failed`, error);
+    console.error(`Duplicate purchase email for order ${order.id} failed`, forLog(error));
   }
 }
 

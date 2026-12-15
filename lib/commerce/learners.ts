@@ -10,6 +10,7 @@ import { after } from "next/server";
 import { liveLmsStatus, type LmsStatus } from "./admin";
 import { refundOffer } from "./refunds";
 import { type Course, courseById, coursesById, type Enrolment, extensionOpen, organisationName, publicCourse, snapshot } from "./shared";
+import { forLog } from "../errors";
 
 export async function openCourse(user: AppUser, enrolmentId: string, origin: string): Promise<string> {
   const enrolment = await enrolmentVisibleToStudent(user.id, enrolmentId);
@@ -78,7 +79,7 @@ export async function ownIndividualEnrolment(userId: string, enrolmentId?: strin
 export async function studentPortal(user: AppUser) {
   // TalentLMS is slow. Give the progress refresh a moment so fresh numbers usually show,
   // but never hold the page for it: whatever is left finishes after the response.
-  const sync = syncLearner(user.id).catch((error) => console.error("Learner progress sync failed", error));
+  const sync = syncLearner(user.id).catch((error) => console.error("Learner progress sync failed", forLog(error)));
   const settled = await Promise.race([sync.then(() => true), new Promise<false>((resolve) => setTimeout(() => resolve(false), SYNC_WAIT_MS))]);
   if (!settled) after(() => sync);
   const { data } = await admin().from("enrolments").select("*").eq("user_id", user.id);

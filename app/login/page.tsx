@@ -37,7 +37,7 @@ function LoginForm() {
             setError("");
             setBusy(true);
             const form = new FormData(event.currentTarget);
-            let json: { error?: string; roles?: string[] };
+            let json: { error?: string; roles?: string[]; mfa?: "enrol" | "verify" | null };
             let ok = false;
             try {
               const response = await fetch("/api/auth/login", {
@@ -57,6 +57,11 @@ function LoginForm() {
             }
             const roles = json.roles ?? [];
             const next = safeNext(params.get("next"));
+            if (json.mfa) {
+              router.push(`/mfa${next ? `?next=${encodeURIComponent(next)}` : ""}`);
+              router.refresh();
+              return;
+            }
             router.push(next ?? (roles.length === 1 ? `/${roles[0] === "client" ? "client" : roles[0]}` : "/choose-portal"));
             router.refresh();
           }}

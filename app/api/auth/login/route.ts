@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { findByUsername } from "@/lib/accounts";
+import { admin, logIfFailed } from "@/lib/db";
 import { activityCookie, jsonError, limit, limitBy } from "@/lib/http";
 import { authClient } from "@/lib/supabase/server";
 
@@ -25,7 +26,10 @@ export async function POST(request: Request) {
       email: account.email,
       password: body.password,
     });
-    if (signed.error) return NextResponse.json({ error: "Username or password is wrong." }, { status: 401 });
+    if (signed.error) {
+      await logIfFailed(admin().from("audit_log").insert({ actor_id: account.id, action: "sign_in_failed", detail: {} }), "Audit log");
+      return NextResponse.json({ error: "Username or password is wrong." }, { status: 401 });
+    }
     if (!account.emailConfirmed) {
       await supabase.auth.signOut();
       return NextResponse.json(
@@ -33,7 +37,14 @@ export async function POST(request: Request) {
         { status: 403 },
       );
     }
-    const response = NextResponse.json({ roles: account.roles });
+    await logIfFailed(admin().from("audit_log").insert({ actor_id: account.id, action: "signed_in", detail: {} }), "Audit log");
+    // Admins finish signing in with a code from their authenticator app (or set one up) on /mfa.
+    let mfa: "enrol" | "verify" | null = null;
+    if (account.roles.includes("admin")) {
+      const { data: level } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      mfa = level?.nextLevel === "aal2" ? "verify" : "enrol";
+    }
+    const response = NextResponse.json({ roles: account.roles, mfa });
     const cookie = activityCookie();
     response.cookies.set(cookie.name, cookie.value, cookie.options);
     return response;

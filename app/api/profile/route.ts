@@ -115,6 +115,7 @@ export async function POST(request: Request) {
         const blocked = await limit(request, `org-admin-invite:${user.id}`, 10);
         if (blocked) return blocked;
         await inviteOrgAdmin(user, { name: body.name, email: body.email, permissions: body.permissions }, origin);
+        await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "org_admin_invited", detail: { email_hash: emailHash(normaliseEmail(body.email)) } }), "Audit log");
         return NextResponse.json({ message: `${body.name} was added as an organisation admin and emailed.` });
       }
       case "org-admin-remove":

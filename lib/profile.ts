@@ -4,7 +4,7 @@ import { orgMembers, permissionsOnlyHeldBy, revokeEnrolment, userCourses, type E
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, coverageProblem, orgPermissionInfo, type OrgPermission } from "./org-permissions";
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomToken } from "./crypto";
 import { admin, logIfFailed, must, type TableUpdate } from "./db";
-import { internal } from "./errors";
+import { forLog, internal } from "./errors";
 import { accountDeletedEmail, emailChangedEmail, emailChangeEmail, rolesAddedEmail } from "./emails";
 import { sendMail } from "./mailer";
 
@@ -143,7 +143,7 @@ export async function confirmEmailChange(token: string, origin: string): Promise
   await logIfFailed(admin().from("audit_log").insert({ actor_id: userId, action: "email_changed", detail: {} }), "Audit log");
   // Tell the old address, so a change the person did not make does not go unnoticed.
   await sendMail({ to: previous, ...emailChangedEmail({ newEmail: next, origin }) }).catch((mailError) =>
-    console.error("Email-changed notice failed", mailError),
+    console.error("Email-changed notice failed", forLog(mailError)),
   );
   return { email: next };
 }
@@ -358,6 +358,22 @@ export async function grantAdmin(actor: AppUser, userId: string, origin: string)
   return `${person.name} is now an admin and has been emailed.`;
 }
 
+/** Removes another admin's authenticator app (lost phone). They set up a new one when they next open Admin. */
+export async function resetAdminMfa(actor: AppUser, userId: string): Promise<string> {
+  if (!actor.roles.includes("admin")) throw new Error("Admins only");
+  if (actor.id === userId) throw new Error("Ask another admin to reset your two-step sign-in.");
+  const person = await loadUser(userId);
+  if (!person || person.deleted) throw new Error("That user was not found.");
+  const { data, error } = await admin().auth.admin.mfa.listFactors({ userId });
+  if (error) throw internal(error, "Could not read their sign-in methods");
+  for (const factor of data?.factors ?? []) {
+    const removed = await admin().auth.admin.mfa.deleteFactor({ userId, id: factor.id });
+    if (removed.error) throw internal(removed.error, "Could not reset their two-step sign-in");
+  }
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: actor.id, action: "mfa_reset", detail: { userId } }), "Audit log");
+  return `${person.name}'s two-step sign-in was reset. They set up a new authenticator app the next time they open the Admin portal.`;
+}
+
 export async function loadNotificationEmail(): Promise<string> {
   const { data } = await admin().from("platform_settings").select("notification_email_ciphertext").eq("id", 1).maybeSingle();
   return decryptOrEmpty(data?.notification_email_ciphertext);
@@ -411,7 +427,9 @@ async function activeOrgStudents(orgId: string): Promise<number> {
 }
 
 /** Works out whether the person may delete their account, and what they lose if they do. */
-export async function deletionCheck(user: AppUser): Promise<DeletionCheck> {
+export async function deletionCheck(viewerUser: AppUser): Promise<DeletionCheck> {
+  // The stored roles: viewer() hides Admin until two-step sign-in, but the last admin still can't leave.
+  const user = (await loadUser(viewerUser.id)) ?? viewerUser;
   const warnings = [
     "You will be logged out and can't log in again. Your username and email can't be used to get this account back.",
     "Your name, email, registration numbers and \u201cHow did you hear about us?\u201d answer are removed, here and on TalentLMS, where your course record is anonymised.",
@@ -522,7 +540,7 @@ export async function deleteAccount(user: AppUser, confirmation: string, origin:
   if (auth.error) throw internal(auth.error);
   await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "account_deleted", detail: { roles: user.roles } }), "Audit log");
   await sendMail({ to: user.email, ...accountDeletedEmail({ name: user.name, origin }) }).catch(() => undefined);
-  await eraseDeletedLmsUsers([user.id]).catch((lmsError) => console.error("TalentLMS erasure failed; the worker retries it", lmsError));
+  await eraseDeletedLmsUsers([user.id]).catch((lmsError) => console.error("TalentLMS erasure failed; the worker retries it", forLog(lmsError)));
 }
 
 /**

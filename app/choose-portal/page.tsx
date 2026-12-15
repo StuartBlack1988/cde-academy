@@ -13,7 +13,9 @@ const href: Record<string, string> = { admin: "/admin", client: "/client", stude
 export default async function ChoosePortalPage() {
   const user = await viewer();
   if (!user) redirect("/login");
-  if (user.roles.length === 1) redirect(href[user.roles[0]]);
+  // An admin who hasn't passed two-step sign-in this session: Admin is offered through /mfa.
+  if (user.roles.length === 0) redirect(user.adminPending ? "/mfa" : "/profile");
+  if (user.roles.length === 1 && !user.adminPending) redirect(href[user.roles[0]]);
   return (
     <>
     <PortalHeader title="Choose a portal" name={user.name} roles={[]} eyebrow={`Welcome, ${user.name}`} />
@@ -28,6 +30,11 @@ export default async function ChoosePortalPage() {
               {labels[role]} portal
             </Link>
           ))}
+          {user.adminPending ? (
+            <Link href="/mfa?next=/admin" className="btn secondary no-underline">
+              Admin portal (needs your authenticator code)
+            </Link>
+          ) : null}
         </div>
       </div>
     </main>

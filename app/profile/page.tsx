@@ -112,6 +112,17 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
                   </Link>
                 </p>
               </Panel>
+              <Panel title="Your data" description="Everything CDE Academy holds about you, as a file you can keep.">
+                <p>
+                  <a href="/api/profile/export" className="btn secondary no-underline" download>
+                    Download your data
+                  </a>
+                </p>
+                <p className="text-sm text-ink/70">
+                  See our <Link href="/privacy">Privacy notice</Link> for what we keep and why. To correct something you can&apos;t change here, email
+                  Academy@CDEDiabetes.co.za.
+                </p>
+              </Panel>
               <Panel title="Delete account" description="Close your CDE Academy account for good.">
                 <DeleteAccount {...(await deletionCheck(user))} />
               </Panel>
@@ -174,7 +185,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
 
           {active === "student" ? (
             <>
-              <Panel title="Professional registration" description="Your registration numbers, for CPD records and certificates.">
+              <Panel title="Professional registration" description="Your registration numbers, for your CPD credits.">
                 <RegistrationForm hpcsaNumber={profile.hpcsaNumber} nursingNumber={profile.nursingNumber} />
               </Panel>
               <Panel title="Your courses" description="Courses you are on now or have been on.">

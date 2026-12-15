@@ -12,6 +12,8 @@ export class InternalError extends Error {
   }
 }
 
+export { forLog, redact } from "./redact";
+
 export const GENERIC_ERROR = "Something went wrong. Please try again.";
 
 /** Wraps a Supabase (or other) error: `throw internal(error, "Could not save the course")`. */

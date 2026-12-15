@@ -4,7 +4,7 @@ import { type AppUser, loadUser, loadUsers } from "../accounts";
 import { decryptString } from "../crypto";
 import { admin, logIfFailed, must } from "../db";
 import { refundProcessedEmail } from "../emails";
-import { internal } from "../errors";
+import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
 import { createCreditNote, upsertXeroContact } from "../xero";
 import { assertCanEnrol } from "./checkout";
@@ -213,7 +213,7 @@ export async function recordManualRefund(actor: AppUser, input: ManualRefundInpu
   const payer = await loadUser(order.payer_user_id);
   if (payer && !order.organisation_id) {
     await sendMail({ to: payer.email, ...refundProcessedEmail({ amountCents: input.amountCents, forSomeoneElse: false }) }).catch((mailError) =>
-      console.error("Manual refund email failed", mailError),
+      console.error("Manual refund email failed", forLog(mailError)),
     );
   }
 }

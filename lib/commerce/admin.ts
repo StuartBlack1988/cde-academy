@@ -203,6 +203,13 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
 }
 
 /** The admin Users tab's Edit view: who the person is and every course they are or were on. */
+/** The person's HPCSA and Nursing Council numbers, for CPD submissions. */
+async function registrationNumbers(userId: string): Promise<{ hpcsaNumber: string; nursingNumber: string }> {
+  const { data } = await admin().from("profiles").select("hpcsa_number_ciphertext, nursing_number_ciphertext").eq("id", userId).maybeSingle();
+  const open = (value: string | null | undefined) => (value ? decryptString(value) : "");
+  return { hpcsaNumber: open(data?.hpcsa_number_ciphertext), nursingNumber: open(data?.nursing_number_ciphertext) };
+}
+
 export async function adminUserDetail(userId: string) {
   const person = await loadUser(userId);
   if (!person) return null;
@@ -219,6 +226,7 @@ export async function adminUserDetail(userId: string) {
       emailConfirmed: person.emailConfirmed,
       roles: person.roles,
       organisationName: orgName ?? "",
+      ...(await registrationNumbers(person.id)),
     },
     courses,
   };

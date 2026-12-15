@@ -3,6 +3,7 @@ import { z } from "zod";
 import { invoiceForViewer } from "@/lib/commerce";
 import { limit, viewer } from "@/lib/http";
 import { xeroOnlineInvoiceUrl } from "@/lib/xero";
+import { forLog } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ orde
     try {
       url = await xeroOnlineInvoiceUrl(invoiceId);
     } catch (xeroError) {
-      console.error("View invoice: Xero failed", xeroError);
+      console.error("View invoice: Xero failed", forLog(xeroError));
       throw new Error("The invoice couldn't be opened right now. Please try again later, or ask us to email it to you.");
     }
     return NextResponse.redirect(url);

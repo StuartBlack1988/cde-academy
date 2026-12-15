@@ -519,6 +519,49 @@ export function seatInviteEmail(input: {
   });
 }
 
+/**
+ * Sent once when a learner completes a course: what they need for their CPD credits. CDE Academy
+ * submits HPCSA credits weekly for learners with an HPCSA number; nurses apply themselves.
+ */
+export function courseCompletedEmail(input: {
+  name: string;
+  courseTitle: string;
+  completedAt: string;
+  cpdPoints: number;
+  accreditation: string;
+  hpcsaNumber: string;
+  nursingNumber: string;
+  origin?: string;
+}): Email {
+  const base = siteUrl(input.origin);
+  const rows: [string, string][] = [
+    ["Course", input.courseTitle],
+    ["Completed", formatDate(input.completedAt)],
+    ...(input.cpdPoints ? ([["CEUs", String(input.cpdPoints)]] as [string, string][]) : []),
+    ...(input.hpcsaNumber ? ([["HPCSA number", input.hpcsaNumber]] as [string, string][]) : []),
+    ...(input.nursingNumber ? ([["Nursing Council number", input.nursingNumber]] as [string, string][]) : []),
+  ];
+  return layout({
+    subject: `You completed ${input.courseTitle}`,
+    preview: "Your completion details for CPD credits.",
+    heading: "Well done, you finished the course",
+    origin: input.origin,
+    blocks: [
+      p(`Hello ${input.name},`),
+      p(`You completed ${input.courseTitle}. Keep this email: it has the details you need for your CPD credits.`),
+      facts(...rows),
+      ...(input.accreditation ? [p(input.accreditation)] : []),
+      p(
+        input.hpcsaNumber
+          ? "HPCSA: we submit CEUs to the HPCSA every week for learners who completed a course, using the HPCSA number above. You don't need to do anything."
+          : "HPCSA: if you are registered with the HPCSA, add your HPCSA number to your profile and we will include you in our next weekly submission.",
+      ),
+      p("Nursing Council: nurses apply for their CPD points themselves. Use the details in this email when you apply."),
+      ...(base ? [button("Open your profile", `${base}/profile`)] : []),
+    ],
+  });
+}
+
 /** Sent to an organisation's admins when a learner on one of its seats asks for more time. */
 export function seatExtensionRequestEmail(input: {
   learnerName: string;

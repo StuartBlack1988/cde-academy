@@ -4,6 +4,7 @@ import { assertLegalTicked, findByEmail, recordLegalAcceptance } from "@/lib/acc
 import { acceptSeat, processQueues } from "@/lib/commerce";
 import { activityCookie, appOrigin, jsonError, limit, viewer } from "@/lib/http";
 import { authClient } from "@/lib/supabase/server";
+import { forLog } from "@/lib/errors";
 
 const bodySchema = z.object({
   token: z.string().min(10),
@@ -32,7 +33,7 @@ export async function POST(request: Request) {
     if (person) await recordLegalAcceptance(person.id);
     if (!accepted.lmsReady) {
       // Retry TalentLMS straight away rather than waiting for the daily cron.
-      after(() => processQueues().catch((error) => console.error("Queue run after seat accept failed", error)));
+      after(() => processQueues().catch((error) => console.error("Queue run after seat accept failed", forLog(error))));
     }
     const response = NextResponse.json({ ok: true });
     if (!user && body.password) {

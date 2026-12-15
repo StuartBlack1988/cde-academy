@@ -4,7 +4,7 @@ import { type AppUser, assertOrgPermission, createProfile, loadUser } from "../a
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomToken } from "../crypto";
 import { admin, must } from "../db";
 import { noticeEmail, seatInviteEmail } from "../emails";
-import { internal } from "../errors";
+import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
 import { ensureLms } from "./provisioning";
 import { courseById, type Enrolment, enrolmentFor, loadByEmail } from "./shared";
@@ -17,30 +17,32 @@ export async function inviteLearner(user: AppUser, input: { poolId: string; name
   if ((pool.seats_left as number) < 1) throw new Error("No seats left in this purchase");
   if (new Date(pool.hold_until as string).getTime() <= Date.now()) throw new Error("This seat purchase has lapsed");
   const email = normaliseEmail(input.email);
+  // Details of someone's own course or another organisation's invite are not this organisation's
+  // business (POPIA), so it only hears specifics about its own learners and invites.
+  const notHere = "We can't reserve a seat on this course for that email address. Ask the person to contact Academy@CDEDiabetes.co.za.";
   const existingUser = await loadByEmail(email);
   if (existingUser) {
     const enrolment = await enrolmentFor(existingUser.id, pool.course_id as string);
     if (enrolment) {
+      if (enrolment.organisation_id !== user.organisationId) throw new Error(notHere);
+      const ended = enrolment.lms_access === "revoked" || new Date(enrolment.access_ends_at).getTime() <= Date.now();
       await sendMail({
         to: user.email,
-        ...noticeEmail({
-          subject: "That learner is already enrolled",
-          heading: "Already enrolled",
-          message: enrolledMessage(enrolment.lms_access === "revoked" || new Date(enrolment.access_ends_at).getTime() <= Date.now()),
-          origin,
-        }),
-      }).catch((mailError) => console.error("Already-enrolled email failed", mailError));
+        ...noticeEmail({ subject: "That learner is already enrolled", heading: "Already enrolled", message: enrolledMessage(ended), origin }),
+      }).catch((mailError) => console.error("Already-enrolled email failed", forLog(mailError)));
       throw new Error(enrolledMessage(enrolment.lms_access === "revoked"));
     }
   }
   const { data: openInvite } = await admin()
     .from("seat_assignments")
-    .select("id")
+    .select("id, seat_pool_id")
     .eq("email_hash", emailHash(email))
     .eq("course_id", pool.course_id)
     .eq("status", "invited")
     .maybeSingle();
   if (openInvite) {
+    const { data: invitePool } = await admin().from("seat_pools").select("organisation_id").eq("id", openInvite.seat_pool_id).maybeSingle();
+    if (invitePool?.organisation_id !== user.organisationId) throw new Error(notHere);
     await sendMail({
       to: user.email,
       ...noticeEmail({
@@ -49,7 +51,7 @@ export async function inviteLearner(user: AppUser, input: { poolId: string; name
         message: "This person already has an open invite for the course. You can resend it from the People list.",
         origin,
       }),
-    }).catch((mailError) => console.error("Already-invited email failed", mailError));
+    }).catch((mailError) => console.error("Already-invited email failed", forLog(mailError)));
     throw new Error("This person already has an invite for the course.");
   }
   // Take the seat in one statement, so two invites sent at once cannot both get the last seat.

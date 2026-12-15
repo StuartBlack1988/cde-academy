@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { alreadyRegisteredEmail, crudFailureEmail, crudRecoveredEmail, formatRands, seatExtensionRequestEmail, seatInviteEmail, setPasswordEmail } from "../lib/emails.ts";
+import { alreadyRegisteredEmail, courseCompletedEmail, crudFailureEmail, crudRecoveredEmail, formatRands, seatExtensionRequestEmail, seatInviteEmail, setPasswordEmail } from "../lib/emails.ts";
 
 describe("emails", () => {
   it("escapes names so they cannot add HTML or links", () => {
@@ -102,5 +102,21 @@ describe("CRUD emails", () => {
     assert.ok(already.text.includes("https://site.example/login"));
     assert.ok(!already.text.includes("next="));
     assert.match(already.text, /nothing to register/);
+  });
+});
+
+describe("course completed email", () => {
+  const base = { name: "Thandi", courseTitle: "Foundation Course", completedAt: "2026-12-10T08:00:00Z", cpdPoints: 30, accreditation: "Accredited for 30 CEUs.", nursingNumber: "", origin: "https://academy.example" };
+
+  it("says the HPCSA submission is done for them when they gave a number", () => {
+    const email = courseCompletedEmail({ ...base, hpcsaNumber: "MP 0123456" });
+    assert.match(email.text, /HPCSA number: MP 0123456/);
+    assert.match(email.text, /You don't need to do anything/);
+  });
+
+  it("asks for an HPCSA number when there is none", () => {
+    const email = courseCompletedEmail({ ...base, hpcsaNumber: "" });
+    assert.doesNotMatch(email.text, /HPCSA number:/);
+    assert.match(email.text, /add your HPCSA number to your profile/);
   });
 });

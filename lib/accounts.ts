@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { admin, logIfFailed, must } from "./db";
-import { internal } from "./errors";
+import { forLog, internal } from "./errors";
 import {
   decryptString,
   emailHash,
@@ -31,6 +31,11 @@ export type AppUser = {
   referralAnswered: boolean;
   /** They accepted the current Terms and Privacy notice (lib/legal.ts); if not, the portals ask before anything else. */
   legalAccepted: boolean;
+  /**
+   * Set by viewer() when the person is an admin but this session hasn't passed two-step sign-in:
+   * "enrol" (no authenticator app yet) or "verify" (needs a code). Admin is left out of `roles` until then.
+   */
+  adminPending: "enrol" | "verify" | null;
 };
 
 type ProfileRow = {
@@ -102,6 +107,7 @@ function toAppUser(profile: ProfileRow, roles: { role: unknown }[], member: Memb
     deleted: Boolean(profile.deleted_at),
     referralAnswered: Boolean(profile.referral_answered_at),
     legalAccepted: legalAccepted({ termsVersion: profile.terms_version, privacyVersion: profile.privacy_version }),
+    adminPending: null,
   };
 }
 
@@ -254,7 +260,7 @@ export async function confirmPassword(input: {
   );
   // The password is already saved. A failed confirmation email must not show the person an error.
   await sendMail({ to: verified.data.user.email ?? "", ...passwordSetEmail(input.origin) }).catch((error) =>
-    console.error("Password-set confirmation email failed", error),
+    console.error("Password-set confirmation email failed", forLog(error)),
   );
   const user = await loadUser(verified.data.user.id);
   if (!user) throw new Error("Account not found after the password was set");

@@ -9,7 +9,7 @@ import { loadUsers } from "./accounts";
 import { extensionOpen, revokeEnrolment, snapshot, withQueueLock, type Enrolment } from "./commerce";
 import { decryptString, encryptString } from "./crypto";
 import { admin, logIfFailed, must } from "./db";
-import { internal } from "./errors";
+import { forLog, internal } from "./errors";
 import { systemNotificationRecipients } from "./profile";
 import { crudFailureEmail, crudRecoveredEmail, type CrudCounts } from "./emails";
 import {
@@ -114,7 +114,7 @@ export async function completeTalentSync(run: RunHandle, origin?: string): Promi
     await recordItem(run, { entity: "job", entityId: null, action: "run", message: reason }).catch(() => undefined);
   }
   await finishRun(run, status, counts, reason, courseResults);
-  await notifyAdmins(run.id, origin, run.previousStatus).catch((error) => console.error("CRUD alert failed", error));
+  await notifyAdmins(run.id, origin, run.previousStatus).catch((error) => console.error("CRUD alert failed", forLog(error)));
   return { runId: run.id, status };
 }
 

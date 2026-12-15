@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./database.types";
-import { internal } from "./errors";
+import { forLog, internal, redact } from "./errors";
 
 let client: SupabaseClient<Database> | null = null;
 
@@ -54,8 +54,8 @@ export async function must<T>(query: PromiseLike<DbResult<T>>, publicMessage?: s
 export async function logIfFailed(query: PromiseLike<DbResult<unknown>>, what: string): Promise<void> {
   try {
     const { error } = await query;
-    if (error) console.error(`${what} failed: ${error.message}`);
+    if (error) console.error(`${what} failed: ${redact(error.message)}`);
   } catch (error) {
-    console.error(`${what} failed:`, error instanceof Error ? error.message : error);
+    console.error(`${what} failed:`, forLog(error));
   }
 }

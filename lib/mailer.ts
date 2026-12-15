@@ -1,4 +1,5 @@
 import type { Email } from "./emails";
+import { redact } from "./errors";
 
 /** An outside service that hasn't answered by then is treated as down, so a hung call can't hold the worker. */
 const OUTBOUND_TIMEOUT_MS = 20_000;
@@ -40,7 +41,7 @@ export async function sendMail(message: Mail): Promise<void> {
   });
   if (!response.ok) {
     const detail = await response.text();
-    console.error(`Email failed (${response.status})`, { subject: message.subject, detail: detail.slice(0, 500) });
+    console.error(`Email failed (${response.status})`, { subject: message.subject, detail: redact(detail.slice(0, 500)) });
     throw new Error(SEND_FAILED);
   }
 }

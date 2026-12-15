@@ -8,7 +8,10 @@ export const metadata = { title: "Privacy" };
 
 const updated = new Date(`${PRIVACY_VERSION}T12:00:00Z`).toLocaleDateString("en-ZA", { day: "numeric", month: "long", year: "numeric" });
 
-/** Who receives personal information from us, what, why and where. Keep in step with docs/popia-operators.md. */
+/**
+ * Who receives personal information from us, what, why and where. Keep in step with docs/popia-operators.md.
+ * The retention periods quoted below come from lib/retention.ts: change both together.
+ */
 const RECIPIENTS: { name: string; what: string; why: string; where: string }[] = [
   {
     name: "Supabase",
@@ -27,6 +30,12 @@ const RECIPIENTS: { name: string; what: string; why: string; where: string }[] =
     what: "Learners' name, email address and course progress",
     why: "Delivers the course content",
     where: "Outside South Africa",
+  },
+  {
+    name: "HPCSA (Health Professions Council of South Africa)",
+    what: "Name, HPCSA number, the course completed and its CEUs, for learners who give an HPCSA number",
+    why: "Our weekly submission of CEUs for learners who completed a course",
+    where: "South Africa",
   },
   {
     name: "Payfast",
@@ -90,8 +99,10 @@ export default function PrivacyPage() {
                   VAT number, for invoices.
                 </li>
                 <li>
-                  <strong>Professional registration numbers</strong> (HPCSA and Nursing Council): optional. If you add them, they are kept on your
-                  profile only. We don&apos;t currently use them for anything else or share them.
+                  <strong>Professional registration numbers</strong> (HPCSA and Nursing Council): optional, for your CPD credits. When you complete a
+                  course, we include your name, HPCSA number, the course and its CEUs in our weekly submission to the HPCSA, and your completion
+                  email gives you both numbers and the course details so you can apply for nursing CPD points yourself. We use them for nothing
+                  else.
                 </li>
                 <li>
                   <strong>Course activity:</strong> when you started, how far you have got, whether you finished, time spent and when your access
@@ -106,8 +117,9 @@ export default function PrivacyPage() {
                   <strong>&ldquo;How did you hear about us?&rdquo;:</strong> optional. Used only in totals, to see which channels work.
                 </li>
                 <li>
-                  <strong>Technical data:</strong> your IP address, and records of actions such as sign-ins, role changes, payments and refunds,
-                  kept to protect accounts, stop abuse and investigate problems. Rate limits store only a one-way hash of the IP address.
+                  <strong>Technical data:</strong> your IP address, and records of actions such as sign-ins, role changes, payments, refunds and
+                  who opened or downloaded whose details, kept to protect accounts, stop abuse and investigate problems. Rate limits store only a
+                  one-way hash of the IP address.
                 </li>
               </ul>
               <p>
@@ -156,8 +168,9 @@ export default function PrivacyPage() {
                 Who else receives it
               </h2>
               <p>
-                We use these service providers (operators, in POPIA&apos;s terms). Each may use your information only to provide its service to us,
-                and must keep it secure.
+                These organisations receive personal information from us. All except the HPCSA are service providers (operators, in POPIA&apos;s
+                terms): each may use your information only to provide its service to us, and must keep it secure. The HPCSA receives CEU
+                submissions as the body that records them.
               </p>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-base">
@@ -205,6 +218,7 @@ export default function PrivacyPage() {
               </h2>
               <ul className="grid list-disc gap-2 pl-6">
                 <li>Account and course details: while your account is open.</li>
+                <li>An account whose password was never set (so it was never used) is removed after 30 days.</li>
                 <li>
                   When you delete your account (Profile, Delete account): your name, email address, registration numbers and referral answer are
                   removed straight away, and your TalentLMS record is anonymised.
@@ -214,9 +228,10 @@ export default function PrivacyPage() {
                   name and email address they were issued to.
                 </li>
                 <li>
-                  A seat invitation that is never accepted stays with the organisation&apos;s seat records. Ask us and we will remove your details from
-                  it.
+                  A seat invitation that lapsed or was cancelled: your name and email address are removed from it after 90 days. Checkouts that were
+                  never paid are deleted after 90 days.
                 </li>
+                <li>Records of sign-ins: one year. Other records of actions on the site, which include payments and refunds: five years.</li>
                 <li>Hosting and email delivery logs: kept by Vercel and Resend for their own short retention periods.</li>
               </ul>
             </section>
@@ -228,7 +243,8 @@ export default function PrivacyPage() {
               <p>
                 Names, email addresses, billing emails and registration numbers are encrypted (AES-256) in our database. Links in our emails work once
                 and expire. Pages are served only over HTTPS, idle sessions end after 15 minutes, and repeated sign-in attempts are slowed down. Only our
-                administrators, and an organisation&apos;s admins for their own learners, can see other people&apos;s details. If a breach puts your information at risk, we will tell you and the Information
+                administrators, and an organisation&apos;s admins for their own learners, can see other people&apos;s details. Administrators sign in
+                with a password and a code from an authenticator app, and each time they open or download someone&apos;s details it is recorded. If a breach puts your information at risk, we will tell you and the Information
                 Regulator as POPIA section 22 requires.
               </p>
             </section>
@@ -249,7 +265,9 @@ export default function PrivacyPage() {
               </h2>
               <p>Under POPIA you may:</p>
               <ul className="grid list-disc gap-2 pl-6">
-                <li>ask whether we hold information about you, and for a copy of it;</li>
+                <li>
+                  ask whether we hold information about you, and for a copy of it (you can download it yourself from your Profile, under Account);
+                </li>
                 <li>ask us to correct information that is wrong or out of date (you can change your name and email address on your Profile);</li>
                 <li>ask us to delete information we no longer need, or delete your account yourself from your Profile;</li>
                 <li>object to processing based on legitimate interest;</li>

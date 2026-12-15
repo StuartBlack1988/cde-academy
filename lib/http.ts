@@ -4,7 +4,7 @@ import { cache } from "react";
 import { ZodError } from "zod";
 import { loadUser, type AppUser } from "./accounts";
 import { admin, isSupabaseConfigured } from "./db";
-import { GENERIC_ERROR, InternalError } from "./errors";
+import { forLog, GENERIC_ERROR, InternalError } from "./errors";
 import { rateLimit } from "./rate-limit";
 import { authClient } from "./supabase/server";
 
@@ -18,7 +18,12 @@ export const viewer = cache(async (): Promise<AppUser | null> => {
   if (!data.user) return null;
   const user = await loadUser(data.user.id);
   // A deleted account's session is never treated as signed in.
-  return user && !user.deleted ? user : null;
+  if (!user || user.deleted) return null;
+  if (!user.roles.includes("admin")) return user;
+  // Admins can see everyone's details, so the Admin role counts only after two-step sign-in (/mfa).
+  const { data: level } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (level?.currentLevel === "aal2") return user;
+  return { ...user, roles: user.roles.filter((role) => role !== "admin"), adminPending: level?.nextLevel === "aal2" ? "verify" : "enrol" };
 });
 
 /**
@@ -27,7 +32,7 @@ export const viewer = cache(async (): Promise<AppUser | null> => {
  */
 export function jsonError(error: unknown, status = 400) {
   if (error instanceof InternalError) {
-    console.error(error.message);
+    console.error(forLog(error));
     return NextResponse.json({ error: error.publicMessage }, { status: 500 });
   }
   if (error instanceof ZodError) {
@@ -36,7 +41,7 @@ export function jsonError(error: unknown, status = 400) {
     return NextResponse.json({ error: issue ? `${where}${issue.message}` : "That request was not valid." }, { status });
   }
   if (error instanceof Error) return NextResponse.json({ error: error.message }, { status });
-  console.error(error);
+  console.error(forLog(error));
   return NextResponse.json({ error: GENERIC_ERROR }, { status: 500 });
 }
 

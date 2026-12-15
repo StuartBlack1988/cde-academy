@@ -70,6 +70,7 @@ export async function POST(request: Request) {
     if (body.action === "resend" && body.assignmentId) {
       assertOrgPermission(user, "invite_learners");
       await resendSeatInvite(user, body.assignmentId, origin);
+      await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "seat_invite_resent", detail: { assignmentId: body.assignmentId } }), "Audit log");
       return NextResponse.json({ ok: true });
     }
     if (body.action === "extend") {
@@ -89,6 +90,7 @@ export async function POST(request: Request) {
     if (body.action === "admin-invite") {
       if (!body.name || !body.email) throw new Error("Name and email are required");
       await inviteOrgAdmin(user, { name: body.name, email: body.email }, origin);
+      await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "org_admin_invited", detail: { email_hash: emailHash(normaliseEmail(body.email)) } }), "Audit log");
       return NextResponse.json({ ok: true });
     }
     if (body.action === "admin-remove" && body.userId) {

@@ -10,6 +10,10 @@ import { CrudPanel, DriftPanel } from "@/components/admin-crud";
 import { InviteUser } from "@/components/admin-invite";
 import { SourcesPanel, sourceRanges } from "@/components/admin-sources";
 import { ConnectionsPanel } from "@/components/admin-connections";
+import { CpdPanel } from "@/components/admin-cpd";
+import { ResetMfa } from "@/components/admin-person";
+import { cpdCompletions, type CpdRow } from "@/lib/cpd";
+import { admin, logIfFailed } from "@/lib/db";
 import { checkConnections } from "@/lib/connections";
 import { crudOverview, lmsDrift } from "@/lib/crud";
 import { sourcesReport } from "@/lib/referrals";
@@ -29,7 +33,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; xero?: string; run?: string; user?: string; from?: string; to?: string; q?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
-  if (!user.roles.includes("admin")) redirect("/choose-portal");
+  if (!user.roles.includes("admin")) redirect(user.adminPending ? "/mfa?next=/admin" : "/choose-portal");
   const query = await searchParams;
   // Settings, Connections and CRUD are now one System tab; old links (e.g. emailed CRUD run links) still land there.
   if (query.tab === "settings" || query.tab === "connections" || query.tab === "crud") {
@@ -44,10 +48,15 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   const tab = query.tab ?? "courses";
   const editing = tab === "users" && query.user && uuid.test(query.user) ? query.user : null;
   const day = /^\d{4}-\d{2}-\d{2}$/;
-  const defaultRange = sourceRanges()[2];
+  // CPD defaults to the last week, for the weekly HPCSA submission; Sources to the last 12 months.
+  const today = new Date();
+  const defaultRange =
+    tab === "cpd" ? { from: new Date(today.getTime() - 7 * 24 * 3600 * 1000).toISOString().slice(0, 10), to: today.toISOString().slice(0, 10) } : sourceRanges()[2];
   const from = query.from && day.test(query.from) ? query.from : defaultRange.from;
   const to = query.to && day.test(query.to) ? query.to : defaultRange.to;
-  const [data, seats, holds, drift, crud, person, refunds, sources, reconcile, platform] = await Promise.all([
+  // Opening someone's details is recorded, so access to personal information can be traced (POPIA s 19).
+  if (editing) await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "admin_viewed_person", detail: { userId: editing } }), "Audit log");
+  const [data, seats, holds, drift, crud, person, refunds, sources, reconcile, platform, cpd] = await Promise.all([
     // Only what the open tab shows: orders for Billing, people for the Users list.
     adminHome({ orders: tab === "billing", people: tab === "users" && !editing, search: query.q }),
     tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[]),
@@ -59,6 +68,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
     tab === "sources" ? sourcesReport(from <= to ? from : to, from <= to ? to : from) : Promise.resolve(null),
     tab === "billing" ? manualPaymentOptions() : Promise.resolve(null),
     tab === "billing" ? loadPlatformSettings() : Promise.resolve(null),
+    tab === "cpd" ? cpdCompletions(from <= to ? from : to, from <= to ? to : from) : Promise.resolve(null as CpdRow[] | null),
   ]);
   const courses = data.courses as AdminCourse[];
   return (
@@ -180,6 +190,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
         {crud ? <CrudPanel {...crud} openRunId={query.run} /> : null}
 
         {tab === "sources" && sources ? <SourcesPanel report={sources} /> : null}
+        {tab === "cpd" && cpd ? <CpdPanel rows={cpd} from={from <= to ? from : to} to={from <= to ? to : from} /> : null}
         {tab === "users" && editing ? <UserEdit detail={person} /> : null}
         {tab === "users" && !editing ? (
           <section className="card grid gap-4">
@@ -462,7 +473,29 @@ function UserEdit({ detail }: { detail: Awaited<ReturnType<typeof adminUserDetai
             <dd>{user.organisationName}</dd>
           </>
         ) : null}
+        {user.hpcsaNumber ? (
+          <>
+            <dt className="text-ink/70">HPCSA number</dt>
+            <dd>{user.hpcsaNumber}</dd>
+          </>
+        ) : null}
+        {user.nursingNumber ? (
+          <>
+            <dt className="text-ink/70">Nursing Council number</dt>
+            <dd>{user.nursingNumber}</dd>
+          </>
+        ) : null}
       </dl>
+      <div className="flex flex-wrap items-center gap-3">
+        <a className="btn secondary no-underline" href={`/api/admin/export?userId=${user.id}`} download>
+          Download their data
+        </a>
+        {user.roles.includes("admin") ? <ResetMfa userId={user.id} name={user.name} /> : null}
+        <p className="basis-full text-sm text-ink/75">
+          The download is everything we hold about {user.name}, for a POPIA access request. Send it only to them, and only once you have confirmed
+          who is asking.
+        </p>
+      </div>
       <div className="grid gap-3">
         <h3 className="font-semibold text-navy">Courses</h3>
         {courses.length === 0 ? (

@@ -18,6 +18,9 @@ import {
 import { completeTalentSync, startRun } from "@/lib/crud";
 import { appOrigin, jsonError, viewer } from "@/lib/http";
 import { TALENT_SYNC_JOB } from "@/lib/lms-sync";
+import { forLog } from "@/lib/errors";
+import { resetAdminMfa } from "@/lib/profile";
+import { admin, logIfFailed } from "@/lib/db";
 
 // "Run now" finishes the TalentLMS sync after the response, within this limit.
 export const maxDuration = 300;
@@ -54,7 +57,7 @@ function parseCourse(value: unknown) {
 }
 
 const bodySchema = z.object({
-  action: z.enum(["course", "course-create", "settings", "refund", "months", "hold", "invite", "resend", "crud-run", "retry-order"]),
+  action: z.enum(["course", "course-create", "settings", "refund", "months", "hold", "invite", "resend", "crud-run", "retry-order", "reset-mfa"]),
   orderId: z.string().uuid().optional(),
   id: z.string().uuid().optional(),
   course: z.unknown().optional(),
@@ -127,13 +130,13 @@ export async function POST(request: Request) {
         note: input.note,
       });
       // Set it up and invoice it now rather than at the next queue cron.
-      after(() => processQueues().catch((error) => console.error("Queue run after manual payment failed", error)));
+      after(() => processQueues().catch((error) => console.error("Queue run after manual payment failed", forLog(error))));
       return NextResponse.json({ ok: true, id: orderId, message: "Payment recorded. It's being set up and invoiced in Xero now." });
     }
     if (raw.action === "manual-refund") {
       const input = manualRefundSchema.parse(raw);
       await recordManualRefund(user, { ...input, refundedAt: `${input.refundedAt}T12:00:00+02:00` });
-      after(() => processQueues().catch((error) => console.error("Queue run after manual refund failed", error)));
+      after(() => processQueues().catch((error) => console.error("Queue run after manual refund failed", forLog(error))));
       return NextResponse.json({ ok: true, message: "Refund recorded. The credit note is being created in Xero now." });
     }
     const body = bodySchema.parse(raw);
@@ -154,9 +157,12 @@ export async function POST(request: Request) {
       });
       return NextResponse.json({ ok: true });
     }
+    if (body.action === "reset-mfa" && body.id) {
+      return NextResponse.json({ ok: true, message: await resetAdminMfa(user, body.id) });
+    }
     if (body.action === "retry-order" && body.orderId) {
       await retryOrder(user, body.orderId);
-      after(() => processQueues().catch((error) => console.error("Queue run after order retry failed", error)));
+      after(() => processQueues().catch((error) => console.error("Queue run after order retry failed", forLog(error))));
       return NextResponse.json({ ok: true, message: "Retrying now. Refresh in a minute to see the result." });
     }
     if (body.action === "refund" && body.requestId && body.decision) {
@@ -182,6 +188,7 @@ export async function POST(request: Request) {
     }
     if (body.action === "resend" && body.assignmentId) {
       await resendSeatInvite(user, body.assignmentId, origin);
+      await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "seat_invite_resent", detail: { assignmentId: body.assignmentId } }), "Audit log");
       return NextResponse.json({ ok: true });
     }
     if (body.action === "crud-run") {

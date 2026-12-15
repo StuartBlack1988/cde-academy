@@ -3,7 +3,7 @@ import { type AppUser, loadUser, loadUsers } from "../accounts";
 import { decryptString } from "../crypto";
 import { admin, logIfFailed, must } from "../db";
 import { refundDeclinedEmail, refundProcessedEmail, refundRequestAdminEmail, refundRequestedEmail } from "../emails";
-import { internal } from "../errors";
+import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
 import { PayfastRefundRejected, refundPayfastPayment, zar } from "../payfast";
 import { allocateRefund, monthsUsed, readSentRefunds, type RefundPart, refundQuote, type RefundQuote, remainingRefunds } from "../refund-math";
@@ -98,13 +98,13 @@ export async function requestRefund(user: AppUser, enrolmentId: string, origin: 
   if (error) throw new Error("You have already asked for a refund on this course.");
   // The request is saved; failed emails must not tell the person it failed.
   await sendMail({ to: user.email, ...refundRequestedEmail({ amountCents: quote.refundableCents }) }).catch((mailError) =>
-    console.error("Refund request email failed", mailError),
+    console.error("Refund request email failed", forLog(mailError)),
   );
   const { systemNotificationRecipients } = await import("../profile");
   const url = `${(process.env.APP_URL || origin).replace(/\/$/, "")}/admin?tab=billing#refunds`;
   for (const to of await systemNotificationRecipients().catch(() => [] as string[])) {
     await sendMail({ to, ...refundRequestAdminEmail({ learner: user.name, email: user.email, quote, url }) }).catch((mailError) =>
-      console.error("Refund request admin email failed", mailError),
+      console.error("Refund request admin email failed", forLog(mailError)),
     );
   }
   return quote;
@@ -153,7 +153,7 @@ export async function decideRefund(
       .select("id");
     if (!declined.data?.length) throw new Error("This refund is being processed and can no longer be declined");
     await sendMail({ to: payer.email, ...refundDeclinedEmail() }).catch((error) =>
-      console.error("Refund declined email failed", error),
+      console.error("Refund declined email failed", forLog(error)),
     );
     return;
   }
@@ -255,7 +255,7 @@ export async function decideRefund(
   await sendMail({
     to: payer.email,
     ...refundProcessedEmail({ amountCents: data.amount_cents as number, forSomeoneElse: enrolment.user_id !== payer.id }),
-  }).catch((error) => console.error("Refund processed email failed", error));
+  }).catch((error) => console.error("Refund processed email failed", forLog(error)));
   await attachCredit(requestId, payer, enrolment, data.amount_cents as number);
 }
 
