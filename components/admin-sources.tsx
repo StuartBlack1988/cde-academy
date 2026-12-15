@@ -121,7 +121,7 @@ export function SourcesPanel({ report }: { report: SourcesReport }) {
         <Stat label="Paid, less refunds" value={rands(revenue)} hint="All their paid orders, less refunds" />
       </dl>
 
-      <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(0,5fr)_minmax(0,2fr)] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
         <div className="card flex min-h-0 min-w-0 flex-col gap-2 !p-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="text-base font-semibold text-navy">By answer to &ldquo;How did you hear about us?&rdquo;</h3>
@@ -132,8 +132,9 @@ export function SourcesPanel({ report }: { report: SourcesReport }) {
           {report.totalSignups === 0 ? (
             <p className="rounded-xl bg-mist px-4 py-3">Nobody signed up in these dates.</p>
           ) : (
-            <div className="min-h-0 overflow-y-auto">
-              <table className="compact w-full">
+            // Headers and answers wrap and the columns share the card's width, so the table never scrolls sideways.
+            <div className="min-h-0 overflow-x-hidden overflow-y-auto">
+              <table className="compact w-full [&_th]:whitespace-normal [&_thead_th]:tracking-normal [&_thead_th]:max-sm:normal-case [&_td]:max-sm:px-1 [&_th]:max-sm:px-1">
                 <thead>
                   <tr>
                     <th scope="col">Answer</th>
@@ -141,7 +142,7 @@ export function SourcesPanel({ report }: { report: SourcesReport }) {
                     <th scope="col" className="num">
                       Paying
                     </th>
-                    <th scope="col" className="num">
+                    <th scope="col" className="num max-sm:hidden">
                       Conversion
                     </th>
                     <th scope="col" className="num">
@@ -155,14 +156,14 @@ export function SourcesPanel({ report }: { report: SourcesReport }) {
                 <tbody>
                   {report.rows.map((row) => (
                     <tr key={row.key}>
-                      <th scope="row" className="font-medium normal-case">
+                      <th scope="row" className="font-medium break-words normal-case">
                         {row.label}
                         {row.removed ? <span className="block text-xs font-normal text-ink/70">No longer offered</span> : null}
                       </th>
-                      <td className="min-w-32">
+                      <td className="w-[24%]">
                         <span className="flex items-center gap-2" title={`${row.signups} signups, ${percent(row.signups, report.totalSignups)} of all`}>
-                          <span className="w-6 text-right tabular-nums">{row.signups}</span>
-                          <span aria-hidden="true" className="h-2.5 flex-1 rounded-full bg-mist">
+                          <span className="w-6 shrink-0 text-right tabular-nums">{row.signups}</span>
+                          <span aria-hidden="true" className="h-2.5 min-w-0 flex-1 rounded-full bg-mist max-sm:hidden">
                             <span
                               className="block h-2.5 rounded-full bg-navy"
                               style={{
@@ -171,14 +172,14 @@ export function SourcesPanel({ report }: { report: SourcesReport }) {
                               }}
                             />
                           </span>
-                          <span className="w-9 text-right text-xs text-ink/75">{percent(row.signups, report.totalSignups)}</span>
+                          <span className="w-9 shrink-0 text-right text-xs text-ink/75 max-sm:hidden">{percent(row.signups, report.totalSignups)}</span>
                         </span>
                       </td>
                       <td className="num">{row.customers}</td>
-                      <td className="num">{percent(row.customers, row.signups)}</td>
+                      <td className="num max-sm:hidden">{percent(row.customers, row.signups)}</td>
                       <td className="num">{rands(row.revenueCents)}</td>
                       <td className="num">
-                        {row.completers} <span className="text-ink/75">({percent(row.completers, row.signups)})</span>
+                        {row.completers} <span className="text-xs text-ink/75 max-sm:hidden">({percent(row.completers, row.signups)})</span>
                       </td>
                     </tr>
                   ))}
