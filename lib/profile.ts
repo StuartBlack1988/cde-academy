@@ -535,6 +535,14 @@ export async function deleteAccount(user: AppUser, confirmation: string, origin:
       .eq("user_id", user.id),
     "Could not delete the account",
   );
+  // Course feedback: their words and testimonial go; the star ratings stay, no longer linked to anything they wrote.
+  await must(
+    admin()
+      .from("course_feedback")
+      .update({ course_comment_ciphertext: null, academy_comment_ciphertext: null, testimonial_ciphertext: null, testimonial_consent: false })
+      .eq("user_id", user.id),
+    "Could not delete the account",
+  );
   // Close the login: a new email nobody owns, and a ban so existing sessions can't refresh.
   const auth = await admin().auth.admin.updateUserById(user.id, { email: placeholder, ban_duration: "876000h" });
   if (auth.error) throw internal(auth.error);

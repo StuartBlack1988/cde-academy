@@ -9,6 +9,8 @@ import { FreeExtension } from "@/components/admin-seats";
 import { CrudPanel, DriftPanel } from "@/components/admin-crud";
 import { InviteUser } from "@/components/admin-invite";
 import { SourcesPanel, sourceRanges } from "@/components/admin-sources";
+import { CourseFeedbackPanel, type FeedbackView } from "@/components/admin-feedback";
+import { feedbackReport, type FeedbackReport } from "@/lib/feedback";
 import { ConnectionsPanel } from "@/components/admin-connections";
 import { CpdPanel } from "@/components/admin-cpd";
 import { ResetMfa } from "@/components/admin-person";
@@ -30,7 +32,7 @@ export const dynamic = "force-dynamic";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; xero?: string; run?: string; user?: string; from?: string; to?: string; q?: string }> }) {
+export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; view?: string; course?: string; xero?: string; run?: string; user?: string; from?: string; to?: string; q?: string }> }) {
   const user = await viewer();
   if (!user) redirect("/login");
   if (!user.roles.includes("admin")) redirect(user.adminPending ? "/mfa?next=/admin" : "/choose-portal");
@@ -44,9 +46,17 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   }
   // Orders and Refunds are now one Billing tab.
   if (query.tab === "orders") redirect("/admin?tab=billing");
+  // Sources is now a view of the Feedback tab.
+  if (query.tab === "sources") {
+    const next = new URLSearchParams({ tab: "feedback", view: "sources" });
+    if (query.from) next.set("from", query.from);
+    if (query.to) next.set("to", query.to);
+    redirect(`/admin?${next}`);
+  }
   if (query.tab === "refunds") redirect("/admin?tab=billing#refunds");
   const tab = query.tab ?? "courses";
   const editing = tab === "users" && query.user && uuid.test(query.user) ? query.user : null;
+  const feedbackView: FeedbackView = query.view === "course" ? "course" : "sources";
   const day = /^\d{4}-\d{2}-\d{2}$/;
   // CPD defaults to the last week, for the weekly HPCSA submission; Sources to the last 12 months.
   const today = new Date();
@@ -56,7 +66,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   const to = query.to && day.test(query.to) ? query.to : defaultRange.to;
   // Opening someone's details is recorded, so access to personal information can be traced (POPIA s 19).
   if (editing) await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "admin_viewed_person", detail: { userId: editing } }), "Audit log");
-  const [data, seats, holds, drift, crud, person, refunds, sources, reconcile, platform, cpd] = await Promise.all([
+  const [data, seats, holds, drift, crud, person, refunds, sources, reconcile, platform, cpd, feedback] = await Promise.all([
     // Only what the open tab shows: orders for Billing, people for the Users list.
     adminHome({ orders: tab === "billing", people: tab === "users" && !editing, search: query.q }),
     tab === "seats" ? adminSeats() : Promise.resolve([] as AdminSeat[]),
@@ -65,12 +75,31 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
     tab === "system" ? crudOverview() : Promise.resolve(null),
     editing ? adminUserDetail(editing) : Promise.resolve(null),
     tab === "billing" ? adminRefunds() : Promise.resolve([] as AdminRefund[]),
-    tab === "sources" ? sourcesReport(from <= to ? from : to, from <= to ? to : from) : Promise.resolve(null),
+    tab === "feedback" && feedbackView === "sources" ? sourcesReport(from <= to ? from : to, from <= to ? to : from) : Promise.resolve(null),
     tab === "billing" ? manualPaymentOptions() : Promise.resolve(null),
     tab === "billing" ? loadPlatformSettings() : Promise.resolve(null),
     tab === "cpd" ? cpdCompletions(from <= to ? from : to, from <= to ? to : from) : Promise.resolve(null as CpdRow[] | null),
+    tab === "feedback" && feedbackView === "course"
+      ? feedbackReport(from <= to ? from : to, from <= to ? to : from, query.course ?? "")
+      : Promise.resolve(null as FeedbackReport | null),
   ]);
   const courses = data.courses as AdminCourse[];
+  // The Feedback tab is a dashboard that fills the screen below the header, with no page scroll on a desktop.
+  if (tab === "feedback") {
+    return (
+      <div className="flex flex-col lg:h-dvh lg:overflow-hidden">
+        <div className="shrink-0">
+          <PortalHeader title="Admin portal" name={user.name} roles={user.roles} portal="admin" active={tab} />
+        </div>
+        <ReferralGate />
+        {/* flex-1! beats the global #main rule (flex: 1 0 auto), which would stop it shrinking to the screen. */}
+        <main id="main" className="mx-auto flex w-full max-w-6xl flex-col px-4 py-4 lg:min-h-0 lg:flex-1!">
+          {feedbackView === "sources" && sources ? <SourcesPanel report={sources} /> : null}
+          {feedbackView === "course" && feedback ? <CourseFeedbackPanel report={feedback} /> : null}
+        </main>
+      </div>
+    );
+  }
   return (
     <>
       <PortalHeader title="Admin portal" name={user.name} roles={user.roles} portal="admin" active={tab} />
@@ -189,7 +218,6 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
         {tab === "seats" && drift ? <DriftPanel drift={drift} /> : null}
         {crud ? <CrudPanel {...crud} openRunId={query.run} /> : null}
 
-        {tab === "sources" && sources ? <SourcesPanel report={sources} /> : null}
         {tab === "cpd" && cpd ? <CpdPanel rows={cpd} from={from <= to ? from : to} to={from <= to ? to : from} /> : null}
         {tab === "users" && editing ? <UserEdit detail={person} /> : null}
         {tab === "users" && !editing ? (

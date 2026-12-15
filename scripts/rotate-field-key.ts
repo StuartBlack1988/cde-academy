@@ -31,6 +31,7 @@ const COLUMNS: Record<string, string[]> = {
   lms_drift: ["name_ciphertext"],
   platform_settings: ["notification_email_ciphertext"],
   xero_connections: ["access_token_ciphertext", "refresh_token_ciphertext"],
+  course_feedback: ["course_comment_ciphertext", "academy_comment_ciphertext", "testimonial_ciphertext"],
 };
 /** Columns that may still hold plain text from before they were encrypted. */
 const MAY_BE_PLAIN = new Set(["profiles.referral_detail_ciphertext"]);

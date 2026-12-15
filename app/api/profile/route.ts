@@ -8,6 +8,8 @@ import { admin, logIfFailed } from "@/lib/db";
 import { appOrigin, jsonError, limit, viewer } from "@/lib/http";
 import { ORG_PERMISSIONS } from "@/lib/org-permissions";
 import { addReferralSource, recordReferral, removeReferralSource } from "@/lib/referrals";
+import { saveFeedback } from "@/lib/feedback";
+import { FEEDBACK_LIMITS } from "@/lib/feedback-math";
 import { authClient } from "@/lib/supabase/server";
 import {
   addRole,
@@ -56,6 +58,17 @@ const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("org-handover"), userId: z.string().uuid() }),
   z.object({ action: z.literal("accept-legal"), acceptedTerms: z.boolean(), acceptedPrivacy: z.boolean() }),
   z.object({ action: z.literal("referral"), sourceId: z.string().uuid().nullable(), detail: z.string().max(200).optional() }),
+  z.object({
+    action: z.literal("feedback"),
+    enrolmentId: z.string().uuid(),
+    skip: z.boolean().optional(),
+    courseRating: z.number().int().min(1).max(5).nullable().optional(),
+    academyRating: z.number().int().min(1).max(5).nullable().optional(),
+    courseComment: z.string().max(FEEDBACK_LIMITS.comment).optional(),
+    academyComment: z.string().max(FEEDBACK_LIMITS.comment).optional(),
+    testimonial: z.string().max(FEEDBACK_LIMITS.testimonial).optional(),
+    testimonialConsent: z.boolean().optional(),
+  }),
   z.object({ action: z.literal("referral-source-add"), label: z.string().max(60), asksDetail: z.boolean() }),
   z.object({ action: z.literal("referral-source-remove"), id: z.string().uuid() }),
   z.object({ action: z.literal("refund-admin-fee"), cents: z.number().int().min(0).max(10_000_000) }),
@@ -157,6 +170,12 @@ export async function POST(request: Request) {
       case "referral":
         await recordReferral(user.id, { sourceId: body.sourceId, detail: body.detail });
         return NextResponse.json({ message: body.sourceId ? "Thanks for letting us know." : "No problem." });
+      case "feedback": {
+        const blocked = await limit(request, `feedback:${user.id}`, 20);
+        if (blocked) return blocked;
+        await saveFeedback(user, body.enrolmentId, body);
+        return NextResponse.json({ message: body.skip ? "No problem." : "Thank you for your feedback." });
+      }
       case "referral-source-add":
         await addReferralSource(user, { label: body.label, asksDetail: body.asksDetail });
         return NextResponse.json({ message: `“${body.label.trim()}” added.` });

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { admin, logIfFailed } from "@/lib/db";
+import { internal } from "@/lib/errors";
 import { activityCookie, jsonError, limitBy, viewer } from "@/lib/http";
 import { authClient } from "@/lib/supabase/server";
 
@@ -20,7 +21,7 @@ export async function POST(request: Request) {
     const body = bodySchema.parse(await request.json());
     const supabase = await authClient();
     const { data: factors, error: listError } = await supabase.auth.mfa.listFactors();
-    if (listError) throw new Error("Could not check your sign-in methods. Try again.");
+    if (listError) throw internal(listError, "Could not check your sign-in methods. Try again.");
 
     if (body.action === "enrol") {
       if (factors.totp.length > 0) throw new Error("An authenticator app is already set up. Enter a code from it.");
@@ -29,7 +30,7 @@ export async function POST(request: Request) {
         await supabase.auth.mfa.unenroll({ factorId: factor.id });
       }
       const { data, error } = await supabase.auth.mfa.enroll({ factorType: "totp", friendlyName: "CDE Academy", issuer: "CDE Academy" });
-      if (error || !data) throw new Error("Could not start the set-up. Try again.");
+      if (error || !data) throw internal(error ?? new Error("No factor returned"), "Could not start the set-up. Try again.");
       return NextResponse.json({ factorId: data.id, qrCode: data.totp.qr_code, secret: data.totp.secret });
     }
 

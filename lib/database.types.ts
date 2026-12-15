@@ -1,6 +1,7 @@
 // Generated from the database schema. Don't edit by hand; after a migration run:
 //   npx supabase gen types typescript --local --schema public > lib/database.types.ts
 
+
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[]
 
 export type Database = {
@@ -20,6 +21,38 @@ export type Database = {
                   }
                   Relationships: [
                     
+                  ]
+                },"course_feedback": {
+                  Row: {
+                    "academy_comment_ciphertext": string | null,"academy_rating": number | null,"course_comment_ciphertext": string | null,"course_id": string,"course_rating": number | null,"created_at": string,"enrolment_id": string,"id": string,"skipped": boolean,"testimonial_ciphertext": string | null,"testimonial_consent": boolean,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "academy_comment_ciphertext"?: string | null,"academy_rating"?: number | null,"course_comment_ciphertext"?: string | null,"course_id": string,"course_rating"?: number | null,"created_at"?: string,"enrolment_id": string,"id"?: string,"skipped"?: boolean,"testimonial_ciphertext"?: string | null,"testimonial_consent"?: boolean,"user_id": string
+                  }
+                  Update: {
+                    "academy_comment_ciphertext"?: string | null,"academy_rating"?: number | null,"course_comment_ciphertext"?: string | null,"course_id"?: string,"course_rating"?: number | null,"created_at"?: string,"enrolment_id"?: string,"id"?: string,"skipped"?: boolean,"testimonial_ciphertext"?: string | null,"testimonial_consent"?: boolean,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "course_feedback_course_id_fkey"
+      columns: ["course_id"]
+isOneToOne: false
+      referencedRelation: "courses"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "course_feedback_enrolment_id_fkey"
+      columns: ["enrolment_id"]
+isOneToOne: true
+      referencedRelation: "enrolments"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "course_feedback_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
                   ]
                 },"courses": {
                   Row: {
@@ -109,14 +142,14 @@ isOneToOne: false
                   ]
                 },"enrolments": {
                   Row: {
-                    "access_ends_at": string,"access_starts_at": string,"completion_notified_at": string | null,"completed_at": string | null,"course_id": string,"first_opened_at": string | null,"id": string,"lms_access": Database["public"]['Enums']["lms_access"],"lms_enrolled_at": string | null,"lms_status": string | null,"lms_time_spent_seconds": number | null,"order_id": string | null,"organisation_id": string | null,"progress_percent": number,"progress_synced_at": string | null,"revoke_reason": Database["public"]['Enums']["revoke_reason"] | null,"source": string,"talentlms_user_id": string | null,"user_id": string
+                    "access_ends_at": string,"access_starts_at": string,"completed_at": string | null,"completion_notified_at": string | null,"course_id": string,"first_opened_at": string | null,"id": string,"lms_access": Database["public"]['Enums']["lms_access"],"lms_enrolled_at": string | null,"lms_status": string | null,"lms_time_spent_seconds": number | null,"order_id": string | null,"organisation_id": string | null,"progress_percent": number,"progress_synced_at": string | null,"revoke_reason": Database["public"]['Enums']["revoke_reason"] | null,"source": string,"talentlms_user_id": string | null,"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "access_ends_at": string,"access_starts_at": string,"completion_notified_at"?: string | null,"completed_at"?: string | null,"course_id": string,"first_opened_at"?: string | null,"id"?: string,"lms_access"?: Database["public"]['Enums']["lms_access"],"lms_enrolled_at"?: string | null,"lms_status"?: string | null,"lms_time_spent_seconds"?: number | null,"order_id"?: string | null,"organisation_id"?: string | null,"progress_percent"?: number,"progress_synced_at"?: string | null,"revoke_reason"?: Database["public"]['Enums']["revoke_reason"] | null,"source": string,"talentlms_user_id"?: string | null,"user_id": string
+                    "access_ends_at": string,"access_starts_at": string,"completed_at"?: string | null,"completion_notified_at"?: string | null,"course_id": string,"first_opened_at"?: string | null,"id"?: string,"lms_access"?: Database["public"]['Enums']["lms_access"],"lms_enrolled_at"?: string | null,"lms_status"?: string | null,"lms_time_spent_seconds"?: number | null,"order_id"?: string | null,"organisation_id"?: string | null,"progress_percent"?: number,"progress_synced_at"?: string | null,"revoke_reason"?: Database["public"]['Enums']["revoke_reason"] | null,"source": string,"talentlms_user_id"?: string | null,"user_id": string
                   }
                   Update: {
-                    "access_ends_at"?: string,"access_starts_at"?: string,"completion_notified_at"?: string | null,"completed_at"?: string | null,"course_id"?: string,"first_opened_at"?: string | null,"id"?: string,"lms_access"?: Database["public"]['Enums']["lms_access"],"lms_enrolled_at"?: string | null,"lms_status"?: string | null,"lms_time_spent_seconds"?: number | null,"order_id"?: string | null,"organisation_id"?: string | null,"progress_percent"?: number,"progress_synced_at"?: string | null,"revoke_reason"?: Database["public"]['Enums']["revoke_reason"] | null,"source"?: string,"talentlms_user_id"?: string | null,"user_id"?: string
+                    "access_ends_at"?: string,"access_starts_at"?: string,"completed_at"?: string | null,"completion_notified_at"?: string | null,"course_id"?: string,"first_opened_at"?: string | null,"id"?: string,"lms_access"?: Database["public"]['Enums']["lms_access"],"lms_enrolled_at"?: string | null,"lms_status"?: string | null,"lms_time_spent_seconds"?: number | null,"order_id"?: string | null,"organisation_id"?: string | null,"progress_percent"?: number,"progress_synced_at"?: string | null,"revoke_reason"?: Database["public"]['Enums']["revoke_reason"] | null,"source"?: string,"talentlms_user_id"?: string | null,"user_id"?: string
                   }
                   Relationships: [
                     {
@@ -291,14 +324,14 @@ isOneToOne: true
                   ]
                 },"profiles": {
                   Row: {
-                    "created_at": string,"deleted_at": string | null,"email_ciphertext": string,"email_confirmed": boolean,"email_hash": string,"hpcsa_number_ciphertext": string | null,"id": string,"name_ciphertext": string,"nursing_number_ciphertext": string | null,"pending_email_ciphertext": string | null,"pending_email_expires_at": string | null,"pending_email_hash": string | null,"pending_email_token_hash": string | null,"referral_answered_at": string | null,"referral_detail_ciphertext": string | null,"referral_label": string | null,"referral_source_id": string | null,"lms_erasure_pending": boolean,"privacy_accepted_at": string | null,"privacy_version": string | null,"terms_accepted_at": string | null,"terms_version": string | null,"username": string
+                    "created_at": string,"deleted_at": string | null,"email_ciphertext": string,"email_confirmed": boolean,"email_hash": string,"hpcsa_number_ciphertext": string | null,"id": string,"lms_erasure_pending": boolean,"name_ciphertext": string,"nursing_number_ciphertext": string | null,"pending_email_ciphertext": string | null,"pending_email_expires_at": string | null,"pending_email_hash": string | null,"pending_email_token_hash": string | null,"privacy_accepted_at": string | null,"privacy_version": string | null,"referral_answered_at": string | null,"referral_detail_ciphertext": string | null,"referral_label": string | null,"referral_source_id": string | null,"terms_accepted_at": string | null,"terms_version": string | null,"username": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"deleted_at"?: string | null,"email_ciphertext": string,"email_confirmed"?: boolean,"email_hash": string,"hpcsa_number_ciphertext"?: string | null,"id": string,"name_ciphertext": string,"nursing_number_ciphertext"?: string | null,"pending_email_ciphertext"?: string | null,"pending_email_expires_at"?: string | null,"pending_email_hash"?: string | null,"pending_email_token_hash"?: string | null,"referral_answered_at"?: string | null,"referral_detail_ciphertext"?: string | null,"referral_label"?: string | null,"referral_source_id"?: string | null,"lms_erasure_pending"?: boolean,"privacy_accepted_at"?: string | null,"privacy_version"?: string | null,"terms_accepted_at"?: string | null,"terms_version"?: string | null,"username": string
+                    "created_at"?: string,"deleted_at"?: string | null,"email_ciphertext": string,"email_confirmed"?: boolean,"email_hash": string,"hpcsa_number_ciphertext"?: string | null,"id": string,"lms_erasure_pending"?: boolean,"name_ciphertext": string,"nursing_number_ciphertext"?: string | null,"pending_email_ciphertext"?: string | null,"pending_email_expires_at"?: string | null,"pending_email_hash"?: string | null,"pending_email_token_hash"?: string | null,"privacy_accepted_at"?: string | null,"privacy_version"?: string | null,"referral_answered_at"?: string | null,"referral_detail_ciphertext"?: string | null,"referral_label"?: string | null,"referral_source_id"?: string | null,"terms_accepted_at"?: string | null,"terms_version"?: string | null,"username": string
                   }
                   Update: {
-                    "created_at"?: string,"deleted_at"?: string | null,"email_ciphertext"?: string,"email_confirmed"?: boolean,"email_hash"?: string,"hpcsa_number_ciphertext"?: string | null,"id"?: string,"name_ciphertext"?: string,"nursing_number_ciphertext"?: string | null,"pending_email_ciphertext"?: string | null,"pending_email_expires_at"?: string | null,"pending_email_hash"?: string | null,"pending_email_token_hash"?: string | null,"referral_answered_at"?: string | null,"referral_detail_ciphertext"?: string | null,"referral_label"?: string | null,"referral_source_id"?: string | null,"lms_erasure_pending"?: boolean,"privacy_accepted_at"?: string | null,"privacy_version"?: string | null,"terms_accepted_at"?: string | null,"terms_version"?: string | null,"username"?: string
+                    "created_at"?: string,"deleted_at"?: string | null,"email_ciphertext"?: string,"email_confirmed"?: boolean,"email_hash"?: string,"hpcsa_number_ciphertext"?: string | null,"id"?: string,"lms_erasure_pending"?: boolean,"name_ciphertext"?: string,"nursing_number_ciphertext"?: string | null,"pending_email_ciphertext"?: string | null,"pending_email_expires_at"?: string | null,"pending_email_hash"?: string | null,"pending_email_token_hash"?: string | null,"privacy_accepted_at"?: string | null,"privacy_version"?: string | null,"referral_answered_at"?: string | null,"referral_detail_ciphertext"?: string | null,"referral_label"?: string | null,"referral_source_id"?: string | null,"terms_accepted_at"?: string | null,"terms_version"?: string | null,"username"?: string
                   }
                   Relationships: [
                     {

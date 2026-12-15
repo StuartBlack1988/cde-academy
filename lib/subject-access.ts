@@ -26,7 +26,7 @@ const ELSEWHERE = [
 export async function personalDataExport(userId: string) {
   const user = await loadUser(userId);
   if (!user) throw new Error("That person was not found.");
-  const [{ data: profile }, { data: member }, { data: enrolments }, { data: seats }, { data: orders }, { data: refunds }, { data: audit }] = await Promise.all([
+  const [{ data: profile }, { data: member }, { data: enrolments }, { data: seats }, { data: orders }, { data: refunds }, { data: audit }, { data: feedback }] = await Promise.all([
     admin().from("profiles").select("*").eq("id", userId).single(),
     admin().from("organisation_members").select("organisation_id, permissions").eq("user_id", userId).maybeSingle(),
     admin().from("enrolments").select("*").eq("user_id", userId),
@@ -34,10 +34,16 @@ export async function personalDataExport(userId: string) {
     admin().from("orders").select("id, type, course_id, quantity, amount_cents, status, pf_payment_id, created_at").eq("payer_user_id", userId),
     admin().from("refund_requests").select("id, enrolment_id, amount_cents, status, created_at, resolved_at").eq("payer_user_id", userId),
     admin().from("audit_log").select("action, detail, created_at").eq("actor_id", userId).order("created_at", { ascending: true }),
+    admin().from("course_feedback").select("*").eq("user_id", userId),
   ]);
   const enrolmentIds = (enrolments ?? []).map((row) => row.id as string);
   const courseIds = [
-    ...new Set([...(enrolments ?? []).map((row) => row.course_id), ...(seats ?? []).map((row) => row.course_id), ...(orders ?? []).map((row) => row.course_id)]),
+    ...new Set([
+      ...(enrolments ?? []).map((row) => row.course_id),
+      ...(seats ?? []).map((row) => row.course_id),
+      ...(orders ?? []).map((row) => row.course_id),
+      ...(feedback ?? []).map((row) => row.course_id),
+    ]),
   ] as string[];
   const poolIds = [...new Set((seats ?? []).map((row) => row.seat_pool_id as string))];
   const [{ data: extensions }, { data: courses }, { data: pools }] = await Promise.all([
@@ -111,6 +117,17 @@ export async function personalDataExport(userId: string) {
       at: row.created_at,
     })),
     refunds: (refunds ?? []).map((row) => ({ amountRands: row.amount_cents / 100, status: row.status, requestedAt: row.created_at, resolvedAt: row.resolved_at })),
+    courseFeedback: (feedback ?? []).map((row) => ({
+      course: course(row.course_id),
+      skipped: row.skipped,
+      courseRating: row.course_rating,
+      courseComment: row.course_comment_ciphertext ? decryptString(row.course_comment_ciphertext) : null,
+      academyRating: row.academy_rating,
+      academyComment: row.academy_comment_ciphertext ? decryptString(row.academy_comment_ciphertext) : null,
+      testimonial: row.testimonial_ciphertext ? decryptString(row.testimonial_ciphertext) : null,
+      mayPublishTestimonial: row.testimonial_consent,
+      at: row.created_at,
+    })),
     activity: (audit ?? []).map((row) => ({ action: row.action, detail: row.detail, at: row.created_at })),
     heldElsewhere: ELSEWHERE,
   };

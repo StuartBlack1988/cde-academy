@@ -117,6 +117,12 @@ export default function PrivacyPage() {
                   <strong>&ldquo;How did you hear about us?&rdquo;:</strong> optional. Used only in totals, to see which channels work.
                 </li>
                 <li>
+                  <strong>Course feedback:</strong> optional. When you complete a course we ask once for star ratings of the course and of CDE
+                  Academy, comments and a short testimonial; you can answer any of them or skip. Our team uses them to improve the courses, and
+                  sees them with your name. We publish your testimonial, with your name, only if you tick the box that allows it, and we remove it
+                  when you ask.
+                </li>
+                <li>
                   <strong>Technical data:</strong> your IP address, and records of actions such as sign-ins, role changes, payments, refunds and
                   who opened or downloaded whose details, kept to protect accounts, stop abuse and investigate problems. Rate limits store only a
                   one-way hash of the IP address.
@@ -220,8 +226,8 @@ export default function PrivacyPage() {
                 <li>Account and course details: while your account is open.</li>
                 <li>An account whose password was never set (so it was never used) is removed after 30 days.</li>
                 <li>
-                  When you delete your account (Profile, Delete account): your name, email address, registration numbers and referral answer are
-                  removed straight away, and your TalentLMS record is anonymised.
+                  When you delete your account (Profile, Delete account): your name, email address, registration numbers, referral answer and
+                  feedback comments and testimonial are removed straight away (star ratings stay, linked to nothing that identifies you), and your TalentLMS record is anonymised.
                 </li>
                 <li>
                   Payments, invoices and refunds: five years after the transaction, as the Tax Administration Act requires. Invoices in Xero keep the
