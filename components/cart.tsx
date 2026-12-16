@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useState } from "react";
 import type { CartLineView, CartView } from "@/lib/commerce";
-import { rands } from "@/lib/format";
+import { formatTime, rands } from "@/lib/format";
+import { useConfirm } from "./confirm-dialog";
 import { useSubmit } from "@/lib/use-submit";
 import { goToPayfast } from "./pay-form";
 import { FormStatus, Notice, Segmented, Toggle } from "./ui";
@@ -27,7 +28,9 @@ export function CartScreen({
   const [separate, setSeparate] = useState(true);
   const [capacity, setCapacity] = useState<Capacity>(cart.parties.organisation ? "organisation" : "personal");
   const choosing = cart.parties.both && separate;
-  const paying = choosing ? cart.lines.filter((line) => line.capacity === capacity) : cart.lines;
+  const open = cart.lines.filter((line) => !line.payment);
+  const inPayment = cart.lines.length - open.length;
+  const paying = choosing ? open.filter((line) => line.capacity === capacity) : open;
   const payCents = paying.reduce((sum, line) => sum + (line.amountCents ?? 0), 0);
   const blocked = paying.filter((line) => line.issue || line.amountCents === null);
   const orgName = cart.organisation?.name ?? "your organisation";
@@ -43,7 +46,11 @@ export function CartScreen({
             {portals.includes("student") && portals.includes("client") ? " or " : null}
             {portals.includes("client") ? <Link href="/client?tab=seats">go to your organisation&apos;s seats</Link> : null}
             {portals.length ? "." : null}
-            {cart.lines.length ? " What's left in your cart is below." : null}
+            {inPayment
+              ? " Items marked as being paid for leave your cart once Payfast confirms the payment."
+              : open.length
+                ? " What's left in your cart is below."
+                : null}
           </p>
         </Notice>
       ) : null}
@@ -71,19 +78,21 @@ export function CartScreen({
                   orgName={orgName}
                   personName={personName}
                   showBillTo={Boolean(cart.organisation) || cart.parties.organisation}
-                  highlighted={choosing && line.capacity === capacity}
+                  highlighted={choosing && !line.payment && line.capacity === capacity}
                 />
               ))}
             </ul>
-            <dl className="grid gap-1 border-t border-line pt-3 text-right">
-              {cart.parties.both ? (
-                <>
-                  <Total label={`Invoiced to ${orgName}`} cents={cart.totals.organisationCents} />
-                  <Total label={`Invoiced to ${personName}`} cents={cart.totals.personalCents} />
-                </>
-              ) : null}
-              <Total label="Total" cents={cart.totals.totalCents} strong />
-            </dl>
+            {open.length ? (
+              <dl className="grid gap-1 border-t border-line pt-3 text-right">
+                {cart.parties.both ? (
+                  <>
+                    <Total label={`Invoiced to ${orgName}`} cents={cart.totals.organisationCents} />
+                    <Total label={`Invoiced to ${personName}`} cents={cart.totals.personalCents} />
+                  </>
+                ) : null}
+                <Total label={inPayment ? "Left to pay" : "Total"} cents={cart.totals.totalCents} strong />
+              </dl>
+            ) : null}
           </section>
 
           <section aria-labelledby="pay-heading" className="card grid gap-4">
@@ -127,6 +136,9 @@ export function CartScreen({
                       />
                     ) : null}
                   </div>
+                ) : null}
+                {inPayment && open.length === 0 ? (
+                  <Notice>A payment for everything in your cart is in progress. It leaves your cart once Payfast confirms it.</Notice>
                 ) : null}
                 {blocked.length ? (
                   <Notice tone="error">
@@ -174,6 +186,7 @@ function CartLineItem({
   highlighted: boolean;
 }) {
   const { post, busy, error } = useSubmit();
+  const { confirm, dialog } = useConfirm();
   const [quantity, setQuantity] = useState(String(line.quantity));
   const update = (change: Record<string, unknown>) => post("/api/cart", { action: "update", id: line.id, ...change }, { refresh: true });
   const organisationLine = line.lineType === "seats" || line.lineType === "org_extension" || line.lineType === "hold_extension";
@@ -196,6 +209,41 @@ function CartLineItem({
       </div>
 
       {line.issue ? <Notice tone="error">{line.issue}</Notice> : null}
+
+      {line.payment ? (
+        <div className="grid gap-2">
+          <Notice>Being paid for. This leaves your cart once Payfast confirms the payment.</Notice>
+          <p className="text-sm text-ink/80">
+            Left Payfast without paying? It can be paid for again from {formatTime(line.payment.until)}, or{" "}
+            <button
+              type="button"
+              className="border-0 bg-transparent p-0 font-semibold text-navy underline shadow-none hover:bg-transparent"
+              disabled={busy}
+              onClick={async () => {
+                const ok = await confirm({
+                  title: "Pay for this again?",
+                  body: "Only if you left Payfast without paying. Everything in that payment goes back in your cart, and if it did go through, paying again charges you twice.",
+                  confirmLabel: "I didn't pay, put it back",
+                });
+                if (ok) await post("/api/cart", { action: "release", checkoutId: line.payment!.checkoutId }, { refresh: true });
+              }}
+            >
+              put it back in your cart now
+            </button>
+            .
+          </p>
+          {dialog}
+          <FormStatus error={error} className="text-sm" />
+        </div>
+      ) : (
+      <>
+      {line.canBillToSelf ? (
+        <p>
+          <button type="button" className="secondary" disabled={busy} onClick={() => void update({ billTo: "personal" })}>
+            Invoice it to me instead
+          </button>
+        </p>
+      ) : null}
 
       <div className="flex flex-wrap items-end gap-4">
         {signedIn && line.lineType === "seats" ? (
@@ -267,6 +315,8 @@ function CartLineItem({
         </button>
       </div>
       <FormStatus error={error} className="text-sm" />
+      </>
+      )}
     </li>
   );
 }

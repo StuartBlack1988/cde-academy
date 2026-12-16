@@ -113,14 +113,15 @@ function settled(invoice: CheckoutInvoice): boolean {
 /**
  * Emails the payer one receipt for a paid checkout: every line, grouped by who it's invoiced to,
  * with every invoice attached. Sent once, when all its invoices are settled; one that stopped
- * retrying is named as to follow. Nothing for a free checkout.
+ * retrying is named as to follow. Nothing for a free checkout. Returns whether it's done with
+ * (sent, or nobody to send it to); false means not yet.
  */
-export async function sendCheckoutReceipt(checkoutId: string): Promise<void> {
+export async function sendCheckoutReceipt(checkoutId: string): Promise<boolean> {
   const { data: checkout, error } = await admin().from("checkouts").select("*").eq("id", checkoutId).single();
   if (error || !checkout) throw internal(error ?? new Error("missing"), "Checkout not found");
-  if (checkout.status !== "paid" || checkout.receipt_sent_at || checkout.amount_cents === 0) return;
+  if (checkout.status !== "paid" || checkout.receipt_sent_at || checkout.amount_cents === 0) return false;
   const invoices = await must(admin().from("checkout_invoices").select("*").eq("checkout_id", checkoutId));
-  if (!(invoices as CheckoutInvoice[]).every(settled)) return;
+  if (!(invoices as CheckoutInvoice[]).every(settled)) return false;
   // Claimed first, so a parallel worker run can't send it as well.
   const { data: claimed } = await admin()
     .from("checkouts")
@@ -128,10 +129,10 @@ export async function sendCheckoutReceipt(checkoutId: string): Promise<void> {
     .eq("id", checkoutId)
     .is("receipt_sent_at", null)
     .select("id");
-  if (!claimed?.length) return;
+  if (!claimed?.length) return false;
   try {
     const payer = await loadUser(checkout.payer_user_id);
-    if (!payer) return;
+    if (!payer) return true;
     const { data: orderRows } = await admin().from("orders").select("*").eq("checkout_id", checkoutId).order("created_at").order("id");
     const orders = (orderRows ?? []) as Order[];
     const courses = await coursesById(orders.map((order) => order.course_id));
@@ -167,6 +168,7 @@ export async function sendCheckoutReceipt(checkoutId: string): Promise<void> {
       }),
       attachments: attachments.length ? attachments : undefined,
     });
+    return true;
   } catch (sendError) {
     // Unclaimed again, so the next worker run tries once more.
     await logIfFailed(admin().from("checkouts").update({ receipt_sent_at: null }).eq("id", checkoutId), "Releasing a receipt claim");

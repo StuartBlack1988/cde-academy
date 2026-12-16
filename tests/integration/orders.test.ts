@@ -695,6 +695,69 @@ describe("order pipeline", { skip }, () => {
     assert.equal(await cart.cartCount(orgAdmin, undefined), 0);
   });
 
+  test("cart: lines being paid for can't be paid for again or changed until released; a line changed since stays after payment", async () => {
+    const { orgAdmin } = await cartBuyer();
+    const seatCourse = await makeCourse();
+    await cart.addToCart(orgAdmin, { lineType: "seats", courseId: seatCourse, quantity: 5 });
+    const first = await payCart(orgAdmin, { separate: true, capacity: "organisation" });
+    assert.match(first.fields.cancel_url, new RegExp(`/cart\\?cancelled=${first.checkoutId}$`), "Cancelling at Payfast names the payment to release");
+
+    // Back from Payfast before it confirms the payment.
+    const view = await cart.cartView(orgAdmin, undefined);
+    const line = view.lines[0];
+    assert.equal(line.payment?.checkoutId, first.checkoutId, "The line shows as being paid for");
+    assert.equal(view.totals.totalCents, 0, "and isn't in what's left to pay");
+    await assert.rejects(cart.checkoutCart(orgAdmin, { separate: true, capacity: "organisation" }, "http://localhost:3000"), /in progress/);
+    await assert.rejects(cart.addToCart(orgAdmin, { lineType: "seats", courseId: seatCourse, quantity: 5 }), /in progress/);
+    await assert.rejects(cart.updateCartLine(orgAdmin, line.id, { quantity: 10 }), /in progress/);
+    await assert.rejects(cart.removeFromCart(orgAdmin, line.id), /in progress/);
+
+    // Released (they left Payfast without paying), then changed to 10 seats.
+    await cart.releasePayment(orgAdmin, first.checkoutId);
+    assert.equal((await cart.cartView(orgAdmin, undefined)).lines[0].payment, null);
+    await cart.addToCart(orgAdmin, { lineType: "seats", courseId: seatCourse, quantity: 5 });
+    // The first payment is confirmed after all: recorded, but the changed line stays.
+    assert.equal(await check(admin().rpc("mark_checkout_paid", { p_checkout: first.checkoutId, p_pf_payment_id: `pf-hold-${run}` })), true);
+    assert.deepEqual(await check(admin().from("cart_items").select("quantity").eq("user_id", orgAdmin.id)), [{ quantity: 10 }]);
+  });
+
+  test("cart: a line that can no longer be invoiced to the organisation can be invoiced to the person", async () => {
+    const { orgAdmin } = await cartBuyer();
+    await cart.addToCart(orgAdmin, { lineType: "enrolment", courseId: await makeCourse() });
+    const lostBuying = { ...orgAdmin, orgPermissions: [] };
+    let line = (await cart.cartView(lostBuying, undefined)).lines[0];
+    assert.match(line.issue ?? "", /no longer invoice this to the organisation/);
+    assert.equal(line.canBillToSelf, true);
+    await cart.updateCartLine(lostBuying, line.id, { billTo: "personal" });
+    await assert.rejects(cart.updateCartLine(lostBuying, line.id, { billTo: "organisation" }), /can't be changed/);
+    line = (await cart.cartView(lostBuying, undefined)).lines[0];
+    assert.deepEqual([line.issue, line.capacity, line.canBillToSelf], [null, "personal", false]);
+  });
+
+  test("cart: a seat hold extension and a reinstatement for one course are separate lines", async () => {
+    const { org, orgAdmin } = await cartBuyer();
+    const course = await makeCourse();
+    const { id: productId } = await check(admin().from("products").select("id").eq("course_id", course).single());
+    const hold = (hold_action: string) => ({
+      user_id: orgAdmin.id,
+      line_type: "hold_extension" as const,
+      product_id: productId,
+      organisation_id: org,
+      bill_to_organisation_id: org,
+      hold_action,
+    });
+    await check(admin().from("cart_items").insert([hold("extend"), hold("reinstate")]).select("id"));
+    const again = await admin().from("cart_items").insert(hold("extend"));
+    assert.equal(again.error?.code, "23505", "Still one line per action");
+  });
+
+  test("cart: a signed-out visitor's full cart refuses another course", () => {
+    const full = Array.from({ length: 20 }, () => crypto.randomUUID());
+    assert.throws(() => cart.addToGuestCart(full, crypto.randomUUID()), /up to 20/);
+    assert.throws(() => cart.addToGuestCart(full.slice(1), full[1]), /already in your cart/);
+    assert.equal(cart.addToGuestCart(full.slice(1), crypto.randomUUID()).length, 20);
+  });
+
   test("cart refusals: organisation lines stay with the organisation; only an admin who may buy can invoice to it", async () => {
     const { org, orgAdmin } = await cartBuyer();
     const learner = (await loadUser(await makePerson()))!;

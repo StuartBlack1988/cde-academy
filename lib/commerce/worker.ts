@@ -189,21 +189,34 @@ export async function processInvoice(invoice: CheckoutInvoice, now: Date): Promi
 }
 
 /** Receipts for paid checkouts whose invoices are all settled; sendCheckoutReceipt checks and claims each. */
+/** How long a receipt that can't go yet waits before it's looked at again: about one worker run. */
+const RECEIPT_RECHECK_MINUTES = 10;
+
 async function sendDueReceipts(): Promise<void> {
+  const now = new Date();
   const { data } = await admin()
     .from("checkouts")
     .select("id")
     .eq("status", "paid")
     .is("receipt_sent_at", null)
     .gt("amount_cents", 0)
+    .or(`receipt_check_at.is.null,receipt_check_at.lte.${now.toISOString()}`)
+    .order("receipt_check_at", { ascending: true, nullsFirst: true })
     .order("created_at")
     .limit(50);
   for (const row of data ?? []) {
+    let done = false;
     try {
-      await sendCheckoutReceipt(row.id);
+      done = await sendCheckoutReceipt(row.id);
     } catch (error) {
-      // Unclaimed, so the next run tries again.
+      // Unclaimed, so a later run tries again.
       console.error(`Receipt for checkout ${row.id} failed`, forLog(error));
+    }
+    // Not yet (invoices still retrying, or the email failed): looked at again later, after the
+    // ones waiting behind it, so a few stuck receipts can't hold up the rest.
+    if (!done) {
+      const later = new Date(now.getTime() + RECEIPT_RECHECK_MINUTES * 60_000).toISOString();
+      await logIfFailed(admin().from("checkouts").update({ receipt_check_at: later }).eq("id", row.id), "Deferring a receipt");
     }
   }
 }

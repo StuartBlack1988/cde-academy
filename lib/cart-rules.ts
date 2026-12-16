@@ -34,6 +34,12 @@ export type Buyer = {
 };
 
 export const MAX_CART_LINES = 20;
+/**
+ * How long a started payment keeps its lines from being paid for again or changed, unless the
+ * person comes back from Payfast having cancelled, or releases it. Payfast confirms a payment
+ * within seconds; this covers someone still on its page.
+ */
+export const PAYMENT_HOLD_MINUTES = 30;
 /** Keeps one checkout to a size a person would really buy; larger orders are arranged by EFT. */
 export const MAX_SEATS_PER_ORDER = 1000;
 
@@ -51,6 +57,16 @@ export function defaultBillTo(buyer: Buyer, line: Pick<CartLine, "lineType" | "o
 /** Only a personal line can be switched, and only by someone who may invoice their organisation. */
 export function canChangeBillTo(buyer: Buyer, line: Pick<CartLine, "lineType">): boolean {
   return !isOrganisationLine(line.lineType) && buyer.canBuyForOrganisation && Boolean(buyer.organisationId);
+}
+
+/**
+ * Whether this change of who a line is invoiced to is allowed: a personal line can always be
+ * invoiced to the person themselves (the way out when they can no longer invoice their
+ * organisation); to the organisation only as canChangeBillTo allows.
+ */
+export function mayBillTo(buyer: Buyer, line: Pick<CartLine, "lineType">, to: Capacity): boolean {
+  if (isOrganisationLine(line.lineType)) return false;
+  return to === "personal" || canChangeBillTo(buyer, line);
 }
 
 /** Why a line can't be invoiced as stored (e.g. the buyer lost buy_seats or left the organisation), or null. */
@@ -81,7 +97,8 @@ const sameSet = (a: string[], b: string[]) => a.length === b.length && [...a].so
  * - Seats for a course already in the cart add to that line's quantity.
  * - An extension of an enrolment already in the cart replaces it (new months); for learners,
  *   the same set of learners on the same course.
- * - A seat hold line replaces the course's existing one (extend or reinstate).
+ * - A seat hold line replaces the course's existing one for the same action; extending and
+ *   reinstating are separate lines, as they're for different pools.
  * - A course can be in the cart once to enrol on.
  */
 export function combineLine(cart: CartLine[], line: CartLine): CartLine {
@@ -107,7 +124,7 @@ export function combineLine(cart: CartLine[], line: CartLine): CartLine {
       existing = cart.find((other) => sameOrg(other) && sameSet(other.enrolmentIds, line.enrolmentIds));
       break;
     case "hold_extension":
-      existing = cart.find(sameOrg);
+      existing = cart.find((other) => sameOrg(other) && other.holdAction === line.holdAction);
       break;
   }
   if (existing) return { ...line, id: existing.id, billToOrganisationId: existing.billToOrganisationId };
@@ -116,6 +133,28 @@ export function combineLine(cart: CartLine[], line: CartLine): CartLine {
     throw new Error(`Buy at most ${MAX_SEATS_PER_ORDER} seats at a time, or contact us for more.`);
   }
   return line;
+}
+
+/** A started payment, as far as the cart cares: which lines it's for and whether it still holds them. */
+export type OpenPayment = { checkoutId: string; cartItemIds: string[]; startedAt: string; releasedAt: string | null };
+
+/**
+ * The cart lines held by payments still open, each with its payment and when the hold ends. A
+ * payment holds its lines for PAYMENT_HOLD_MINUTES unless released; a line in two (the first
+ * released) belongs to the newer.
+ */
+export function heldLines(payments: OpenPayment[], now: Date): Map<string, { checkoutId: string; until: string }> {
+  const held = new Map<string, { checkoutId: string; until: string }>();
+  const newestFirst = [...payments].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+  for (const payment of newestFirst) {
+    if (payment.releasedAt) continue;
+    const until = Date.parse(payment.startedAt) + PAYMENT_HOLD_MINUTES * 60_000;
+    if (until <= now.getTime()) continue;
+    for (const id of payment.cartItemIds) {
+      if (!held.has(id)) held.set(id, { checkoutId: payment.checkoutId, until: new Date(until).toISOString() });
+    }
+  }
+  return held;
 }
 
 /** Which capacities the cart has lines for. The separate payments switch and capacity choice show only when it has both. */

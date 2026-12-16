@@ -1,5 +1,6 @@
 import { decryptString, encryptString } from "./crypto";
 import { admin, logIfFailed, must } from "./db";
+import { forLog } from "./redact";
 
 /** An outside service that hasn't answered by then is treated as down, so a hung call can't hold the worker. */
 const OUTBOUND_TIMEOUT_MS = 20_000;
@@ -404,7 +405,7 @@ async function addHistory(path: string, details: string, auth: Token): Promise<v
     const response = await xeroFetch(`${path}/History`, { method: "PUT", body: JSON.stringify({ HistoryRecords: [{ Details: details.slice(0, 250) }] }) }, auth);
     if (!response.ok) console.error(`Xero history note on ${path} failed (${response.status})`);
   } catch (error) {
-    console.error(`Xero history note on ${path} failed`, error instanceof Error ? error.message : String(error));
+    console.error(`Xero history note on ${path} failed`, forLog(error));
   }
 }
 
@@ -469,7 +470,6 @@ export async function exchangeXeroCode(code: string, redirectUri: string): Promi
 }
 
 
-/** A link to Xero's online copy of an invoice, which the customer can view, download as PDF or print. */
 /** An invoice as a PDF (base64), for attaching to the receipt; null if Xero doesn't give it. */
 export async function invoicePdf(invoiceId: string): Promise<string | null> {
   const auth = await token();
@@ -484,6 +484,7 @@ export async function invoicePdf(invoiceId: string): Promise<string | null> {
   return pdf.ok ? Buffer.from(await pdf.arrayBuffer()).toString("base64") : null;
 }
 
+/** A link to Xero's online copy of an invoice, which the customer can view, download as PDF or print. */
 export async function xeroOnlineInvoiceUrl(invoiceId: string): Promise<string> {
   const auth = await token();
   const response = await xeroFetch(`/Invoices/${encodeURIComponent(invoiceId)}/OnlineInvoice`, { method: "GET" }, auth);

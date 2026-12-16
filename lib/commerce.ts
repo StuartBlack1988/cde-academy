@@ -8,6 +8,7 @@ export { handleItn, orderNumber } from "./commerce/checkout";
 export {
   type AddRequest,
   addToCart,
+  addToGuestCart,
   type CartCheckout,
   cartCount,
   type CartLineView,
@@ -19,6 +20,7 @@ export {
   guestCartCookie,
   guestCartIds,
   mergeGuestCart,
+  releasePayment,
   removeFromCart,
   updateCartLine,
 } from "./commerce/cart";

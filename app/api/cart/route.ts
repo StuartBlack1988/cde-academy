@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { z } from "zod";
 import {
   addToCart,
+  addToGuestCart,
   cartCount,
   checkoutCart,
   courseIdForSlug,
@@ -10,6 +11,7 @@ import {
   guestCartCookie,
   guestCartIds,
   processQueues,
+  releasePayment,
   removeFromCart,
   updateCartLine,
 } from "@/lib/commerce";
@@ -41,6 +43,7 @@ const bodySchema = z.discriminatedUnion("action", [
     billTo: z.enum(["organisation", "personal"]).optional(),
   }),
   z.object({ action: z.literal("remove"), id: z.string().uuid() }),
+  z.object({ action: z.literal("release"), checkoutId: z.string().uuid() }),
   z.object({ action: z.literal("checkout"), separate: z.boolean().default(true), capacity: z.enum(["organisation", "personal"]).default("organisation") }),
 ]);
 
@@ -61,10 +64,8 @@ export async function POST(request: Request) {
       if (body.action === "add" && body.lineType === "enrolment") {
         const { data: product } = await admin().from("products").select("id, courses!inner(published)").eq("course_id", body.courseId).maybeSingle();
         if (!product || !(product.courses as unknown as { published: boolean }).published) throw new Error("This course isn't available to buy.");
-        const ids = guestCartIds(guestCookie);
-        if (ids.includes(product.id)) throw new Error("This course is already in your cart.");
-        const next = [...ids, product.id];
-        const response = NextResponse.json({ count: guestCartIds(guestCartCookie(next)).length, message: "Added to your cart." });
+        const next = addToGuestCart(guestCartIds(guestCookie), product.id);
+        const response = NextResponse.json({ count: next.length, message: "Added to your cart." });
         response.cookies.set(GUEST_CART_COOKIE, guestCartCookie(next), COOKIE_OPTIONS);
         return response;
       }
@@ -95,6 +96,9 @@ export async function POST(request: Request) {
       case "remove":
         await removeFromCart(user, body.id);
         return NextResponse.json({ count: await cartCount(user, undefined) });
+      case "release":
+        await releasePayment(user, body.checkoutId);
+        return NextResponse.json({ ok: true });
       case "checkout": {
         const blockedPay = await limit(request, "checkout", 20);
         if (blockedPay) return blockedPay;

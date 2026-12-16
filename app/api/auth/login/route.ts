@@ -57,7 +57,7 @@ export async function POST(request: Request) {
       const { data: level } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
       mfa = level?.nextLevel === "aal2" ? "verify" : "enrol";
     }
-    // Courses put in the cart before logging in join the person's cart.
+    // Courses put in the cart before logging in join the person's cart (never throws).
     const guestCart = (await cookies()).get(GUEST_CART_COOKIE)?.value;
     if (guestCart) {
       const user = await loadUser(account.id);

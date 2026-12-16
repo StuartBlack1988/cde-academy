@@ -9,10 +9,13 @@ import {
   combineLine,
   defaultBillTo,
   guestLinesToAdd,
+  heldLines,
   invoiceGroups,
   linesToPay,
   MAX_CART_LINES,
   MAX_SEATS_PER_ORDER,
+  mayBillTo,
+  PAYMENT_HOLD_MINUTES,
   readGuestCart,
   signGuestCart,
 } from "../lib/cart-rules.ts";
@@ -67,11 +70,12 @@ describe("cart: adding lines", () => {
     assert.equal(others.id, undefined);
   });
 
-  it("keeps one seat hold line per course, switching between extend and reinstate", () => {
-    const cart = [line({ id: "line-1", lineType: "hold_extension", organisationId: ORG, billToOrganisationId: ORG, holdAction: "extend" })];
-    const again = combineLine(cart, line({ lineType: "hold_extension", organisationId: ORG, billToOrganisationId: ORG, holdAction: "reinstate" }));
-    assert.equal(again.id, "line-1");
-    assert.equal(again.holdAction, "reinstate");
+  it("keeps a seat hold extension and a reinstatement for one course as separate lines", () => {
+    const hold = (holdAction: "extend" | "reinstate", id?: string) =>
+      line({ id, lineType: "hold_extension", organisationId: ORG, billToOrganisationId: ORG, holdAction });
+    const cart = [hold("extend", "line-1")];
+    assert.equal(combineLine(cart, hold("reinstate")).id, undefined, "Reinstating is a line of its own");
+    assert.equal(combineLine(cart, hold("extend")).id, "line-1", "Extending again is the same line");
   });
 
   it("holds at most MAX_CART_LINES lines, but a line that joins another still fits", () => {
@@ -81,7 +85,46 @@ describe("cart: adding lines", () => {
   });
 });
 
+describe("cart: payments in progress", () => {
+  const now = new Date("2026-12-16T10:00:00Z");
+  const minutesAgo = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString();
+
+  it("holds a payment's lines until it's released or PAYMENT_HOLD_MINUTES pass", () => {
+    const held = heldLines(
+      [
+        { checkoutId: "open", cartItemIds: ["a", "b"], startedAt: minutesAgo(5), releasedAt: null },
+        { checkoutId: "released", cartItemIds: ["c"], startedAt: minutesAgo(5), releasedAt: minutesAgo(1) },
+        { checkoutId: "old", cartItemIds: ["d"], startedAt: minutesAgo(PAYMENT_HOLD_MINUTES + 1), releasedAt: null },
+      ],
+      now,
+    );
+    assert.deepEqual([...held.keys()].sort(), ["a", "b"]);
+    assert.equal(held.get("a")?.checkoutId, "open");
+    assert.equal(held.get("a")?.until, new Date(now.getTime() + (PAYMENT_HOLD_MINUTES - 5) * 60_000).toISOString());
+  });
+
+  it("gives a line in two open payments to the newer", () => {
+    const held = heldLines(
+      [
+        { checkoutId: "first", cartItemIds: ["a"], startedAt: minutesAgo(10), releasedAt: null },
+        { checkoutId: "second", cartItemIds: ["a"], startedAt: minutesAgo(2), releasedAt: null },
+      ],
+      now,
+    );
+    assert.equal(held.get("a")?.checkoutId, "second");
+  });
+});
+
 describe("cart: who each line is invoiced to", () => {
+  it("always lets a personal line be invoiced to the person, but never moves an organisation line", () => {
+    for (const buyer of [orgAdmin, learner, memberWithoutBuying]) {
+      assert.equal(mayBillTo(buyer, { lineType: "enrolment" }, "personal"), true);
+      assert.equal(mayBillTo(buyer, { lineType: "seats" }, "personal"), false);
+    }
+    assert.equal(mayBillTo(orgAdmin, { lineType: "enrolment" }, "organisation"), true);
+    assert.equal(mayBillTo(memberWithoutBuying, { lineType: "enrolment" }, "organisation"), false);
+  });
+
   it("invoices organisation lines to their organisation, always", () => {
     for (const lineType of ["seats", "org_extension", "hold_extension"] as const) {
       assert.equal(defaultBillTo(orgAdmin, { lineType, organisationId: ORG }), ORG);

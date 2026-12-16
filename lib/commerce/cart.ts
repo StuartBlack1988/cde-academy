@@ -16,16 +16,20 @@ import {
   combineLine,
   defaultBillTo,
   guestLinesToAdd,
+  heldLines,
   type HoldAction,
   isOrganisationLine,
   type LineType,
   linesToPay,
+  MAX_CART_LINES,
+  mayBillTo,
+  PAYMENT_HOLD_MINUTES,
   readGuestCart,
   signGuestCart,
 } from "../cart-rules";
 import { signingKey } from "../crypto";
 import { admin } from "../db";
-import { InternalError, internal } from "../errors";
+import { forLog, InternalError, internal } from "../errors";
 import { payfastProcessUrl, type PayfastFields } from "../payfast";
 import { checkoutFields } from "./checkout";
 import { priceLine, type PricedLine } from "./pricing";
@@ -73,6 +77,45 @@ async function storedLines(userId: string): Promise<StoredLine[]> {
   }));
 }
 
+/** The person's lines held by a payment still open (see heldLines), by line id. */
+async function paymentHolds(userId: string): Promise<Map<string, { checkoutId: string; until: string }>> {
+  const since = new Date(Date.now() - PAYMENT_HOLD_MINUTES * 60_000).toISOString();
+  const { data, error } = await admin()
+    .from("checkouts")
+    .select("id, cart_item_ids, created_at, cart_released_at")
+    .eq("payer_user_id", userId)
+    .eq("status", "pending")
+    .is("cart_released_at", null)
+    .gt("created_at", since);
+  if (error) throw internal(error, "Could not load your cart.");
+  return heldLines(
+    (data ?? []).map((row) => ({ checkoutId: row.id, cartItemIds: row.cart_item_ids, startedAt: row.created_at, releasedAt: row.cart_released_at })),
+    new Date(),
+  );
+}
+
+const IN_PAYMENT = "A payment for this is in progress. It leaves your cart once Payfast confirms it.";
+
+async function assertNotHeld(userId: string, lineId: string): Promise<void> {
+  if ((await paymentHolds(userId)).has(lineId)) throw new Error(IN_PAYMENT);
+}
+
+/**
+ * Lets a person pay again for lines held by a payment they didn't finish (they came back from
+ * Payfast having cancelled, or say they left without paying). The payment itself stays open:
+ * if Payfast does confirm it later, it's still recorded.
+ */
+export async function releasePayment(user: AppUser, checkoutId: string): Promise<void> {
+  const { error } = await admin()
+    .from("checkouts")
+    .update({ cart_released_at: new Date().toISOString() })
+    .eq("id", checkoutId)
+    .eq("payer_user_id", user.id)
+    .eq("status", "pending")
+    .is("cart_released_at", null);
+  if (error) throw internal(error, "Could not update your cart.");
+}
+
 /** How many lines the cart holds, for the header. */
 export async function cartCount(user: AppUser | null, guestCookie: string | undefined): Promise<number> {
   if (!user) return guestCartIds(guestCookie).length;
@@ -117,6 +160,10 @@ export type CartLineView = {
   billToOrganisationId: string | null;
   capacity: Capacity;
   canChangeBillTo: boolean;
+  /** The issue is that it can no longer be invoiced to the organisation: it can be invoiced to the person instead. */
+  canBillToSelf: boolean;
+  /** A payment for this line is open: it can't be paid for again or changed until then. */
+  payment: { checkoutId: string; until: string } | null;
 };
 
 export type CartView = {
@@ -126,6 +173,7 @@ export type CartView = {
   /** The buyer's organisation, when they may invoice it. */
   organisation: { id: string; name: string } | null;
   lines: CartLineView[];
+  /** Of the lines that can be paid for now (not those in an open payment). */
   parties: { organisation: boolean; personal: boolean; both: boolean };
   totals: { organisationCents: number; personalCents: number; totalCents: number };
 };
@@ -148,6 +196,8 @@ function view(line: Pick<CartLine, "lineType" | "quantity" | "months" | "enrolme
     billToOrganisationId: line.billToOrganisationId,
     capacity: capacityOf(line),
     canChangeBillTo: false,
+    canBillToSelf: false,
+    payment: null,
     ...extra,
   };
 }
@@ -205,19 +255,23 @@ export async function cartView(user: AppUser | null, guestCookie: string | undef
   }
 
   const buyer = buyerOf(user);
-  const stored = await storedLines(user.id);
+  const [stored, holds] = await Promise.all([storedLines(user.id), paymentHolds(user.id)]);
   const lines: CartLineView[] = [];
   for (const line of stored) {
-    const changeable = canChangeBillTo(buyer, line);
-    const billIssue = billToIssue(buyer, line);
+    const payment = holds.get(line.id) ?? null;
+    // A line being paid for can't be changed, so it shows no choices or problems until then.
+    const changeable = !payment && canChangeBillTo(buyer, line);
+    const billIssue = payment ? null : billToIssue(buyer, line);
+    const canBillToSelf = Boolean(billIssue) && !isOrganisationLine(line.lineType) && line.billToOrganisationId !== null;
     try {
-      const priced = await priceLine(user, requestFor(billIssue && !isOrganisationLine(line.lineType) ? { ...line, billToOrganisationId: null } : line));
-      lines.push(view(line, line.id, { ...pricedView(priced), canChangeBillTo: changeable, issue: billIssue }));
+      const priced = await priceLine(user, requestFor(canBillToSelf ? { ...line, billToOrganisationId: null } : line));
+      lines.push(view(line, line.id, { ...pricedView(priced), canChangeBillTo: changeable, canBillToSelf, issue: billIssue, payment }));
     } catch (error) {
-      if (error instanceof InternalError) console.error("Pricing a cart line failed", error.message);
-      lines.push(view(line, line.id, { canChangeBillTo: changeable, issue: billIssue ?? issueOf(error) }));
+      if (error instanceof InternalError) console.error("Pricing a cart line failed", forLog(error));
+      lines.push(view(line, line.id, { canChangeBillTo: changeable, canBillToSelf, issue: payment ? null : (billIssue ?? issueOf(error)), payment }));
     }
   }
+  const payable = lines.filter((line) => !line.payment);
   let organisation: CartView["organisation"] = null;
   if (buyer.canBuyForOrganisation && buyer.organisationId) {
     const { data } = await admin().from("organisations").select("id, name").eq("id", buyer.organisationId).maybeSingle();
@@ -229,8 +283,8 @@ export async function cartView(user: AppUser | null, guestCookie: string | undef
     buyerName: user.name,
     organisation,
     lines,
-    parties: cartParties(lines),
-    totals: totals(lines),
+    parties: cartParties(payable),
+    totals: totals(payable),
   };
 }
 
@@ -281,6 +335,7 @@ export async function addToCart(user: AppUser, request: AddRequest): Promise<num
   draft.billToOrganisationId = defaultBillTo(buyer, draft);
   const stored = await storedLines(user.id);
   const line = combineLine(stored, draft);
+  if (line.id) await assertNotHeld(user.id, line.id);
   // Checked as the line will be stored, e.g. the seats added together.
   const priced = await priceLine(user, requestFor({ ...line, courseId: request.courseId }));
   if (lineType === "hold_extension" && priced.line.amount_cents === 0) {
@@ -293,7 +348,6 @@ export async function addToCart(user: AppUser, request: AddRequest): Promise<num
     months: line.months,
     enrolment_ids: line.enrolmentIds,
     hold_action: line.holdAction,
-    updated_at: new Date().toISOString(),
   };
   const { error } = line.id
     ? await admin().from("cart_items").update(row).eq("id", line.id).eq("user_id", user.id)
@@ -318,6 +372,7 @@ export async function updateCartLine(
   change: { quantity?: number; months?: number; billTo?: Capacity },
 ): Promise<void> {
   const line = await ownLine(user, id);
+  await assertNotHeld(user.id, id);
   const next = { ...line };
   if (change.quantity !== undefined) {
     if (line.lineType !== "seats") throw new Error("Only seats have a number to change.");
@@ -329,45 +384,58 @@ export async function updateCartLine(
   }
   if (change.billTo !== undefined) {
     const buyer = buyerOf(user);
-    if (!canChangeBillTo(buyer, line)) throw new Error("Who this is invoiced to can't be changed.");
+    if (!mayBillTo(buyer, line, change.billTo)) throw new Error("Who this is invoiced to can't be changed.");
     next.billToOrganisationId = change.billTo === "organisation" ? buyer.organisationId : null;
   }
   // Refuses a quantity, months or invoice choice the person may not have.
   await priceLine(user, requestFor(next));
   const { error } = await admin()
     .from("cart_items")
-    .update({ quantity: next.quantity, months: next.months, bill_to_organisation_id: next.billToOrganisationId, updated_at: new Date().toISOString() })
+    .update({ quantity: next.quantity, months: next.months, bill_to_organisation_id: next.billToOrganisationId })
     .eq("id", id)
     .eq("user_id", user.id);
   if (error) throw internal(error, "Could not update your cart.");
 }
 
 export async function removeFromCart(user: AppUser, id: string): Promise<void> {
+  await assertNotHeld(user.id, id);
   const { error } = await admin().from("cart_items").delete().eq("id", id).eq("user_id", user.id);
   if (error) throw internal(error, "Could not update your cart.");
 }
 
 /**
- * Moves a signed-out visitor's courses into their cart once they log in. Courses already in
- * the cart are skipped; a course they can't buy is still added, and the cart says why.
+ * Moves a signed-out visitor's courses into their cart once they're signed in (logging in,
+ * setting a password at registration, accepting a seat). Courses already in the cart are
+ * skipped; a course they can't buy is still added, and the cart says why. Never throws: the
+ * guest cart is a convenience, and losing it must not stop the person signing in.
  */
 export async function mergeGuestCart(user: AppUser, guestCookie: string | undefined): Promise<void> {
-  const ids = guestCartIds(guestCookie);
-  if (ids.length === 0) return;
-  const stored = await storedLines(user.id);
-  const add = guestLinesToAdd(stored, ids);
-  const { data: products } = add.length ? await admin().from("products").select("id").in("id", add).eq("kind", "course") : { data: [] };
-  const known = new Set((products ?? []).map((row) => row.id));
-  const billTo = defaultBillTo(buyerOf(user), { lineType: "enrolment", organisationId: null });
-  const rows = add
-    .filter((id) => known.has(id))
-    .map((productId) => ({ user_id: user.id, line_type: "enrolment" as const, product_id: productId, bill_to_organisation_id: billTo }));
-  for (const row of rows) {
-    const { error } = await admin().from("cart_items").insert(row);
-    // Already there (a second log-in racing this one) is fine. The guest cart is a convenience:
-    // losing it must not stop the person logging in.
-    if (error && error.code !== "23505") console.error("Merging a guest cart failed", error.message);
+  try {
+    const ids = guestCartIds(guestCookie);
+    if (ids.length === 0) return;
+    const stored = await storedLines(user.id);
+    const add = guestLinesToAdd(stored, ids);
+    const { data: products } = add.length ? await admin().from("products").select("id").in("id", add).eq("kind", "course") : { data: [] };
+    const known = new Set((products ?? []).map((row) => row.id));
+    const billTo = defaultBillTo(buyerOf(user), { lineType: "enrolment", organisationId: null });
+    const rows = add
+      .filter((id) => known.has(id))
+      .map((productId) => ({ user_id: user.id, line_type: "enrolment" as const, product_id: productId, bill_to_organisation_id: billTo }));
+    for (const row of rows) {
+      const { error } = await admin().from("cart_items").insert(row);
+      // Already there (a second sign-in racing this one) is fine.
+      if (error && error.code !== "23505") console.error("Merging a guest cart failed", forLog(error));
+    }
+  } catch (error) {
+    console.error("Merging a guest cart failed", forLog(error));
   }
+}
+
+/** A signed-out visitor's cart with one more course; refused when it's full, as a signed-in cart is. */
+export function addToGuestCart(ids: string[], productId: string): string[] {
+  if (ids.includes(productId)) throw new Error("This course is already in your cart.");
+  if (ids.length >= MAX_CART_LINES) throw new Error(`Your cart holds up to ${MAX_CART_LINES} items. Remove some first.`);
+  return [...ids, productId];
 }
 
 export type CartCheckout = { free: true } | { free: false; url: string; fields: PayfastFields };
@@ -380,7 +448,11 @@ export type CartCheckout = { free: true } | { free: false; url: string; fields: 
 export async function checkoutCart(user: AppUser, choice: { separate: boolean; capacity: Capacity }, origin: string): Promise<CartCheckout> {
   if (!user.emailConfirmed) throw new Error("Confirm your email before paying. Use the link we sent you.");
   const buyer = buyerOf(user);
-  const chosen = linesToPay(await storedLines(user.id), choice);
+  const [stored, holds] = await Promise.all([storedLines(user.id), paymentHolds(user.id)]);
+  // Lines already in an open payment can't be paid for again (see releasePayment).
+  const open = stored.filter((line) => !holds.has(line.id));
+  if (stored.length > 0 && open.length === 0) throw new Error("A payment for everything in your cart is in progress. It leaves your cart once Payfast confirms it.");
+  const chosen = linesToPay(open, choice);
   const priced: PricedLine[] = [];
   for (const line of chosen) {
     const billIssue = billToIssue(buyer, line);
@@ -408,10 +480,10 @@ export async function checkoutCart(user: AppUser, choice: { separate: boolean; c
   );
   if (free) {
     const { error } = await admin().from("cart_items").delete().in("id", chosen.map((line) => line.id)).eq("user_id", user.id);
-    if (error) console.error("Clearing a free checkout from the cart failed", error.message);
+    if (error) console.error("Clearing a free checkout from the cart failed", forLog(error));
     return { free: true };
   }
   const descriptions = priced.map((line) => line.description);
-  const fields = checkoutFields(checkout, descriptions, user, origin, { returnPath: "/cart?paid=1", cancelPath: "/cart?cancelled=1" });
+  const fields = checkoutFields(checkout, descriptions, user, origin, { returnPath: "/cart?paid=1", cancelPath: `/cart?cancelled=${checkout.checkoutId}` });
   return { free: false, url: payfastProcessUrl(), fields };
 }

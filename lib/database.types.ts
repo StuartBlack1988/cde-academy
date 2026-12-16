@@ -85,14 +85,14 @@ isOneToOne: false
                   ]
                 },"checkouts": {
                   Row: {
-                    "amount_cents": number,"cart_item_ids": (string)[],"created_at": string,"id": string,"payer_user_id": string,"pf_payment_id": string | null,"receipt_sent_at": string | null,"status": Database["public"]['Enums']["order_status"]
+                    "amount_cents": number,"cart_item_ids": (string)[],"cart_released_at": string | null,"created_at": string,"id": string,"payer_user_id": string,"pf_payment_id": string | null,"receipt_check_at": string | null,"receipt_sent_at": string | null,"status": Database["public"]['Enums']["order_status"]
                   }
                   ComputedFields: never
                   Insert: {
-                    "amount_cents": number,"cart_item_ids"?: (string)[],"created_at"?: string,"id"?: string,"payer_user_id": string,"pf_payment_id"?: string | null,"receipt_sent_at"?: string | null,"status"?: Database["public"]['Enums']["order_status"]
+                    "amount_cents": number,"cart_item_ids"?: (string)[],"cart_released_at"?: string | null,"created_at"?: string,"id"?: string,"payer_user_id": string,"pf_payment_id"?: string | null,"receipt_check_at"?: string | null,"receipt_sent_at"?: string | null,"status"?: Database["public"]['Enums']["order_status"]
                   }
                   Update: {
-                    "amount_cents"?: number,"cart_item_ids"?: (string)[],"created_at"?: string,"id"?: string,"payer_user_id"?: string,"pf_payment_id"?: string | null,"receipt_sent_at"?: string | null,"status"?: Database["public"]['Enums']["order_status"]
+                    "amount_cents"?: number,"cart_item_ids"?: (string)[],"cart_released_at"?: string | null,"created_at"?: string,"id"?: string,"payer_user_id"?: string,"pf_payment_id"?: string | null,"receipt_check_at"?: string | null,"receipt_sent_at"?: string | null,"status"?: Database["public"]['Enums']["order_status"]
                   }
                   Relationships: [
                     {
