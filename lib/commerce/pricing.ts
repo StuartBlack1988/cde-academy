@@ -3,6 +3,7 @@
  * order line to create, with its price. Used to show the cart and again at checkout, so the
  * price paid is always worked out here, never in the browser.
  */
+import { isOrganisationLine, type LineType, MAX_SEATS_PER_ORDER } from "../cart-rules";
 import { accessLapsed, canExtend, enrolledMessage, enrolmentBlock } from "../access";
 import { type AppUser, assertOrgPermission } from "../accounts";
 import { emailHash } from "../crypto";
@@ -12,10 +13,7 @@ import { extendablePools } from "./holds";
 import { ownIndividualEnrolment } from "./learners";
 import { type CheckoutLine, type Course, type Enrolment, enrolmentFor, type Order, plural, settings, snapshot } from "./shared";
 
-/** Keeps one checkout to a size a person would really buy; larger orders are arranged by EFT. */
-export const MAX_SEATS_PER_ORDER = 1000;
-
-export type LineType = DbEnum<"cart_line_type">;
+export { isOrganisationLine, MAX_SEATS_PER_ORDER };
 
 /** One thing to buy, as a cart holds it. */
 export type LineRequest = {
@@ -37,11 +35,6 @@ export type PricedLine = {
   /** What the line is, for the cart, Payfast and the invoice. */
   description: string;
 };
-
-/** Seats, learner extensions and seat holds are bought by an organisation and always invoiced to it. */
-export function isOrganisationLine(lineType: LineType): boolean {
-  return lineType === "seats" || lineType === "org_extension" || lineType === "hold_extension";
-}
 
 const ORDER_TYPE: Record<LineType, DbEnum<"order_type">> = {
   enrolment: "individual_enrolment",

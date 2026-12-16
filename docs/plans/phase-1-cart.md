@@ -303,7 +303,7 @@ No DB calls or `@/` imports, like `lib/access.ts`:
 1. Migration 032 + types; move invoicing to `checkout_invoices`; every existing payment flow creates a one-line checkout with one invoice. **Ship on its own**: no change users can see; the integration tests prove it. *Done.*
 2. Migration 033 + types; products backfill; every course has a product. *Done.*
 3. `lib/commerce/pricing.ts` (`priceLine`, extracted from `createCheckout` and `holdExtensionCheckout`); the existing buttons keep working through it. *Done.*
-4. `lib/cart-rules.ts` + unit tests.
+4. `lib/cart-rules.ts` + unit tests. *Done.*
 5. `lib/commerce/cart.ts`, `/api/cart`, the `/cart` page (per-line invoiced-to choice, separate payments switch, capacity choice), the header link, guest cart merge.
 6. Switch every pay button to Add to cart; remove `/api/checkout`, `createCheckout` and `holdExtensionCheckout`; receipt email; Billing by checkout and invoice.
 7. Admin Products tab and redirect.
