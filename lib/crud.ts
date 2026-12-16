@@ -141,7 +141,7 @@ async function syncAllCourses(run: RunHandle, counts: Counts, renew: () => Promi
   for (const course of courses) {
     await renew();
     if (!course.talentlms_course_id) {
-      await courseFailed(course, "has open enrolments but no TalentLMS course id. Add it on the Courses tab.");
+      await courseFailed(course, "has open enrolments but no TalentLMS course id. Add it on the Products tab.");
       continue;
     }
     let roster;

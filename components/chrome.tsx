@@ -94,7 +94,7 @@ const labels: Record<Role, string> = { admin: "Admin", client: "Organisation", s
 type Portal = "student" | "client" | "admin";
 
 // Portals whose sections are separate tabs (?tab=…), and the tab shown when none is chosen.
-const defaultTab: Partial<Record<Portal, string>> = { admin: "courses", student: "my-courses", client: "seats" };
+const defaultTab: Partial<Record<Portal, string>> = { admin: "products", student: "my-courses", client: "seats" };
 
 const portalLinks: Record<Portal, [string, string][]> = {
   client: [
@@ -103,7 +103,7 @@ const portalLinks: Record<Portal, [string, string][]> = {
     ["?tab=billing", "Billing"],
   ],
   admin: [
-    ["?tab=courses", "Courses"],
+    ["?tab=products", "Products"],
     ["?tab=seats", "Seats"],
     ["?tab=users", "Users"],
     ["?tab=billing", "Billing"],

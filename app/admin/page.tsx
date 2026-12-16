@@ -56,7 +56,9 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
     redirect(`/admin?${next}`);
   }
   if (query.tab === "refunds") redirect("/admin?tab=billing#refunds");
-  const tab = query.tab ?? "courses";
+  // Courses is now the first view of the Products tab.
+  if (query.tab === "courses") redirect("/admin?tab=products");
+  const tab = query.tab ?? "products";
   const editing = tab === "users" && query.user && uuid.test(query.user) ? query.user : null;
   const feedbackView: FeedbackView = query.view === "course" ? "course" : "sources";
   const day = /^\d{4}-\d{2}-\d{2}$/;
@@ -114,7 +116,8 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       <PortalHeader title="Admin portal" name={user.name} roles={user.roles} portal="admin" active={tab} />
       <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
-        {tab === "courses" ? <CoursesPanel courses={courses} /> : null}
+        {/* Downloads (phase 2) and webinars (phase 3) join Courses here, as views of this tab. */}
+        {tab === "products" ? <CoursesPanel courses={courses} /> : null}
         {tab === "system" ? (
           // Streams in when the outside services answer, so the rest of the tab doesn't wait for them.
           <Suspense fallback={<ConnectionsLoading />}>

@@ -306,7 +306,7 @@ No DB calls or `@/` imports, like `lib/access.ts`:
 4. `lib/cart-rules.ts` + unit tests. *Done.*
 5. `lib/commerce/cart.ts`, `/api/cart`, the `/cart` page (per-line invoiced-to choice, separate payments switch, capacity choice), the header link, guest cart merge. *Done.*
 6. Switch every pay button to Add to cart; remove `/api/checkout`, `createCheckout` and `holdExtensionCheckout`; receipt email; Billing by checkout and invoice. *Done.*
-7. Admin Products tab and redirect.
+7. Admin Products tab and redirect. *Done.* (The tab shows the Courses view directly: a Switcher with one view would be a tab list of one, so it comes with downloads in phase 2.)
 8. Integration tests 1–14; Payfast sandbox run; update CLAUDE.md (order pipeline: checkouts group orders, invoices per party in `checkout_invoices`, every payment through the cart, `/cart` and `/api/cart` public, retention of cart items).
 
 ## Done when
