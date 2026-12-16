@@ -3,7 +3,7 @@
  * Split by area into lib/commerce/*; import from here ("@/lib/commerce") outside the folder.
  */
 export { type Landing, type Enrolment, snapshot, extensionOpen, assertRole } from "./commerce/shared";
-export { listPublishedCourses, getPublishedCourse, refundAdminFeeCents, saveRefundAdminFee, refundsEnabled, saveRefundsEnabled, type CourseInput, createCourse, saveCourse, saveSettings } from "./commerce/catalog";
+export { listPublishedCourses, getPublishedCourse, refundAdminFeeCents, saveRefundAdminFee, refundsEnabled, saveRefundsEnabled, refundMaxProgressPercent, saveRefundMaxProgress, type CourseInput, createCourse, saveCourse, saveSettings } from "./commerce/catalog";
 export { handleItn, orderNumber } from "./commerce/checkout";
 export {
   type AddRequest,

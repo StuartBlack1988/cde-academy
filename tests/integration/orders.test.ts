@@ -105,7 +105,7 @@ const { priceLine } = await import("../../lib/commerce/pricing.ts");
 const cart = await import("../../lib/commerce/cart.ts");
 const { sendCheckoutReceipt } = await import("../../lib/commerce/invoicing.ts");
 const { handleItn } = await import("../../lib/commerce/checkout.ts");
-const { decideRefund, requestRefund } = await import("../../lib/commerce/refunds.ts");
+const { decideRefund, refundOffer, requestRefund } = await import("../../lib/commerce/refunds.ts");
 const { freeHoldAction } = await import("../../lib/commerce/holds.ts");
 const { payfastItnSignature } = await import("../../lib/payfast.ts");
 const { purgeStaleCartItems } = await import("../../lib/purge.ts");
@@ -722,6 +722,63 @@ describe("order pipeline", { skip }, () => {
     const quote = await requestRefund(orgAdmin, enrolmentId, "http://localhost:3000");
     assert.ok(quote.refundableCents > 0, "Back on, it can be requested");
     await admin().from("refund_requests").delete().eq("enrolment_id", enrolmentId);
+  });
+
+  test("progress above the refund limit: no refund is offered and requests are refused; at the limit it can be asked for", async () => {
+    const { orgAdmin, enrolmentId } = await refundablePurchase("limit");
+    const enrolment = async () => (await check(admin().from("enrolments").select("*").eq("id", enrolmentId).single())) as never;
+    await check(admin().from("enrolments").update({ progress_percent: 31 }).eq("id", enrolmentId).select("id"));
+    await check(admin().from("platform_settings").update({ refund_max_progress_percent: 30 }).eq("id", 1).select("id"));
+    try {
+      assert.deepEqual(await refundOffer(orgAdmin, await enrolment()), { canRefund: false, refundStatus: null, refundLimitPercent: 30 });
+      await assert.rejects(requestRefund(orgAdmin, enrolmentId, "http://localhost:3000"), /more than 30%/);
+      const { data } = await admin().from("refund_requests").select("id").eq("enrolment_id", enrolmentId);
+      assert.deepEqual(data, [], "No request was made");
+
+      await check(admin().from("enrolments").update({ progress_percent: 30 }).eq("id", enrolmentId).select("id"));
+      assert.equal((await refundOffer(orgAdmin, await enrolment())).canRefund, true, "Exactly at the limit is still allowed");
+      const quote = await requestRefund(orgAdmin, enrolmentId, "http://localhost:3000");
+      assert.ok(quote.refundableCents > 0);
+      // Judged only when asked: progress after the request doesn't undo it.
+      await check(admin().from("enrolments").update({ progress_percent: 80 }).eq("id", enrolmentId).select("id"));
+      const request = await check(admin().from("refund_requests").select("id").eq("enrolment_id", enrolmentId).single());
+      await decideRefund({ ...orgAdmin, roles: ["admin"] }, request.id, "process");
+      assert.equal((await check(admin().from("refund_requests").select("status").eq("id", request.id).single())).status, "processed");
+    } finally {
+      await admin().from("platform_settings").update({ refund_max_progress_percent: 100 }).eq("id", 1);
+      await admin().from("refund_requests").delete().eq("enrolment_id", enrolmentId);
+    }
+  });
+
+  test("a refunded course can be bought again, as a new enrolment that leaves the refunded one as it was", async () => {
+    const { orgAdmin, enrolmentId } = await refundablePurchase("rebuy");
+    await requestRefund(orgAdmin, enrolmentId, "http://localhost:3000");
+    const request = await check(admin().from("refund_requests").select("id").eq("enrolment_id", enrolmentId).single());
+    try {
+      await decideRefund({ ...orgAdmin, roles: ["admin"] }, request.id, "process");
+      const old = await check(admin().from("enrolments").select("course_id, revoke_reason, lms_access").eq("id", enrolmentId).single());
+      assert.deepEqual([old.revoke_reason, old.lms_access], ["refunded", "revoked"]);
+
+      await cart.addToCart(orgAdmin, { lineType: "enrolment", courseId: old.course_id });
+      const line = (await cart.cartView(orgAdmin, undefined)).lines[0];
+      assert.equal(line.issue, null, "The refunded enrolment doesn't block buying the course");
+      await cart.updateCartLine(orgAdmin, line.id, { billTo: "personal" });
+      const paid = await payCart(orgAdmin, { separate: true, capacity: "personal" });
+      await handleItn(itnBody({ m_payment_id: paid.checkoutId, pf_payment_id: `pf-rebuy2-${run}`, amount_gross: "100.00" }));
+      for (const order of paid.orders) await work(await reload(order.id), new Date());
+      const after = await check(admin().from("orders").select("provision_status, provision_error").eq("id", paid.orders[0].id).single());
+      assert.deepEqual(after, { provision_status: "complete", provision_error: null }, "Provisioned, not held as a duplicate purchase");
+
+      const rows = await check(admin().from("enrolments").select("id, revoke_reason, lms_access").eq("course_id", old.course_id).eq("user_id", orgAdmin.id));
+      assert.equal(rows.length, 2);
+      const fresh = rows.find((row) => row.id !== enrolmentId)!;
+      assert.deepEqual([fresh.revoke_reason, fresh.lms_access], [null, "open"]);
+      assert.equal((await check(admin().from("enrolments").select("revoke_reason").eq("id", enrolmentId).single())).revoke_reason, "refunded", "The refunded one is untouched");
+
+      await assert.rejects(cart.addToCart(orgAdmin, { lineType: "enrolment", courseId: old.course_id }), /already enrolled/, "Bought again, it can't be bought a third time");
+    } finally {
+      await admin().from("refund_requests").delete().eq("id", request.id);
+    }
   });
 
   test("refund of a payment Payfast pays out to a bank: the admin is asked for the account, then it is sent with it", async () => {

@@ -6,9 +6,9 @@ import { refundDeclinedEmail, refundProcessedEmail, refundRequestAdminEmail, ref
 import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
 import { PayfastRefundRejected, type PayfastRefundQuery, queryPayfastRefund, type RefundBankAccount, refundPayfastPayment, refundPlan, zar } from "../payfast";
-import { allocateRefund, monthsUsed, readSentRefunds, type RefundPart, refundQuote, type RefundQuote, remainingRefunds } from "../refund-math";
+import { allocateRefund, monthsUsed, readSentRefunds, refundBlockedByProgress, type RefundPart, refundQuote, type RefundQuote, remainingRefunds } from "../refund-math";
 import { createCreditNote, upsertXeroContact } from "../xero";
-import { refundAdminFeeCents, refundsEnabled } from "./catalog";
+import { refundAdminFeeCents, refundMaxProgressPercent, refundsEnabled } from "./catalog";
 import { revokeEnrolment } from "./learners";
 import { courseById, coursesById, type Enrolment, invoiceForOrder, messageOf, type Order, orgVatNumber, reloadOrder } from "./shared";
 
@@ -20,19 +20,31 @@ function selfPaid(user: AppUser, enrolment: Enrolment): boolean {
   return enrolment.source === "individual" && enrolment.user_id === user.id && Boolean(enrolment.order_id);
 }
 
-/** A finished course (completed, or at 100%) can no longer be refunded. */
-function courseFinished(enrolment: Enrolment): boolean {
-  return Boolean(enrolment.completed_at) || enrolment.progress_percent >= 100;
+/** Too far through the course to ask for a refund: completed, or past the admin's progress limit. */
+function pastRefundPoint(enrolment: Enrolment, maxPercent: number): boolean {
+  return refundBlockedByProgress({ progressPercent: enrolment.progress_percent, completed: Boolean(enrolment.completed_at), maxPercent });
 }
 
+function pastRefundPointMessage(maxPercent: number): string {
+  return maxPercent >= 100
+    ? "A course you have completed can't be refunded."
+    : `A refund can't be requested once you've completed more than ${maxPercent}% of a course.`;
+}
+
+/**
+ * Whether to offer the student a refund on this enrolment. `refundLimitPercent` is set when the
+ * only reason not to is their progress, so the page can say why.
+ */
 export async function refundOffer(user: AppUser, enrolment: Enrolment) {
-  const empty = { canRefund: false, refundStatus: null as string | null };
+  const empty = { canRefund: false, refundStatus: null as string | null, refundLimitPercent: null as number | null };
   if (!selfPaid(user, enrolment) || enrolment.revoke_reason === "refunded") return empty;
   const { data: existing } = await admin().from("refund_requests").select("status").eq("enrolment_id", enrolment.id).maybeSingle();
   if (existing) return { ...empty, refundStatus: existing.status as string };
-  if (courseFinished(enrolment)) return empty;
   // Switched off in the admin profile: nobody is offered a refund. Requests already made still show and can be processed.
-  return { canRefund: await refundsEnabled(), refundStatus: null };
+  const [enabled, maxPercent] = await Promise.all([refundsEnabled(), refundMaxProgressPercent()]);
+  if (!enabled) return empty;
+  if (pastRefundPoint(enrolment, maxPercent)) return { ...empty, refundLimitPercent: maxPercent };
+  return { ...empty, canRefund: true };
 }
 
 async function refundPartsFor(payerId: string, enrolment: Enrolment): Promise<RefundPart[]> {
@@ -77,7 +89,9 @@ export async function refundQuoteFor(user: AppUser, enrolmentId: string): Promis
   if (!(await refundsEnabled())) throw new Error("Refunds can't be requested at the moment.");
   if (!selfPaid(user, enrolment)) throw new Error("Only courses you bought yourself can be refunded here.");
   if (enrolment.revoke_reason === "refunded") throw new Error("This course was already refunded.");
-  if (courseFinished(enrolment)) throw new Error("A course you have completed can't be refunded.");
+  // Judged when the student asks (this runs for the quote and the request), not when an admin processes it.
+  const maxPercent = await refundMaxProgressPercent();
+  if (pastRefundPoint(enrolment, maxPercent)) throw new Error(pastRefundPointMessage(maxPercent));
   const [course, parts, adminFee] = await Promise.all([courseById(enrolment.course_id), refundPartsFor(user.id, enrolment), refundAdminFeeCents()]);
   if (parts.length === 0) throw new Error("We could not find your payment for this course.");
   const start = usageStart(enrolment);

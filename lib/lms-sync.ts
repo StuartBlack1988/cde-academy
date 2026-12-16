@@ -84,10 +84,13 @@ function sameInstant(a: string | null, b: string | null): boolean {
 /**
  * Compares one course's enrolments here with its TalentLMS roster. This app decides who
  * has access; TalentLMS is the source of progress. Enrolments still waiting for a
- * TalentLMS user (no talentlmsUserId) are left to the queue's retry.
+ * TalentLMS user (no talentlmsUserId) are left to the queue's retry. A person can have an ended
+ * enrolment and an open one on the same course (a refunded course bought again); the open one
+ * owns the TalentLMS enrolment, so the ended one never removes it.
  */
 export function planSync(local: LocalEnrolment[], roster: RosterEntry[], now: Date): SyncPlan {
   const remote = new Map(roster.map((entry) => [entry.userId, entry]));
+  const openUsers = new Set(local.filter((row) => row.talentlmsUserId && row.lmsAccess === "open").map((row) => row.talentlmsUserId as string));
   const known = new Set<string>();
   const actions: SyncAction[] = [];
   const seen: string[] = [];
@@ -117,7 +120,7 @@ export function planSync(local: LocalEnrolment[], roster: RosterEntry[], now: Da
     }
 
     // Access has ended here.
-    if (entry) {
+    if (entry && !openUsers.has(row.talentlmsUserId)) {
       actions.push({ kind: "remove", enrolmentId: row.id, talentlmsUserId: row.talentlmsUserId });
     } else if (row.lmsStatus !== "removed") {
       actions.push({ kind: "update", enrolmentId: row.id, changes: { lms_status: "removed" }, completedNow: false });

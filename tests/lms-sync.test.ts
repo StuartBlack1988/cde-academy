@@ -117,6 +117,18 @@ describe("planSync", () => {
     assert.deepEqual(plan.actions, [{ kind: "remove", enrolmentId: "e1", talentlmsUserId: "11" }]);
   });
 
+  it("never removes a learner over a refunded enrolment when they bought the course again", () => {
+    const refunded = local({ id: "old", lmsAccess: "revoked", lmsStatus: "removed" });
+    const rebought = local({ id: "new" });
+    for (const order of [[refunded, rebought], [rebought, refunded]]) {
+      const plan = planSync(order, [remote()], now);
+      assert.deepEqual(plan.actions, [], "The open enrolment owns the TalentLMS enrolment");
+      assert.deepEqual(plan.seen, ["new"]);
+    }
+    const unmarked = planSync([local({ id: "old", lmsAccess: "revoked" }), rebought], [remote()], now);
+    assert.deepEqual(unmarked.actions, [{ kind: "update", enrolmentId: "old", changes: { lms_status: "removed" }, completedNow: false }]);
+  });
+
   it("records that an ended enrolment is off the course, once", () => {
     const first = planSync([local({ lmsAccess: "revoked" })], [], now);
     assert.deepEqual(first.actions, [{ kind: "update", enrolmentId: "e1", changes: { lms_status: "removed" }, completedNow: false }]);

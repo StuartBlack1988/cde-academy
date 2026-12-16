@@ -165,10 +165,12 @@ function MyCourses({ data }: { data: Data }) {
               </div>
             ) : null}
 
-            {enrolment.canRefund && enrolment.liveProgress < 100 ? (
+            {enrolment.canRefund ? (
               <div>
                 <RefundRequest enrolmentId={enrolment.id} courseTitle={enrolment.courseTitle} />
               </div>
+            ) : enrolment.refundLimitPercent !== null && enrolment.refundLimitPercent < 100 && progress < 100 ? (
+              <p className="text-sm text-ink/75">A refund can&apos;t be requested once you&apos;ve completed more than {enrolment.refundLimitPercent}% of a course.</p>
             ) : null}
             {enrolment.refundStatus ? (
               <p className="flex items-center gap-2 text-sm">
@@ -182,7 +184,7 @@ function MyCourses({ data }: { data: Data }) {
   );
 }
 
-/** Published courses this student has never had a seat on, to buy as an individual. */
+/** Published courses this student has no seat on (a refunded one counts as none), to buy as an individual. */
 function AvailableCourses({ data }: { data: Data }) {
   return (
     <>

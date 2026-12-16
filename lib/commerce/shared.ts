@@ -290,8 +290,18 @@ export async function invoicesForOrders(orders: Pick<Order, "id" | "checkout_id"
   return result;
 }
 
+/**
+ * The person's enrolment on the course, leaving out refunded ones: a refunded course can be bought
+ * again, as a new enrolment (at most one that isn't refunded, enrolments_one_live_per_course).
+ */
 export async function enrolmentFor(userId: string, courseId: string): Promise<Enrolment | null> {
-  const { data } = await admin().from("enrolments").select("*").eq("user_id", userId).eq("course_id", courseId).maybeSingle();
+  const { data } = await admin()
+    .from("enrolments")
+    .select("*")
+    .eq("user_id", userId)
+    .eq("course_id", courseId)
+    .or("revoke_reason.is.null,revoke_reason.neq.refunded")
+    .maybeSingle();
   return (data as Enrolment | null) ?? null;
 }
 

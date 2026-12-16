@@ -3,7 +3,7 @@ import { PublicFooter } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
 import { ContactEmail, PageHero } from "@/components/ui";
 import { formatDateLong, randsInText } from "@/lib/format";
-import { refundAdminFeeCents, seatHoldTerms } from "@/lib/commerce";
+import { refundAdminFeeCents, refundMaxProgressPercent, seatHoldTerms } from "@/lib/commerce";
 import { isSupabaseConfigured } from "@/lib/db";
 import { TERMS_VERSION, versionDate } from "@/lib/legal";
 import { refundQuote } from "@/lib/refund-math";
@@ -19,9 +19,10 @@ const money = randsInText;
 
 export default async function TermsPage() {
   const configured = isSupabaseConfigured();
-  const [fee, hold] = await Promise.all([
+  const [fee, hold, refundLimit] = await Promise.all([
     configured ? refundAdminFeeCents().catch(() => 0) : 0,
     configured ? seatHoldTerms().catch(() => null) : null,
+    configured ? refundMaxProgressPercent().catch(() => 100) : 100,
   ]);
   const months = (count: number) => `${count} ${count === 1 ? "month" : "months"}`;
   // A worked example using the current fee.
@@ -161,9 +162,20 @@ export default async function TermsPage() {
                 Refund policy
               </h2>
               <p>
-                You can ask for a refund on a course you bought for yourself, from the Student portal, until you have completed it. A course you
-                have completed (100%) cannot be refunded. Seats bought by an organisation are not refunded through the site; the organisation
-                can contact us.
+                {refundLimit >= 100 ? (
+                  <>
+                    You can ask for a refund on a course you bought for yourself, from the Student portal, until you have completed it. A course you
+                    have completed (100%) cannot be refunded.
+                  </>
+                ) : (
+                  <>
+                    You can ask for a refund on a course you bought for yourself, from the Student portal, until you have completed more than{" "}
+                    <strong>{refundLimit}%</strong> of it. After that the course cannot be refunded. A request you
+                    made in time still stands if you carry on with the course while we process it.
+                  </>
+                )}{" "}
+                Seats bought by an organisation are not refunded through the site; the organisation can contact us. After a refund you can buy the
+                course again; it starts afresh, as a new purchase.
               </p>
               <p>Your refund is worked out from what you have used:</p>
               <ul className="grid list-disc gap-2 pl-6">

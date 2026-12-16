@@ -11,6 +11,7 @@ import {
   PlatformAdmins,
   PlatformSettingsForm,
   RefundFeeForm,
+  RefundMaxProgressForm,
   RefundsSwitch,
   ReferralSourcesManager,
   OrganisationAdmins,
@@ -24,7 +25,7 @@ import { loadMfaRoles } from "@/lib/accounts";
 import { viewer } from "@/lib/http";
 import { adminCandidates, deletionCheck, loadPlatformSettings, loadProfile, platformAdmins } from "@/lib/profile";
 import { referralSources } from "@/lib/referrals";
-import { cartCount, refundAdminFeeCents, refundsEnabled } from "@/lib/commerce";
+import { cartCount, refundAdminFeeCents, refundMaxProgressPercent, refundsEnabled } from "@/lib/commerce";
 
 export const metadata = { title: "Your profile" };
 
@@ -152,9 +153,10 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
               <Panel title="Seats, payments and Xero" description="Site-wide settings for organisation seats, Payfast and invoicing.">
                 <PlatformSettingsForm settings={await loadPlatformSettings()} />
               </Panel>
-              <Panel title="Refunds" description="Whether students can ask for refunds, and the non-refundable part of every self-paid course refund.">
+              <Panel title="Refunds" description="Whether students can ask for refunds, up to how far through a course, and the non-refundable part of every self-paid course refund.">
                 <div className="grid gap-6">
                   <RefundsSwitch enabled={await refundsEnabled()} />
+                  <RefundMaxProgressForm percent={await refundMaxProgressPercent()} />
                   <RefundFeeForm cents={await refundAdminFeeCents()} />
                 </div>
               </Panel>

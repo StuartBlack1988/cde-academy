@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { accessLapsed, addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, holdFeeProblem, holdStage, nextEndDate } from "../lib/access.ts";
 import { cleanPermissions, coverageProblem, permissionsOnlyHeldBy } from "../lib/org-permissions.ts";
-import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds } from "../lib/refund-math.ts";
+import { allocateRefund, monthsUsed, readSentRefunds, refundBlockedByProgress, refundQuote, remainingRefunds } from "../lib/refund-math.ts";
 import { payfastApiSignature, payfastEncode, payfastItnSignature, payfastSignature, readRefundQuery, refundDefinitelyRejected, refundPlan, refundReplyOutcome } from "../lib/payfast.ts";
 
 describe("access windows", () => {
@@ -134,6 +134,17 @@ describe("refunds by usage", () => {
 
   it("refunds everything but the admin fee when nothing was used", () => {
     assert.equal(refundQuote({ paidCents: 600000, adminFeeCents: 50000, monthPriceCents: 40000, monthsUsed: 0 }).refundableCents, 550000);
+  });
+
+  it("stops refunds once progress is above the admin's limit, judged at the limit itself as allowed", () => {
+    const at = (progressPercent: number, maxPercent: number, completed = false) => refundBlockedByProgress({ progressPercent, completed, maxPercent });
+    assert.equal(at(30, 30), false, "Exactly at the limit can still ask");
+    assert.equal(at(31, 30), true);
+    assert.equal(at(0, 0), false, "A limit of 0 allows a course not yet started");
+    assert.equal(at(1, 0), true);
+    assert.equal(at(99, 100), false, "100 means only completion stops it");
+    assert.equal(at(100, 100), true, "100% is a completed course");
+    assert.equal(at(10, 100, true), true, "A completed course can't be refunded whatever its progress shows");
   });
 
   it("never goes below nothing", () => {

@@ -6,7 +6,7 @@
  * asked to accept again (the acceptance dialog in the portals), and the new date shows on the page.
  * A version is the date, with ".2", ".3"… for a second change on the same day.
  */
-export const TERMS_VERSION = "2026-12-16.2";
+export const TERMS_VERSION = "2026-12-16.3";
 export const PRIVACY_VERSION = "2026-12-16";
 
 /** The one address people write to. Show it with <ContactEmail /> (components/ui.tsx) on pages. */

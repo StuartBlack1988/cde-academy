@@ -621,6 +621,44 @@ export function RefundFeeForm({ cents }: { cents: number }) {
   );
 }
 
+/** How far through a course (in %) a student can still ask for a refund. */
+export function RefundMaxProgressForm({ percent }: { percent: number }) {
+  const action = useProfileAction();
+  const [value, setValue] = useState(String(percent));
+  const number = Number(value.trim());
+  const valid = /^\d{1,3}$/.test(value.trim()) && number >= 0 && number <= 100;
+  return (
+    <form
+      className="grid gap-3"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (valid) await action.run({ action: "refund-max-progress", percent: number });
+      }}
+    >
+      <div className="max-w-xs">
+        <label htmlFor="refund-max-progress">No refund after progress of (%)</label>
+        <input
+          id="refund-max-progress"
+          inputMode="numeric"
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          aria-invalid={valid ? undefined : true}
+          aria-describedby={valid ? "refund-max-progress-hint" : "refund-max-progress-hint refund-max-progress-error"}
+        />
+        <p id="refund-max-progress-hint" className="mt-1 text-sm text-ink/70">
+          Students can&apos;t ask for a refund once their progress on a course is above this. It&apos;s checked when they ask, so a request
+          already made still stands. Use 100 to allow refunds until a course is completed.
+        </p>
+        {valid ? null : <p id="refund-max-progress-error" className="field-error mt-1 text-sm">Enter a whole number from 0 to 100.</p>}
+      </div>
+      <Feedback result={action.result} />
+      <div>
+        <SaveButton busy={action.busy} />
+      </div>
+    </form>
+  );
+}
+
 /** Turns refund requests on or off for every course. It saves as soon as the admin confirms. */
 export function RefundsSwitch({ enabled }: { enabled: boolean }) {
   const action = useProfileAction();

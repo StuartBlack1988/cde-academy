@@ -32,6 +32,27 @@ export async function saveRefundAdminFee(user: AppUser, cents: number): Promise<
 }
 
 /**
+ * The most progress (in %) at which a student can still ask for a refund. Set in the admin profile
+ * section; 100 means only a completed course can't be refunded.
+ */
+export async function refundMaxProgressPercent(): Promise<number> {
+  const { data, error } = await admin().from("platform_settings").select("refund_max_progress_percent").eq("id", 1).maybeSingle();
+  if (error) throw internal(error);
+  return data?.refund_max_progress_percent ?? 100;
+}
+
+export async function saveRefundMaxProgress(user: AppUser, percent: number): Promise<string> {
+  assertRole(user, "admin");
+  if (!Number.isInteger(percent) || percent < 0 || percent > 100) throw new Error("Enter a whole percentage from 0 to 100.");
+  const { error } = await admin().from("platform_settings").update({ refund_max_progress_percent: percent }).eq("id", 1);
+  if (error) throw internal(error, "Could not save the refund limit");
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "refund_max_progress", detail: { percent } }), "Audit log");
+  return percent >= 100
+    ? "Saved. Students can ask for a refund until they complete a course."
+    : `Saved. Students can't ask for a refund once they're past ${percent}% of a course.`;
+}
+
+/**
  * Whether students can ask for refunds (platform_settings.refunds_enabled, switched in the admin
  * profile). Off, the "Request a refund" button shows nowhere and requests are refused.
  * Requests made before it was switched off can still be processed.

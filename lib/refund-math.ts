@@ -22,6 +22,15 @@ function addCalendarMonths(date: Date, months: number): Date {
   return target;
 }
 
+/**
+ * Whether a student is past the point where they may ask for a refund: the course is completed,
+ * or their progress is above `maxPercent` (platform_settings.refund_max_progress_percent). Judged
+ * only when they ask; a request made in time stands even if they keep going.
+ */
+export function refundBlockedByProgress(input: { progressPercent: number; completed: boolean; maxPercent: number }): boolean {
+  return input.completed || input.progressPercent >= 100 || input.progressPercent > input.maxPercent;
+}
+
 export type RefundQuote = {
   paidCents: number;
   adminFeeCents: number;

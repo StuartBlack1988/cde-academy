@@ -83,7 +83,11 @@ export async function studentPortal(user: AppUser) {
   const settled = await Promise.race([sync.then(() => true), new Promise<false>((resolve) => setTimeout(() => resolve(false), SYNC_WAIT_MS))]);
   if (!settled) after(() => sync);
   const { data } = await admin().from("enrolments").select("*").eq("user_id", user.id);
-  const rows = (data ?? []) as Enrolment[];
+  const all = (data ?? []) as Enrolment[];
+  const refunded = (row: Enrolment) => row.revoke_reason === "refunded";
+  // A refunded course stays on My courses as history until it's bought again; then only the new enrolment shows.
+  const liveCourses = new Set(all.filter((row) => !refunded(row)).map((row) => row.course_id));
+  const rows = all.filter((row) => !refunded(row) || !liveCourses.has(row.course_id));
   const orgIds = [...new Set(rows.map((row) => row.organisation_id).filter((id): id is string => Boolean(id)))];
   const [{ data: published }, { data: openInvites }, { data: orgs }] = await Promise.all([
     admin().from("courses").select("*").eq("published", true).order("title"),
@@ -91,8 +95,8 @@ export async function studentPortal(user: AppUser) {
     orgIds.length ? admin().from("organisations").select("id, name").in("id", orgIds) : Promise.resolve({ data: [] as { id: string; name: string }[] }),
   ]);
   const courses = await coursesById(rows.map((row) => row.course_id), (published ?? []) as Course[]);
-  // Courses to offer: published, and never a seat for this person (no enrolment, no open invite).
-  const taken = new Set([...rows.map((row) => row.course_id), ...(openInvites ?? []).map((invite) => invite.course_id as string)]);
+  // Courses to offer: published, and no seat for this person (no enrolment unless refunded, no open invite).
+  const taken = new Set([...liveCourses, ...(openInvites ?? []).map((invite) => invite.course_id as string)]);
   const available = ((published ?? []) as Course[])
     .filter((course) => !taken.has(course.id))
     .map((course) => publicCourse(course));
