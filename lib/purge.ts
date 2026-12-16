@@ -26,7 +26,7 @@ export async function purgeExpiredData(now = new Date()): Promise<PurgeCounts> {
   await step("closedInvites", () => anonymiseClosedInvites(cut.closedInviteDays));
   await step("unconfirmedAccounts", () => removeUnconfirmedAccounts(cut.unconfirmedAccountDays));
   await step("unpaidOrders", () => deleteUnpaidOrders(cut.unpaidOrderDays));
-  await step("cartItems", async () => count(await admin().from("cart_items").delete().lt("updated_at", cut.cartItemDays).select("id")));
+  await step("cartItems", () => purgeStaleCartItems(now));
   await step("pendingEmailChanges", () => clearExpiredEmailChanges(now.toISOString()));
   await step("resolvedDrift", async () => count(await admin().from("lms_drift").delete().not("resolved_at", "is", null).lt("resolved_at", cut.resolvedDriftDays).select("id")));
   await step("syncItems", async () => count(await admin().from("crud_run_items").delete().lt("created_at", cut.syncItemDays).select("id")));
@@ -156,4 +156,11 @@ async function clearExpiredEmailChanges(now: string): Promise<number> {
       .lt("pending_email_expires_at", now)
       .select("id"),
   );
+}
+
+/** Cart items nobody has changed for the retention period (lib/retention.ts). Returns how many went. */
+export async function purgeStaleCartItems(now = new Date()): Promise<number> {
+  const { data, error } = await admin().from("cart_items").delete().lt("updated_at", retentionCutoffs(now).cartItemDays).select("id");
+  if (error) throw error;
+  return data.length;
 }

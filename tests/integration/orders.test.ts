@@ -23,10 +23,14 @@ process.env.TALENTLMS_API_KEY = "test";
 process.env.XERO_CLIENT_ID = "test";
 process.env.XERO_CLIENT_SECRET = "test";
 delete process.env.RESEND_API_KEY;
+process.env.PAYFAST_MERCHANT_ID = "10000100";
+process.env.PAYFAST_PASSPHRASE = "it-passphrase";
+delete process.env.PAYFAST_PROCESS_URL;
+delete process.env.PAYFAST_VALIDATE_URL;
 
-type Call = { host: string; path: string; method: string };
+type Call = { host: string; path: string; method: string; body?: string };
 const calls: Call[] = [];
-const fake = { talentDown: false, identityDelayMs: 0 };
+const fake = { talentDown: false, identityDelayMs: 0, itnValid: true };
 let nextId = 1000;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const realFetch = globalThis.fetch;
@@ -34,7 +38,7 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => 
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return realFetch(input, init);
   const method = init?.method ?? "GET";
-  calls.push({ host: url.hostname, path: url.pathname, method });
+  calls.push({ host: url.hostname, path: url.pathname, method, body: typeof init?.body === "string" ? init.body : undefined });
   if (url.hostname === "talent.test") {
     if (fake.talentDown) return json({ error: { message: "TalentLMS is down" } }, 500);
     return url.pathname.endsWith("/usersignup") ? json({ id: String(nextId++) }) : json({});
@@ -43,11 +47,14 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => 
     await new Promise((resolve) => setTimeout(resolve, fake.identityDelayMs));
     return json({ access_token: `access-${nextId++}`, refresh_token: `refresh-${nextId++}`, expires_in: 1800 });
   }
+  if (url.hostname === "sandbox.payfast.co.za" && url.pathname === "/eng/query/validate") return new Response(fake.itnValid ? "VALID" : "INVALID");
+  if (url.hostname === "api.payfast.co.za" && url.pathname.startsWith("/refunds/")) return json({ data: { pf_refund_id: `refund-${nextId++}` } });
   if (url.hostname === "api.xero.com") {
     const path = url.pathname.replace("/api.xro/2.0", "");
     if (path === "/Contacts") return method === "GET" ? json({ Contacts: [] }) : json({ Contacts: [{ ContactID: `contact-${nextId++}` }] });
     if (path === "/Invoices") return method === "GET" ? json({ Invoices: [] }) : json({ Invoices: [{ InvoiceID: `invoice-${nextId++}`, Total: 100, AmountDue: 100 }] });
     if (path === "/Payments") return json({ Payments: [{}] });
+    if (path === "/CreditNotes") return method === "GET" ? json({ CreditNotes: [] }) : json({ CreditNotes: [{ CreditNoteID: `credit-${nextId++}` }] });
     if (/^\/Invoices\/[^/]+\/Email$/.test(path)) return new Response(null, { status: 204 });
     if (/^\/Invoices\/[^/]+$/.test(path)) return new Response("%PDF", { status: 200 });
   }
@@ -71,6 +78,11 @@ const { upsertXeroContact } = await import("../../lib/xero.ts");
 const { priceLine } = await import("../../lib/commerce/pricing.ts");
 const cart = await import("../../lib/commerce/cart.ts");
 const { sendCheckoutReceipt } = await import("../../lib/commerce/invoicing.ts");
+const { handleItn } = await import("../../lib/commerce/checkout.ts");
+const { decideRefund, requestRefund } = await import("../../lib/commerce/refunds.ts");
+const { freeHoldAction } = await import("../../lib/commerce/holds.ts");
+const { payfastSignature } = await import("../../lib/payfast.ts");
+const { purgeStaleCartItems } = await import("../../lib/purge.ts");
 const { MAX_ATTEMPTS } = await import("../../lib/retry.ts");
 type Order = import("../../lib/commerce/shared.ts").Order;
 type CheckoutLine = import("../../lib/commerce/shared.ts").CheckoutLine;
@@ -198,6 +210,7 @@ describe("order pipeline", { skip }, () => {
     mails.length = 0;
     fake.talentDown = false;
     fake.identityDelayMs = 0;
+    fake.itnValid = true;
   });
 
   after(async () => {
@@ -578,6 +591,175 @@ describe("order pipeline", { skip }, () => {
     assert.match(receipts()[0], /2 seats/);
     const row = await check(admin().from("checkouts").select("receipt_sent_at").eq("id", paid.checkoutId).single());
     assert.ok(row.receipt_sent_at);
+  });
+
+  /** Payfast's notification for a checkout, signed with the test passphrase, as Payfast posts it. */
+  function itnBody(fields: Record<string, string>): string {
+    const all = { merchant_id: "10000100", payment_status: "COMPLETE", ...fields };
+    return new URLSearchParams({ ...all, signature: payfastSignature(all, "it-passphrase") }).toString();
+  }
+
+  test("ITN: Payfast's notification pays a learner's two-course cart; a repeat changes nothing; wrong ones are refused", async () => {
+    const person = (await loadUser(await makePerson()))!;
+    const [first, second] = [await makeCourse(), await makeCourse()];
+    await cart.addToCart(person, { lineType: "enrolment", courseId: first });
+    await cart.addToCart(person, { lineType: "enrolment", courseId: second });
+    const result = await cart.checkoutCart(person, { separate: true, capacity: "personal" }, "http://localhost:3000");
+    const checkoutId = (result as { fields: Record<string, string> }).fields.m_payment_id;
+    made.checkouts.push(checkoutId);
+    const orders = await check(admin().from("orders").select("id").eq("checkout_id", checkoutId));
+    made.orders.push(...orders.map((order) => order.id));
+    assert.equal(orders.length, 2);
+    assert.equal((await check(admin().from("checkout_invoices").select("id").eq("checkout_id", checkoutId))).length, 1, "One invoice, to the person");
+
+    await assert.rejects(handleItn(itnBody({ m_payment_id: checkoutId, pf_payment_id: `pf-i-${run}`, amount_gross: "150.00" })), /Amount does not match/);
+    const forged = itnBody({ m_payment_id: checkoutId, pf_payment_id: `pf-i-${run}`, amount_gross: "200.00" }).replace("amount_gross=200.00", "amount_gross=2.00");
+    await assert.rejects(handleItn(forged), /signature/);
+    fake.itnValid = false;
+    await assert.rejects(handleItn(itnBody({ m_payment_id: checkoutId, pf_payment_id: `pf-i-${run}`, amount_gross: "200.00" })), /did not validate/);
+    fake.itnValid = true;
+    assert.equal((await check(admin().from("checkouts").select("status").eq("id", checkoutId).single())).status, "pending");
+    assert.equal(await cart.cartCount(person, undefined), 2, "Nothing leaves the cart until Payfast confirms");
+
+    const good = itnBody({ m_payment_id: checkoutId, pf_payment_id: `pf-i-${run}`, amount_gross: "200.00" });
+    await handleItn(good);
+    await handleItn(good);
+    const paid = await check(admin().from("orders").select("status, pf_payment_id").eq("checkout_id", checkoutId));
+    assert.deepEqual(paid.map((order) => [order.status, order.pf_payment_id]), [["paid", `pf-i-${run}`], ["paid", `pf-i-${run}`]]);
+    assert.equal(await cart.cartCount(person, undefined), 0, "The paid lines left the cart");
+  });
+
+  test("refund one line of a payment that also paid for an organisation's seats: only that line's share, to that line's party", async () => {
+    const { orgAdmin } = await cartBuyer();
+    const [ownCourse, seatCourse] = [await makeCourse(), await makeCourse()];
+    await cart.addToCart(orgAdmin, { lineType: "seats", courseId: seatCourse, quantity: 2 });
+    await cart.addToCart(orgAdmin, { lineType: "enrolment", courseId: ownCourse });
+    const own = (await cart.cartView(orgAdmin, undefined)).lines.find((line) => line.lineType === "enrolment")!;
+    await cart.updateCartLine(orgAdmin, own.id, { billTo: "personal" });
+    const paid = await payCart(orgAdmin, { separate: false, capacity: "organisation" });
+    await handleItn(itnBody({ m_payment_id: paid.checkoutId, pf_payment_id: `pf-f-${run}`, amount_gross: "280.00" }));
+    for (const order of paid.orders) await work(await reload(order.id), new Date());
+    const enrolment = await check(admin().from("enrolments").select("id").eq("course_id", ownCourse).eq("user_id", orgAdmin.id).single());
+
+    calls.length = 0;
+    const quote = await requestRefund(orgAdmin, enrolment.id, "http://localhost:3000");
+    assert.ok(quote.refundableCents > 0 && quote.refundableCents <= 10000, "At most the course's own R100, not the whole R280");
+    const request = await check(admin().from("refund_requests").select("id").eq("enrolment_id", enrolment.id).single());
+    await decideRefund({ ...orgAdmin, roles: ["admin"] }, request.id, "process");
+    const refunds = callsTo("api.payfast.co.za", /^\/refunds\//);
+    assert.equal(refunds.length, 1);
+    assert.equal(refunds[0].path, `/refunds/pf-f-${run}`, "Refunded from the shared payment");
+    assert.equal(JSON.parse(refunds[0].body ?? "{}").amount, quote.refundableCents);
+    const contact = callsTo("api.xero.com", /^\/api.xro\/2.0\/Contacts$/).find((call) => call.method !== "GET");
+    assert.match(contact?.body ?? "", /Test Learner/, "The credit note goes to the person, whose invoice the course was on");
+    const done = await check(admin().from("refund_requests").select("status, credit_status").eq("id", request.id).single());
+    assert.deepEqual(done, { status: "processed", credit_status: "complete" });
+    const seatsStill = await check(admin().from("seat_pools").select("seats_left").eq("course_id", seatCourse));
+    assert.deepEqual(seatsStill, [{ seats_left: 2 }], "The organisation's seats are untouched");
+    await admin().from("refund_requests").delete().eq("id", request.id);
+  });
+
+  test("an organisation's cart, left on the default, is one payment and one invoice to the organisation with its VAT number", async () => {
+    const { org, orgAdmin } = await cartBuyer();
+    await check(admin().from("organisations").update({ vat_registered: true, vat_number: "4123456789" }).eq("id", org));
+    const [a, b, own] = [await makeCourse(), await makeCourse(), await makeCourse()];
+    await cart.addToCart(orgAdmin, { lineType: "seats", courseId: a, quantity: 3 });
+    await cart.addToCart(orgAdmin, { lineType: "seats", courseId: b, quantity: 1 });
+    await cart.addToCart(orgAdmin, { lineType: "enrolment", courseId: own });
+    const view = await cart.cartView(orgAdmin, undefined);
+    assert.equal(view.parties.both, false, "Their own course defaults to the organisation too");
+
+    const paid = await payCart(orgAdmin, { separate: true, capacity: "organisation" });
+    assert.equal(paid.fields.amount, "460.00");
+    assert.equal(paid.invoices.length, 1);
+    assert.equal(paid.invoices[0].bill_to_organisation_id, org);
+    await handleItn(itnBody({ m_payment_id: paid.checkoutId, pf_payment_id: `pf-o-${run}`, amount_gross: "460.00" }));
+    calls.length = 0;
+    for (const order of paid.orders) await work(await reload(order.id), new Date());
+    const contact = callsTo("api.xero.com", /^\/api.xro\/2.0\/Contacts$/).find((call) => call.method !== "GET");
+    assert.match(contact?.body ?? "", /"TaxNumber":"4123456789"/);
+    assert.equal(callsTo("api.xero.com", /^\/api.xro\/2.0\/Invoices$/).filter((call) => call.method !== "GET").length, 1, "One invoice");
+    const pools = await check(admin().from("seat_pools").select("course_id, seats_left").eq("organisation_id", org));
+    assert.deepEqual(pools.map((pool) => pool.seats_left).sort(), [1, 3]);
+    assert.equal(await cart.cartCount(orgAdmin, undefined), 0);
+  });
+
+  test("cart refusals: organisation lines stay with the organisation; only an admin who may buy can invoice to it", async () => {
+    const { org, orgAdmin } = await cartBuyer();
+    const learner = (await loadUser(await makePerson()))!;
+    const noBuying = { ...orgAdmin, orgPermissions: [] };
+    const course = await makeCourse();
+
+    await cart.addToCart(learner, { lineType: "enrolment", courseId: course });
+    const learnerLine = (await cart.cartView(learner, undefined)).lines[0];
+    assert.equal(learnerLine.canChangeBillTo, false);
+    await assert.rejects(cart.updateCartLine(learner, learnerLine.id, { billTo: "organisation" }), /can't be changed/);
+    await assert.rejects(cart.addToCart(noBuying, { lineType: "seats", courseId: course, quantity: 1 }), /permission/);
+
+    await cart.addToCart(orgAdmin, { lineType: "seats", courseId: course, quantity: 1 });
+    await cart.addToCart(orgAdmin, { lineType: "enrolment", courseId: course });
+    const lines = (await cart.cartView(orgAdmin, undefined)).lines;
+    const seatLine = lines.find((line) => line.lineType === "seats")!;
+    const { error } = await admin().from("cart_items").update({ bill_to_organisation_id: null }).eq("id", seatLine.id);
+    assert.ok(error, "The database refuses seats invoiced to a person");
+
+    // Lost buy_seats since: the course they set to the organisation now shows why it can't be paid.
+    const since = (await cart.cartView(noBuying, undefined)).lines.find((line) => line.lineType === "enrolment")!;
+    assert.equal(since.billToOrganisationId, org);
+    assert.ok(since.issue, "The line says what's wrong");
+    await assert.rejects(cart.checkoutCart(noBuying, { separate: false, capacity: "organisation" }, "http://localhost:3000"));
+  });
+
+  test("cart: a line that went stale is refused at checkout with its reason", async () => {
+    const payerId = await makePerson();
+    const person = (await loadUser(payerId))!;
+    const course = await makeCourse();
+    await cart.addToCart(person, { lineType: "enrolment", courseId: course });
+    // Enrolled meanwhile, e.g. paid from another device or given a seat.
+    await work(await paidOrder(payerId, course), new Date());
+    const view = await cart.cartView(person, undefined);
+    assert.match(view.lines[0].issue ?? "", /already/);
+    await assert.rejects(cart.checkoutCart(person, { separate: true, capacity: "personal" }, "http://localhost:3000"), /already/);
+  });
+
+  test("a seat hold extension with no fee is done at once, with no payment; with a fee it goes in the cart", async () => {
+    const { org, orgAdmin } = await cartBuyer();
+    const course = await makeCourse();
+    const seats = await priceLine(orgAdmin, { lineType: "seats", courseId: course, quantity: 2 });
+    const order = (await checkout(orgAdmin.id, [seats.line], true)).orders[0];
+    await work(order, new Date());
+    const soon = new Date(Date.now() + 10 * 86_400_000).toISOString();
+    await check(admin().from("seat_pools").update({ hold_until: soon }).eq("order_id", order.id));
+    const saved = await check(admin().from("platform_settings").select("hold_extension_fee_cents").eq("id", 1).single());
+    try {
+      await check(admin().from("platform_settings").update({ hold_extension_fee_cents: 5000 }).eq("id", 1));
+      await assert.rejects(freeHoldAction(orgAdmin, course, "extend"), /has a fee/);
+      await check(admin().from("platform_settings").update({ hold_extension_fee_cents: 0 }).eq("id", 1));
+      await assert.rejects(cart.addToCart(orgAdmin, { lineType: "hold_extension", courseId: course, holdAction: "extend" }), /no fee/);
+      await freeHoldAction(orgAdmin, course, "extend");
+    } finally {
+      await check(admin().from("platform_settings").update({ hold_extension_fee_cents: saved.hold_extension_fee_cents }).eq("id", 1));
+      const theirs = await check(admin().from("checkouts").select("id").eq("payer_user_id", orgAdmin.id));
+      made.checkouts.push(...theirs.map((row) => row.id).filter((id) => !made.checkouts.includes(id)));
+    }
+    const pool = await check(admin().from("seat_pools").select("hold_until, organisation_id").eq("order_id", order.id).single());
+    assert.equal(pool.organisation_id, org);
+    assert.ok(pool.hold_until > soon, "The hold moved on");
+    const free = await check(admin().from("orders").select("status, amount_cents, provision_status").eq("type", "hold_extension").eq("payer_user_id", orgAdmin.id));
+    assert.deepEqual(free, [{ status: "paid", amount_cents: 0, provision_status: "complete" }]);
+  });
+
+  test("cart items nobody changed for 90 days are purged; newer ones stay", async () => {
+    const person = (await loadUser(await makePerson()))!;
+    const [old, fresh] = [await makeCourse(), await makeCourse()];
+    await cart.addToCart(person, { lineType: "enrolment", courseId: old });
+    await cart.addToCart(person, { lineType: "enrolment", courseId: fresh });
+    const oldLine = (await cart.cartView(person, undefined)).lines.find((line) => line.courseSlug?.endsWith(String(made.courses.indexOf(old))))!;
+    await check(admin().from("cart_items").update({ updated_at: new Date(Date.now() - 91 * 86_400_000).toISOString() }).eq("id", oldLine.id));
+    assert.ok((await purgeStaleCartItems()) >= 1);
+    const left = (await cart.cartView(person, undefined)).lines;
+    assert.equal(left.length, 1);
+    assert.notEqual(left[0].id, oldLine.id);
   });
 
   test("cart: a signed-out visitor's courses join their cart when they log in, once", async () => {
