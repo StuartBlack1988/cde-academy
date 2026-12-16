@@ -621,6 +621,44 @@ export function RefundFeeForm({ cents }: { cents: number }) {
   );
 }
 
+/** Turns refund requests on or off for every course. It saves as soon as the admin confirms. */
+export function RefundsSwitch({ enabled }: { enabled: boolean }) {
+  const action = useProfileAction();
+  const { confirm, dialog } = useConfirm();
+
+  async function change(next: boolean) {
+    const ok = await confirm(
+      next
+        ? {
+            title: "Turn refunds on?",
+            body: "Students see “Request a refund” again on courses they bought for themselves and haven't finished.",
+            confirmLabel: "Turn refunds on",
+          }
+        : {
+            title: "Turn refunds off?",
+            body: "The “Request a refund” button is hidden everywhere, and new requests are refused. Requests already made stay on the Billing tab and can still be processed or declined.",
+            confirmLabel: "Turn refunds off",
+            destructive: true,
+          },
+    );
+    if (ok) await action.run({ action: "refunds-enabled", enabled: next });
+  }
+
+  return (
+    <div className="grid gap-3">
+      <Toggle
+        checked={enabled}
+        onChange={change}
+        disabled={action.busy}
+        label="Students can request refunds"
+        hint={enabled ? "On: the Request a refund button shows on self-paid courses." : "Off: nobody can request a refund."}
+      />
+      <Feedback result={action.result} />
+      {dialog}
+    </div>
+  );
+}
+
 type MfaRole = "admin" | "client" | "student";
 
 const MFA_ROLE_INFO: { role: MfaRole; label: string; hint: string }[] = [

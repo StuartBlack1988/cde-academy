@@ -15,6 +15,7 @@ import { ConnectionsPanel } from "@/components/admin-connections";
 import { CpdPanel } from "@/components/admin-cpd";
 import { ResetMfa } from "@/components/admin-person";
 import { loadMfaRoles } from "@/lib/accounts";
+import { RefundProcessButton } from "@/components/refund-process";
 import { cpdCompletions, type CpdRow } from "@/lib/cpd";
 import { admin, logIfFailed } from "@/lib/db";
 import { checkConnections } from "@/lib/connections";
@@ -653,13 +654,11 @@ function RefundsPanel({ refunds }: { refunds: AdminRefund[] }) {
                           <span className="text-sm whitespace-nowrap text-amber-800">Check below</span>
                         ) : refund.status === "requested" || refund.status === "processing" ? (
                           <div className="flex flex-wrap justify-end gap-2">
-                            <ActionForm
-                              endpoint="/api/admin"
-                              body={{ action: "refund", requestId: refund.id, decision: "process" }}
+                            <RefundProcessButton
+                              requestId={refund.id}
+                              learner={refund.learner}
                               label="Process"
-                              pendingLabel="Processing…"
                               confirm={{ title: `Refund ${refund.learner}?`, body: `${rands(refund.amountCents)} goes back through Payfast and their course access ends.`, confirmLabel: "Refund and end access", destructive: true }}
-                              compact
                             />
                             <ActionForm
                               endpoint="/api/admin"
@@ -692,14 +691,13 @@ function RefundsPanel({ refunds }: { refunds: AdminRefund[] }) {
                                 confirm={{ title: "Payfast shows this refund?", body: `Payfast shows ${rands(refund.payfastCheck.amountCents)} refunded on payment ${refund.payfastCheck.pfPaymentId}. It is recorded as paid and the refund carries on.`, confirmLabel: "Yes, it was refunded" }}
                                 compact
                               />
-                              <ActionForm
-                                endpoint="/api/admin"
-                                body={{ action: "refund", requestId: refund.id, decision: "process", payfastOutcome: "not_sent" }}
+                              <RefundProcessButton
+                                requestId={refund.id}
+                                learner={refund.learner}
+                                payfastOutcome="not_sent"
                                 label="Not refunded: send again"
-                                pendingLabel="Processing…"
                                 confirm={{ title: "Send the refund again?", body: `Payfast shows no refund on payment ${refund.payfastCheck.pfPaymentId}. ${rands(refund.payfastCheck.amountCents)} is sent through Payfast again.`, confirmLabel: "Send again", destructive: true }}
                                 variant="secondary"
-                                compact
                               />
                             </div>
                           </div>

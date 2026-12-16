@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { accessLapsed, addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, holdFeeProblem, holdStage, nextEndDate } from "../lib/access.ts";
 import { cleanPermissions, coverageProblem, permissionsOnlyHeldBy } from "../lib/org-permissions.ts";
 import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds } from "../lib/refund-math.ts";
-import { payfastApiSignature, payfastEncode, payfastItnSignature, payfastSignature, refundDefinitelyRejected } from "../lib/payfast.ts";
+import { payfastApiSignature, payfastEncode, payfastItnSignature, payfastSignature, readRefundQuery, refundDefinitelyRejected, refundPlan, refundReplyOutcome } from "../lib/payfast.ts";
 
 describe("access windows", () => {
   it("adds months onto a running enrolment from its end date", () => {
@@ -197,6 +197,46 @@ describe("payfast refund outcomes", () => {
 
   it("treats a timeout or server error as unknown, so it is not sent again unchecked", () => {
     for (const status of [408, 500, 502, 503, 504]) assert.equal(refundDefinitelyRejected(status), false, String(status));
+  });
+
+  it("counts a refund as paid only when Payfast's reply says success", () => {
+    assert.equal(refundReplyOutcome(200, JSON.stringify({ code: 200, status: "success", data: { response: true, message: "Success" } })), "paid");
+    assert.equal(refundReplyOutcome(200, JSON.stringify({ status: "failed", data: { response: false } })), "rejected");
+    assert.equal(refundReplyOutcome(200, "<html>gateway</html>"), "unknown", "An unreadable 2xx may or may not have been paid");
+    assert.equal(refundReplyOutcome(400, "{}"), "rejected");
+    assert.equal(refundReplyOutcome(503, ""), "unknown");
+  });
+});
+
+describe("payfast refund query", () => {
+  const reply = (over: Record<string, unknown> = {}) =>
+    readRefundQuery({
+      status: "REFUNDABLE",
+      amount_available_for_refund: 230000,
+      refund_full: { method: "BANK_PAYOUT" },
+      refund_partial: { method: "PAYMENT_SOURCE" },
+      bank_names: [{ bank_name: "FNB", label: "FNB" }, { bank_name: "STANDARD", label: "Standard Bank" }],
+      errors: [],
+      ...over,
+    });
+
+  it("reads the amount left, the methods and the banks", () => {
+    const query = reply();
+    assert.equal(query.availableCents, 230000);
+    assert.deepEqual([query.fullMethod, query.partialMethod], ["BANK_PAYOUT", "PAYMENT_SOURCE"]);
+    assert.deepEqual(query.banks[1], { value: "STANDARD", label: "Standard Bank" });
+  });
+
+  it("uses the full-refund method for everything that's left and the partial one for less", () => {
+    assert.deepEqual(refundPlan(reply(), 230000), { method: "BANK_PAYOUT" });
+    assert.deepEqual(refundPlan(reply(), 200000), { method: "PAYMENT_SOURCE" });
+  });
+
+  it("refuses more than is left, a payment that can't be refunded, and an unknown method", () => {
+    assert.match((refundPlan(reply(), 230001) as { refused: string }).refused, /only R2300\.00 left/);
+    assert.match((refundPlan(reply({ status: "NOT_AVAILABLE", errors: ["Too old"] }), 100) as { refused: string }).refused, /Too old/);
+    assert.ok("refused" in refundPlan(reply({ refund_partial: { method: "SOMETHING_NEW" } }), 100));
+    assert.ok("refused" in refundPlan(readRefundQuery(null), 100), "An empty reply is not refundable");
   });
 });
 

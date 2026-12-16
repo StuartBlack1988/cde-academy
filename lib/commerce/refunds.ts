@@ -5,10 +5,10 @@ import { admin, logIfFailed, must } from "../db";
 import { refundDeclinedEmail, refundProcessedEmail, refundRequestAdminEmail, refundRequestedEmail } from "../emails";
 import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
-import { PayfastRefundRejected, refundPayfastPayment, zar } from "../payfast";
+import { PayfastRefundRejected, type PayfastRefundQuery, queryPayfastRefund, type RefundBankAccount, refundPayfastPayment, refundPlan, zar } from "../payfast";
 import { allocateRefund, monthsUsed, readSentRefunds, type RefundPart, refundQuote, type RefundQuote, remainingRefunds } from "../refund-math";
 import { createCreditNote, upsertXeroContact } from "../xero";
-import { refundAdminFeeCents } from "./catalog";
+import { refundAdminFeeCents, refundsEnabled } from "./catalog";
 import { revokeEnrolment } from "./learners";
 import { courseById, coursesById, type Enrolment, invoiceForOrder, messageOf, type Order, orgVatNumber, reloadOrder } from "./shared";
 
@@ -31,7 +31,8 @@ export async function refundOffer(user: AppUser, enrolment: Enrolment) {
   const { data: existing } = await admin().from("refund_requests").select("status").eq("enrolment_id", enrolment.id).maybeSingle();
   if (existing) return { ...empty, refundStatus: existing.status as string };
   if (courseFinished(enrolment)) return empty;
-  return { canRefund: true, refundStatus: null };
+  // Switched off in the admin profile: nobody is offered a refund. Requests already made still show and can be processed.
+  return { canRefund: await refundsEnabled(), refundStatus: null };
 }
 
 async function refundPartsFor(payerId: string, enrolment: Enrolment): Promise<RefundPart[]> {
@@ -73,6 +74,7 @@ export async function refundQuoteFor(user: AppUser, enrolmentId: string): Promis
   const { data } = await admin().from("enrolments").select("*").eq("id", enrolmentId).maybeSingle();
   if (!data) throw new Error("Enrolment not found");
   const enrolment = data as Enrolment;
+  if (!(await refundsEnabled())) throw new Error("Refunds can't be requested at the moment.");
   if (!selfPaid(user, enrolment)) throw new Error("Only courses you bought yourself can be refunded here.");
   if (enrolment.revoke_reason === "refunded") throw new Error("This course was already refunded.");
   if (courseFinished(enrolment)) throw new Error("A course you have completed can't be refunded.");
@@ -132,16 +134,26 @@ export type PayfastCheck = {
 /** What an admin found in Payfast for a refund whose result wasn't known. */
 export type PayfastOutcome = "sent" | "not_sent";
 
+/**
+ * What processing a refund came back with when it couldn't finish yet: Payfast pays this payment
+ * out to a bank account (it wasn't paid by card), so the admin needs the buyer's bank details.
+ */
+export type RefundDecision = {
+  bankAccountNeeded?: { banks: { value: string; label: string }[]; amountCents: number; pfPaymentId: string };
+};
+
 export async function decideRefund(
   adminUser: AppUser,
   requestId: string,
   action: "process" | "decline",
   payfastOutcome?: PayfastOutcome,
-): Promise<void> {
+  /** The buyer's bank account, for a payment Payfast refunds by bank payout. Passed to Payfast, never stored. */
+  bankAccount?: RefundBankAccount,
+): Promise<RefundDecision> {
   if (!adminUser.roles.includes("admin")) throw new Error("Admin only");
   const { data } = await admin().from("refund_requests").select("*").eq("id", requestId).single();
   if (!data) throw new Error("Refund request not found");
-  if (data.status === "processed") return;
+  if (data.status === "processed") return {};
   const payer = await loadUser(data.payer_user_id as string);
   if (!payer) throw new Error("Payer not found");
   if (data.status === "declined") throw new Error("This refund was already declined");
@@ -157,7 +169,7 @@ export async function decideRefund(
     await sendMail({ to: payer.email, ...refundDeclinedEmail() }).catch((error) =>
       console.error("Refund declined email failed", forLog(error)),
     );
-    return;
+    return {};
   }
   if (check && !payfastOutcome) {
     throw new Error(
@@ -210,25 +222,45 @@ export async function decideRefund(
   const row = claimed.data?.[0];
   if (!row) throw new Error("This refund is already being processed. Refresh in a few minutes.");
 
+  // Nothing was sent for the current payment, so the request can simply be tried again.
+  const release = () =>
+    logIfFailed(
+      admin().from("refund_requests").update({ status: "requested", processing_started_at: null, payfast_check: null }).eq("id", requestId),
+      `Resetting refund request ${requestId}`,
+    );
+
   // Each Payfast refund is saved the moment it succeeds, so a retry after a
   // failure part-way through only sends the refunds that are still missing.
   const { sent, legacyComplete } = readSentRefunds(row.payfast_refund_ids);
   const toSend = legacyComplete ? [] : remainingRefunds(allocateRefund(parts, data.amount_cents as number), sent);
   for (const part of toSend) {
+    // Payfast says first whether this payment can be refunded, and whether to its card or to a bank account.
+    let before: PayfastRefundQuery;
+    try {
+      before = await queryPayfastRefund(part.pfPaymentId);
+    } catch (error) {
+      await release();
+      throw new Error(`${messageOf(error)}. Nothing was refunded; try again.`);
+    }
+    const plan = refundPlan(before, part.amountCents);
+    if ("refused" in plan) {
+      await release();
+      throw new Error(`Payfast won't refund R${zar(part.amountCents)} on payment ${part.pfPaymentId}: ${plan.refused}`);
+    }
+    if (plan.method === "BANK_PAYOUT" && !bankAccount) {
+      // Not paid by card: Payfast pays it into the buyer's bank account, so the admin needs it from them.
+      await release();
+      return { bankAccountNeeded: { banks: before.banks, amountCents: part.amountCents, pfPaymentId: part.pfPaymentId } };
+    }
     // Written before the call: if this request dies mid-call, the check stops anyone sending it again unseen.
     const intent: PayfastCheck = { ...part, startedAt: new Date().toISOString() };
     await must(admin().from("refund_requests").update({ payfast_check: intent }).eq("id", requestId), "Could not start the Payfast refund");
-    let refundId: string;
     try {
-      refundId = await refundPayfastPayment(part.pfPaymentId, part.amountCents);
+      await refundPayfastPayment(part.pfPaymentId, part.amountCents, plan.method === "BANK_PAYOUT" ? bankAccount : undefined);
     } catch (error) {
       if (error instanceof PayfastRefundRejected) {
-        // Payfast turned it down, so no money moved: the request can simply be tried again.
-        await logIfFailed(
-          admin().from("refund_requests").update({ status: "requested", processing_started_at: null, payfast_check: null }).eq("id", requestId),
-          `Resetting refund request ${requestId}`,
-        );
-        throw error;
+        await release();
+        throw new Error(`Payfast turned down the refund of R${zar(part.amountCents)} on payment ${part.pfPaymentId}, so nothing was refunded. ${error.message}`);
       }
       await logIfFailed(
         admin().from("refund_requests").update({ payfast_check: { ...intent, problem: messageOf(error) } }).eq("id", requestId),
@@ -238,16 +270,28 @@ export async function decideRefund(
         `Payfast didn't confirm the refund of R${zar(part.amountCents)} on payment ${part.pfPaymentId} (${messageOf(error)}). It may have been paid. Check Payfast, then say on this request whether it went through.`,
       );
     }
+    // Payfast said yes. Its refund query must now show that much less left to refund, or an admin checks.
+    const after = await queryPayfastRefund(part.pfPaymentId).catch((error: unknown) => messageOf(error));
+    const refundedCents = typeof after === "string" ? null : before.availableCents - after.availableCents;
+    if (refundedCents === null || refundedCents < part.amountCents) {
+      const problem =
+        typeof after === "string"
+          ? `Payfast accepted the refund, but checking it failed: ${after}`
+          : `Payfast accepted the refund, but still shows R${zar(after.availableCents)} left to refund (R${zar(before.availableCents)} before)`;
+      await logIfFailed(admin().from("refund_requests").update({ payfast_check: { ...intent, problem } }).eq("id", requestId), `Recording the Payfast check on refund request ${requestId}`);
+      throw new Error(`${problem}. Check payment ${part.pfPaymentId} in Payfast, then say on this request whether it was refunded.`);
+    }
+    const refundId = `confirmed by Payfast ${new Date().toISOString()}`;
     sent.push({ ...part, refundId });
     const saved = await admin().from("refund_requests").update({ payfast_refund_ids: sent, payfast_check: null }).eq("id", requestId);
     if (saved.error) {
       // The check is still set, so this payment isn't refunded again. Note the refund id on it if possible.
       await logIfFailed(
         admin().from("refund_requests").update({ payfast_check: { ...intent, refundId, problem: `Refunded in Payfast but not saved: ${saved.error.message}` } }).eq("id", requestId),
-        `Recording Payfast refund ${refundId} on refund request ${requestId}`,
+        `Recording the Payfast refund on refund request ${requestId}`,
       );
       throw new Error(
-        `Payfast refund ${refundId} (R${zar(part.amountCents)} on payment ${part.pfPaymentId}) went through but was not saved: ${saved.error.message}. Confirm it as refunded on refund request ${requestId}.`,
+        `The Payfast refund of R${zar(part.amountCents)} on payment ${part.pfPaymentId} went through but was not saved: ${saved.error.message}. Confirm it as refunded on refund request ${requestId}.`,
       );
     }
   }
@@ -259,6 +303,7 @@ export async function decideRefund(
     ...refundProcessedEmail({ amountCents: data.amount_cents as number, forSomeoneElse: enrolment.user_id !== payer.id }),
   }).catch((error) => console.error("Refund processed email failed", forLog(error)));
   await attachCredit(requestId, payer, enrolment, data.amount_cents as number);
+  return {};
 }
 
 export async function attachCredit(requestId: string, payer: AppUser, enrolment: Enrolment, amountCents: number): Promise<void> {

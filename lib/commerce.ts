@@ -3,7 +3,7 @@
  * Split by area into lib/commerce/*; import from here ("@/lib/commerce") outside the folder.
  */
 export { type Landing, type Enrolment, snapshot, extensionOpen, assertRole } from "./commerce/shared";
-export { listPublishedCourses, getPublishedCourse, refundAdminFeeCents, saveRefundAdminFee, type CourseInput, createCourse, saveCourse, saveSettings } from "./commerce/catalog";
+export { listPublishedCourses, getPublishedCourse, refundAdminFeeCents, saveRefundAdminFee, refundsEnabled, saveRefundsEnabled, type CourseInput, createCourse, saveCourse, saveSettings } from "./commerce/catalog";
 export { handleItn, orderNumber } from "./commerce/checkout";
 export {
   type AddRequest,
@@ -28,7 +28,7 @@ export { MAX_SEATS_PER_ORDER, type LineRequest, type PricedLine, isOrganisationL
 export { processQueues, withQueueLock, retryOrder } from "./commerce/worker";
 export { grantFreeMonths } from "./commerce/provisioning";
 export { openCourse, revokeEnrolment, studentPortal, requestSeatExtension, type UserCourse, userCourses } from "./commerce/learners";
-export { type RefundOffer, refundQuoteFor, requestRefund, type PayfastCheck, type PayfastOutcome, decideRefund, type AdminRefund, adminRefunds } from "./commerce/refunds";
+export { type RefundOffer, refundQuoteFor, requestRefund, type PayfastCheck, type PayfastOutcome, type RefundDecision, decideRefund, type AdminRefund, adminRefunds } from "./commerce/refunds";
 export { clientPortal, clientReport } from "./commerce/organisation";
 export { inviteLearner, cancelInvite, acceptSeat, resendSeatInvite } from "./commerce/seats";
 export { freeHoldAction, type AdminHoldRequest, type AdminHoldPool, adminHolds, seatHoldTerms, extendHold } from "./commerce/holds";

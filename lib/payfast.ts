@@ -105,13 +105,9 @@ export function payfastSandbox(): boolean {
 
 /** For the admin Connections tab: Payfast's signed API ping, which checks the merchant ID and passphrase. */
 export async function payfastPing(): Promise<string> {
-  const merchantId = requiredEnv("PAYFAST_MERCHANT_ID");
-  const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, "+00:00");
-  const headers: PayfastFields = { "merchant-id": merchantId, version: "v1", timestamp };
-  const signature = payfastApiSignature(headers, process.env.PAYFAST_PASSPHRASE ?? "");
   const response = await fetch(payfastApiEndpoint("/ping"), {
     signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
-    headers: { ...headers, signature },
+    headers: signedApiHeaders(),
     cache: "no-store",
   });
   const text = (await response.text()).trim();
@@ -119,31 +115,125 @@ export async function payfastPing(): Promise<string> {
   return text.replace(/^"|"$/g, "");
 }
 
-export async function refundPayfastPayment(pfPaymentId: string, amountCents: number): Promise<string> {
-  const merchantId = requiredEnv("PAYFAST_MERCHANT_ID");
-  const passphrase = process.env.PAYFAST_PASSPHRASE ?? "";
+function signedApiHeaders(body: PayfastFields = {}): Record<string, string> {
   const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, "+00:00");
-  const headers: PayfastFields = {
-    "merchant-id": merchantId,
-    version: "v1",
-    timestamp,
+  const headers: PayfastFields = { "merchant-id": requiredEnv("PAYFAST_MERCHANT_ID"), version: "v1", timestamp };
+  // Every body field is signed along with the headers.
+  return { ...headers, signature: payfastApiSignature({ ...headers, ...body }, process.env.PAYFAST_PASSPHRASE ?? "") };
+}
+
+export type RefundMethod = "PAYMENT_SOURCE" | "BANK_PAYOUT" | "NOT_AVAILABLE";
+
+/** What Payfast's refund query says can be refunded on a payment, and how. */
+export type PayfastRefundQuery = {
+  status: "REFUNDABLE" | "COMPLETED" | "NOT_AVAILABLE" | string;
+  availableCents: number;
+  fullMethod: RefundMethod;
+  partialMethod: RefundMethod;
+  /** For a bank payout: the bank names Payfast accepts, with their labels. */
+  banks: { value: string; label: string }[];
+  errors: string[];
+};
+
+/** Reads Payfast's GET /refunds/query reply. Anything missing reads as not refundable. */
+export function readRefundQuery(json: unknown): PayfastRefundQuery {
+  const reply = (json ?? {}) as Record<string, unknown>;
+  const method = (part: unknown): RefundMethod => {
+    const value = (part as { method?: unknown } | null)?.method;
+    return value === "PAYMENT_SOURCE" || value === "BANK_PAYOUT" ? value : "NOT_AVAILABLE";
   };
+  const available = Number(reply.amount_available_for_refund);
+  return {
+    status: typeof reply.status === "string" ? reply.status : "NOT_AVAILABLE",
+    availableCents: Number.isFinite(available) ? Math.round(available) : 0,
+    fullMethod: method(reply.refund_full),
+    partialMethod: method(reply.refund_partial),
+    banks: (Array.isArray(reply.bank_names) ? reply.bank_names : [])
+      .map((bank) => bank as { bank_name?: unknown; label?: unknown })
+      .filter((bank) => typeof bank.bank_name === "string" && bank.bank_name)
+      .map((bank) => ({ value: bank.bank_name as string, label: typeof bank.label === "string" && bank.label ? bank.label : (bank.bank_name as string) })),
+    errors: (Array.isArray(reply.errors) ? reply.errors : []).filter((error): error is string => typeof error === "string"),
+  };
+}
+
+/**
+ * How a refund of this amount can be paid, or why it can't. Refunding everything that is left
+ * is a full refund; anything less is partial, and Payfast may allow each a different way.
+ */
+export function refundPlan(query: PayfastRefundQuery, amountCents: number): { method: "PAYMENT_SOURCE" | "BANK_PAYOUT" } | { refused: string } {
+  if (query.status !== "REFUNDABLE") {
+    return { refused: query.errors[0] ?? (query.status === "COMPLETED" ? "Payfast says this payment has already been refunded in full." : "Payfast says this payment can't be refunded.") };
+  }
+  if (amountCents > query.availableCents) {
+    return { refused: `Payfast has only R${zar(query.availableCents)} left to refund on this payment.` };
+  }
+  const method = amountCents >= query.availableCents ? query.fullMethod : query.partialMethod;
+  if (method === "NOT_AVAILABLE") return { refused: query.errors[0] ?? "Payfast doesn't allow this refund on this payment." };
+  return { method };
+}
+
+/** Asks Payfast what can be refunded on a payment. Payfast recommends this before every refund. */
+export async function queryPayfastRefund(pfPaymentId: string): Promise<PayfastRefundQuery> {
+  let response: Response;
+  try {
+    response = await fetch(payfastApiEndpoint(`/refunds/query/${encodeURIComponent(pfPaymentId)}`), {
+      signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
+      headers: signedApiHeaders(),
+      cache: "no-store",
+    });
+  } catch (error) {
+    throw new Error(`Could not ask Payfast about payment ${pfPaymentId}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const text = await response.text().catch(() => "");
+  if (!response.ok) throw new Error(`Payfast couldn't look up payment ${pfPaymentId} (${response.status}): ${text.slice(0, 200)}`);
+  try {
+    return readRefundQuery(JSON.parse(text));
+  } catch {
+    throw new Error(`Payfast's answer about payment ${pfPaymentId} couldn't be read`);
+  }
+}
+
+/** The buyer's bank account, for a refund Payfast pays out to a bank (a payment not made by card). */
+export type RefundBankAccount = {
+  holder: string;
+  bank: string;
+  branchCode: string;
+  accountNumber: string;
+  accountType: "current" | "savings";
+};
+
+/**
+ * What Payfast's reply to POST /refunds means. Only a reply that says success is a paid refund.
+ * A 4xx, or a readable reply that isn't success, means Payfast turned it down and no money moved;
+ * anything else (a 5xx, 408, or a 2xx that can't be read) leaves it unknown.
+ */
+export function refundReplyOutcome(status: number, text: string): "paid" | "rejected" | "unknown" {
+  if (status < 200 || status >= 300) return refundDefinitelyRejected(status) ? "rejected" : "unknown";
+  try {
+    const json = JSON.parse(text) as { status?: unknown; data?: { response?: unknown } };
+    return json.status === "success" && json.data?.response === true ? "paid" : "rejected";
+  } catch {
+    return "unknown";
+  }
+}
+
+export async function refundPayfastPayment(pfPaymentId: string, amountCents: number, bankAccount?: RefundBankAccount): Promise<void> {
   // Payfast requires a reason and notify_buyer; the reason is fixed so no one's details go to Payfast.
-  // The buyer hears from us (the credit note), not from Payfast. Every body field is signed too.
+  // The buyer hears from us (the credit note), not from Payfast.
   const body: PayfastFields = { amount: String(amountCents), notify_buyer: "0", reason: "Refund from CDE Academy" };
-  const signature = payfastApiSignature({ ...headers, ...body }, passphrase);
+  if (bankAccount) {
+    body.bank_account_holder = bankAccount.holder;
+    body.bank_name = bankAccount.bank;
+    body.bank_branch_code = bankAccount.branchCode;
+    body.bank_account_number = bankAccount.accountNumber;
+    body.bank_account_type = bankAccount.accountType;
+  }
   let response: Response;
   try {
     response = await fetch(payfastApiEndpoint(`/refunds/${encodeURIComponent(pfPaymentId)}`), {
       signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
       method: "POST",
-      headers: {
-        "merchant-id": merchantId,
-        version: "v1",
-        timestamp,
-        signature,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
+      headers: { ...signedApiHeaders(body), "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(body).toString(),
     });
   } catch (error) {
@@ -152,18 +242,11 @@ export async function refundPayfastPayment(pfPaymentId: string, amountCents: num
     throw new Error(`No answer from Payfast (${reason}); the refund may or may not have gone through`);
   }
   const text = await response.text().catch(() => "");
-  if (!response.ok) {
-    const message = `Payfast refund failed (${response.status}): ${text.slice(0, 300)}`;
-    if (refundDefinitelyRejected(response.status)) throw new PayfastRefundRejected(message);
-    throw new Error(`${message}; the refund may or may not have gone through`);
-  }
-  // Paid. An answer that can't be read must not make the refund look failed.
-  try {
-    const json = JSON.parse(text) as { data?: { pf_refund_id?: string }; pf_refund_id?: string };
-    return json.data?.pf_refund_id ?? json.pf_refund_id ?? pfPaymentId;
-  } catch {
-    return pfPaymentId;
-  }
+  const outcome = refundReplyOutcome(response.status, text);
+  if (outcome === "paid") return;
+  const message = `Payfast refund failed (${response.status}): ${text.slice(0, 300)}`;
+  if (outcome === "rejected") throw new PayfastRefundRejected(message);
+  throw new Error(`${message}; the refund may or may not have gone through`);
 }
 
 /**

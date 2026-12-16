@@ -71,6 +71,16 @@ const bodySchema = z.object({
   decision: z.enum(["process", "decline"]).optional(),
   /** What the admin found in Payfast for a refund whose result wasn't known. */
   payfastOutcome: z.enum(["sent", "not_sent"]).optional(),
+  /** For a refund Payfast pays out to a bank account: the buyer's account, passed to Payfast and not stored. */
+  bankAccount: z
+    .object({
+      holder: z.string().trim().min(1, "Enter the account holder's name.").max(255),
+      bank: z.string().trim().min(1, "Choose the bank.").max(255),
+      branchCode: z.string().trim().regex(/^\d{1,6}$/, "The branch code is up to 6 digits."),
+      accountNumber: z.string().trim().regex(/^\d{1,12}$/, "The account number is up to 12 digits."),
+      accountType: z.enum(["current", "savings"]),
+    })
+    .optional(),
   enrolmentId: z.string().uuid().optional(),
   poolId: z.string().uuid().optional(),
   name: z.string().optional(),
@@ -171,8 +181,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, message: "Retrying now. Refresh in a minute to see the result." });
     }
     if (body.action === "refund" && body.requestId && body.decision) {
-      await decideRefund(user, body.requestId, body.decision, body.payfastOutcome);
-      return NextResponse.json({ ok: true });
+      const decision = await decideRefund(user, body.requestId, body.decision, body.payfastOutcome, body.bankAccount);
+      return NextResponse.json({ ok: true, ...decision });
     }
     // The months come from the course (seats) and the admin profile (holds), never from the browser.
     if (body.action === "months" && body.enrolmentId) {

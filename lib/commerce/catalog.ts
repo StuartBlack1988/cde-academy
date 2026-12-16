@@ -31,6 +31,25 @@ export async function saveRefundAdminFee(user: AppUser, cents: number): Promise<
   await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "refund_admin_fee", detail: { cents } }), "Audit log");
 }
 
+/**
+ * Whether students can ask for refunds (platform_settings.refunds_enabled, switched in the admin
+ * profile). Off, the "Request a refund" button shows nowhere and requests are refused.
+ * Requests made before it was switched off can still be processed.
+ */
+export async function refundsEnabled(): Promise<boolean> {
+  const { data, error } = await admin().from("platform_settings").select("refunds_enabled").eq("id", 1).maybeSingle();
+  if (error) throw internal(error);
+  return data?.refunds_enabled ?? true;
+}
+
+export async function saveRefundsEnabled(user: AppUser, enabled: boolean): Promise<string> {
+  assertRole(user, "admin");
+  const { error } = await admin().from("platform_settings").update({ refunds_enabled: enabled }).eq("id", 1);
+  if (error) throw internal(error, "Could not save the refund setting");
+  await logIfFailed(admin().from("audit_log").insert({ actor_id: user.id, action: "refunds_enabled", detail: { enabled } }), "Audit log");
+  return enabled ? "Refunds are on. Students can request them again." : "Refunds are off. The Request a refund button is hidden.";
+}
+
 export type CourseInput = {
   slug: string;
   title: string;

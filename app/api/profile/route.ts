@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { handOverPermissions, inviteOrgAdmin, removeOrgAdmin, saveRefundAdminFee, setOrgAdminPermissions } from "@/lib/commerce";
+import { handOverPermissions, inviteOrgAdmin, removeOrgAdmin, saveRefundAdminFee, saveRefundsEnabled, setOrgAdminPermissions } from "@/lib/commerce";
 import { orgPermissionInfo } from "@/lib/org-permissions";
 import { assertLegalTicked, findByEmail, inviteUser, recordLegalAcceptance } from "@/lib/accounts";
 import { emailHash, normaliseEmail } from "@/lib/crypto";
@@ -73,6 +73,7 @@ const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("referral-source-add"), label: z.string().max(60), asksDetail: z.boolean() }),
   z.object({ action: z.literal("referral-source-remove"), id: z.string().uuid() }),
   z.object({ action: z.literal("refund-admin-fee"), cents: z.number().int().min(0).max(10_000_000) }),
+  z.object({ action: z.literal("refunds-enabled"), enabled: z.boolean() }),
   z.object({
     action: z.literal("platform-settings"),
     seatHoldMonths: z.number().int(),
@@ -202,6 +203,8 @@ export async function POST(request: Request) {
         response.cookies.delete("cde_active");
         return response;
       }
+      case "refunds-enabled":
+        return NextResponse.json({ message: await saveRefundsEnabled(user, body.enabled) });
       case "mfa-roles":
         return NextResponse.json({ message: await saveMfaRoles(user, body.roles) });
       case "notification-email":

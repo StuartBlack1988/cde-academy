@@ -30,7 +30,17 @@ delete process.env.PAYFAST_VALIDATE_URL;
 
 type Call = { host: string; path: string; method: string; body?: string };
 const calls: Call[] = [];
-const fake = { talentDown: false, identityDelayMs: 0, itnValid: true };
+const fake = {
+  talentDown: false,
+  identityDelayMs: 0,
+  itnValid: true,
+  /** How Payfast's refund query says a payment is refunded. */
+  refundMethod: "PAYMENT_SOURCE" as "PAYMENT_SOURCE" | "BANK_PAYOUT",
+  /** Payfast answers success to a refund but doesn't take it off the payment (what its sandbox did). */
+  refundSwallowed: false,
+};
+/** What Payfast has left to refund on each payment, in cents; R1 000 until a refund is taken off. */
+const refundable = new Map<string, number>();
 let nextId = 1000;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const realFetch = globalThis.fetch;
@@ -48,7 +58,19 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => 
     return json({ access_token: `access-${nextId++}`, refresh_token: `refresh-${nextId++}`, expires_in: 1800 });
   }
   if (url.hostname === "sandbox.payfast.co.za" && url.pathname === "/eng/query/validate") return new Response(fake.itnValid ? "VALID" : "INVALID");
-  if (url.hostname === "api.payfast.co.za" && url.pathname.startsWith("/refunds/")) return json({ data: { pf_refund_id: `refund-${nextId++}` } });
+  if (url.hostname === "api.payfast.co.za" && url.pathname.startsWith("/refunds/query/")) {
+    const id = decodeURIComponent(url.pathname.split("/")[3]);
+    const method = { method: fake.refundMethod };
+    const banks = [{ bank_name: "FNB", label: "FNB" }];
+    return json({ status: "REFUNDABLE", amount_available_for_refund: refundable.get(id) ?? 100000, refund_full: method, refund_partial: method, bank_names: banks, errors: [] });
+  }
+  if (url.hostname === "api.payfast.co.za" && url.pathname.startsWith("/refunds/") && method === "POST") {
+    const id = decodeURIComponent(url.pathname.split("/")[2]);
+    const form = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+    if (fake.refundMethod === "BANK_PAYOUT" && !form.get("bank_account_number")) return json({ code: 400, status: "failed", data: { response: "Bank details required" } }, 400);
+    if (!fake.refundSwallowed) refundable.set(id, (refundable.get(id) ?? 100000) - Number(form.get("amount")));
+    return json({ code: 200, status: "success", data: { response: true, message: "Success" } });
+  }
   if (url.hostname === "api.xero.com") {
     const path = url.pathname.replace("/api.xro/2.0", "");
     if (path === "/Contacts") return method === "GET" ? json({ Contacts: [] }) : json({ Contacts: [{ ContactID: `contact-${nextId++}` }] });
@@ -650,7 +672,7 @@ describe("order pipeline", { skip }, () => {
     assert.ok(quote.refundableCents > 0 && quote.refundableCents <= 10000, "At most the course's own R100, not the whole R280");
     const request = await check(admin().from("refund_requests").select("id").eq("enrolment_id", enrolment.id).single());
     await decideRefund({ ...orgAdmin, roles: ["admin"] }, request.id, "process");
-    const refunds = callsTo("api.payfast.co.za", /^\/refunds\//);
+    const refunds = callsTo("api.payfast.co.za", /^\/refunds\//).filter((call) => call.method === "POST");
     assert.equal(refunds.length, 1);
     assert.equal(refunds[0].path, `/refunds/pf-f-${run}`, "Refunded from the shared payment");
     const refundBody = new URLSearchParams(refunds[0].body ?? "");
@@ -670,6 +692,86 @@ describe("order pipeline", { skip }, () => {
     const seatsStill = await check(admin().from("seat_pools").select("seats_left").eq("course_id", seatCourse));
     assert.deepEqual(seatsStill, [{ seats_left: 2 }], "The organisation's seats are untouched");
     await admin().from("refund_requests").delete().eq("id", request.id);
+  });
+
+  /** A course an organisation admin bought for themselves through Payfast, and their refund request for it. */
+  async function refundablePurchase(tag: string) {
+    const { orgAdmin } = await cartBuyer();
+    const course = await makeCourse();
+    await cart.addToCart(orgAdmin, { lineType: "enrolment", courseId: course });
+    const line = (await cart.cartView(orgAdmin, undefined)).lines[0];
+    await cart.updateCartLine(orgAdmin, line.id, { billTo: "personal" });
+    const paid = await payCart(orgAdmin, { separate: true, capacity: "personal" });
+    const pfPaymentId = `pf-${tag}-${run}`;
+    await handleItn(itnBody({ m_payment_id: paid.checkoutId, pf_payment_id: pfPaymentId, amount_gross: "100.00" }));
+    for (const order of paid.orders) await work(await reload(order.id), new Date());
+    const enrolment = await check(admin().from("enrolments").select("id").eq("course_id", course).eq("user_id", orgAdmin.id).single());
+    return { orgAdmin, enrolmentId: enrolment.id, pfPaymentId, asAdmin: { ...orgAdmin, roles: ["admin" as const] } };
+  }
+
+  test("refunds switched off: no refund is offered and requests are refused", async () => {
+    const { orgAdmin, enrolmentId } = await refundablePurchase("off");
+    await check(admin().from("platform_settings").update({ refunds_enabled: false }).eq("id", 1).select("id"));
+    try {
+      await assert.rejects(requestRefund(orgAdmin, enrolmentId, "http://localhost:3000"), /can't be requested/);
+      const { data } = await admin().from("refund_requests").select("id").eq("enrolment_id", enrolmentId);
+      assert.deepEqual(data, [], "No request was made");
+    } finally {
+      await admin().from("platform_settings").update({ refunds_enabled: true }).eq("id", 1);
+    }
+    const quote = await requestRefund(orgAdmin, enrolmentId, "http://localhost:3000");
+    assert.ok(quote.refundableCents > 0, "Back on, it can be requested");
+    await admin().from("refund_requests").delete().eq("enrolment_id", enrolmentId);
+  });
+
+  test("refund of a payment Payfast pays out to a bank: the admin is asked for the account, then it is sent with it", async () => {
+    const { orgAdmin, enrolmentId, pfPaymentId, asAdmin } = await refundablePurchase("bank");
+    const quote = await requestRefund(orgAdmin, enrolmentId, "http://localhost:3000");
+    const request = await check(admin().from("refund_requests").select("id").eq("enrolment_id", enrolmentId).single());
+    fake.refundMethod = "BANK_PAYOUT";
+    try {
+      calls.length = 0;
+      const first = await decideRefund(asAdmin, request.id, "process");
+      assert.deepEqual(first.bankAccountNeeded, { banks: [{ value: "FNB", label: "FNB" }], amountCents: quote.refundableCents, pfPaymentId });
+      assert.equal(callsTo("api.payfast.co.za", /^\/refunds\//).filter((call) => call.method === "POST").length, 0, "Nothing was sent without the account");
+      const waiting = await check(admin().from("refund_requests").select("status, payfast_check").eq("id", request.id).single());
+      assert.deepEqual(waiting, { status: "requested", payfast_check: null }, "The request waits for the account, free to process again");
+
+      const account = { holder: "Test Learner", bank: "FNB", branchCode: "250655", accountNumber: "62000000000", accountType: "current" as const };
+      assert.deepEqual(await decideRefund(asAdmin, request.id, "process", undefined, account), {});
+      const sent = callsTo("api.payfast.co.za", /^\/refunds\//).filter((call) => call.method === "POST");
+      assert.equal(sent.length, 1);
+      const body = new URLSearchParams(sent[0].body ?? "");
+      assert.deepEqual(
+        [body.get("bank_account_holder"), body.get("bank_name"), body.get("bank_branch_code"), body.get("bank_account_number"), body.get("bank_account_type")],
+        ["Test Learner", "FNB", "250655", "62000000000", "current"],
+      );
+      const done = await check(admin().from("refund_requests").select("status, payfast_refund_ids").eq("id", request.id).single());
+      assert.equal(done.status, "processed");
+      assert.doesNotMatch(JSON.stringify(done.payfast_refund_ids), /62000000000/, "The account isn't stored");
+    } finally {
+      fake.refundMethod = "PAYMENT_SOURCE";
+      await admin().from("refund_requests").delete().eq("id", request.id);
+    }
+  });
+
+  test("a refund Payfast says yes to but doesn't take off the payment is held for an admin to check, not recorded as paid", async () => {
+    const { orgAdmin, enrolmentId, asAdmin } = await refundablePurchase("swallowed");
+    await requestRefund(orgAdmin, enrolmentId, "http://localhost:3000");
+    const request = await check(admin().from("refund_requests").select("id").eq("enrolment_id", enrolmentId).single());
+    fake.refundSwallowed = true;
+    try {
+      await assert.rejects(decideRefund(asAdmin, request.id, "process"), /still shows R/);
+      const held = await check(admin().from("refund_requests").select("status, payfast_check, payfast_refund_ids").eq("id", request.id).single());
+      assert.equal(held.status, "processing");
+      assert.ok(held.payfast_check, "An admin must check Payfast before it goes on");
+      assert.deepEqual(held.payfast_refund_ids, [], "Not recorded as refunded");
+      const access = await check(admin().from("enrolments").select("revoke_reason").eq("id", enrolmentId).single());
+      assert.notEqual(access.revoke_reason, "refunded", "Course access isn't ended");
+    } finally {
+      fake.refundSwallowed = false;
+      await admin().from("refund_requests").delete().eq("id", request.id);
+    }
   });
 
   test("an organisation's cart, left on the default, is one payment and one invoice to the organisation with its VAT number", async () => {
