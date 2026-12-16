@@ -382,6 +382,32 @@ describe("order pipeline", { skip }, () => {
     assert.equal(pools.length, 2, "Both seat purchases were set up");
   });
 
+  test("every course is a product, orders name it, and organisation cart lines stay billed to the organisation", async () => {
+    const course = await makeCourse();
+    const product = await check(admin().from("products").select("*").eq("course_id", course).single());
+    assert.equal(product.kind, "course", "Making a course makes its product");
+    assert.equal(product.price_cents, null, "A course's prices stay on the course");
+
+    const order = await paidOrder(await makePerson(), course);
+    assert.equal(order.product_id, product.id, "The order names the course's product");
+
+    const payer = order.payer_user_id;
+    const org = await makeOrganisation();
+    const unbilled = await admin()
+      .from("cart_items")
+      .insert({ user_id: payer, organisation_id: org, bill_to_organisation_id: null, line_type: "seats", product_id: product.id, quantity: 2 });
+    assert.equal(unbilled.error?.code, "23514", "Seats can't be invoiced to the person");
+    const personal = await admin()
+      .from("cart_items")
+      .insert({ user_id: payer, line_type: "enrolment", product_id: product.id })
+      .select("id")
+      .single();
+    assert.equal(personal.error, null, "A personal enrolment line can be invoiced to the person");
+    const again = await admin().from("cart_items").insert({ user_id: payer, line_type: "enrolment", product_id: product.id });
+    assert.equal(again.error?.code, "23505", "The same course is in the cart once");
+    await admin().from("cart_items").delete().eq("user_id", payer);
+  });
+
   test("server instances share one Xero access token and only one refreshes it", async () => {
     await check(admin().from("xero_connections").update({ access_token_ciphertext: null, access_expires_at: null, refresh_locked_until: null }).eq("id", 1));
     fake.identityDelayMs = 300;

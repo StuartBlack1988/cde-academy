@@ -183,7 +183,8 @@ alter table public.orders add column product_id uuid references public.products 
 alter table public.orders alter column course_id drop not null;  -- downloads/webinars have no course
 ```
 
-- A course's prices (individual, seat, extension) and fees stay where they are; its product row is how it appears in the catalogue and the cart. `createCourse` inserts the product row; `published` on the course still decides whether new enrolments and seats can be bought (extensions still work on an unpublished course, as today).
+- **As built:** a trigger on `courses` makes each course's product (so courses made by scripts and tests get one too), not `createCourse`; `orders.course_id` stays not null until phase 2; `cart_items.bill_to_organisation_id` cascades on delete instead of nulling; the organisation-line check uses `is not distinct from`, because `bill_to = organisation_id` with a null bill-to passes a check; `create_checkout` fills each order's `product_id` from its course when the line doesn't give one.
+- A course's prices (individual, seat, extension) and fees stay where they are; its product row is how it appears in the catalogue and the cart. Every course has its product row; `published` on the course still decides whether new enrolments and seats can be bought (extensions still work on an unpublished course, as today).
 - RLS: products readable when `active`; cart items select own rows.
 
 Then: `npx supabase migration up` and `npx supabase gen types typescript --local --schema public > lib/database.types.ts`.
@@ -300,7 +301,7 @@ No DB calls or `@/` imports, like `lib/access.ts`:
 ## Order of work
 
 1. Migration 032 + types; move invoicing to `checkout_invoices`; every existing payment flow creates a one-line checkout with one invoice. **Ship on its own**: no change users can see; the integration tests prove it. *Done.*
-2. Migration 033 + types; products backfill; `createCourse` makes a product.
+2. Migration 033 + types; products backfill; every course has a product. *Done.*
 3. `lib/commerce/pricing.ts` (`priceLine`, extracted from `createCheckout` and `holdExtensionCheckout`); the existing buttons keep working through it.
 4. `lib/cart-rules.ts` + unit tests.
 5. `lib/commerce/cart.ts`, `/api/cart`, the `/cart` page (per-line invoiced-to choice, separate payments switch, capacity choice), the header link, guest cart merge.

@@ -47,6 +47,8 @@ export type Order = {
   checkout_id: string;
   /** Who the order is invoiced to: an organisation, or null for the payer. */
   bill_to_organisation_id: string | null;
+  /** What was bought, in the catalogue (a course's product for course orders). */
+  product_id: string | null;
   pf_payment_id: string | null;
   provision_status: string;
   /** Failed tries since the last success or admin retry, and when the next may run (lib/retry.ts). */
@@ -183,6 +185,8 @@ export type CheckoutLine = {
   organisation_id: string | null;
   bill_to_organisation_id: string | null;
   course_id: string;
+  /** Defaults to the course's product. */
+  product_id?: string;
   type: DbEnum<"order_type">;
   quantity: number;
   unit_amount_cents: number;
