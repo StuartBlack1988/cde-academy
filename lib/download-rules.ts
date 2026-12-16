@@ -16,9 +16,15 @@ export const DOWNLOAD_LINK_SECONDS = 60;
 export const PRIVATE_BUCKET = "downloads";
 export const PUBLIC_BUCKET = "download-previews";
 
-/** Where a download's files live: the private bucket holds the original, clear previews and buyers' copies; the public one blurred previews and covers. */
+/**
+ * Where a download's files live: the private bucket holds the original, clear previews and
+ * buyers' copies; the public one blurred previews and covers. Each upload of an original gets
+ * its own name (`version`), so one that fails its checks never replaces the file in use.
+ */
 export const paths = {
-  original: (productId: string) => `originals/${productId}.pdf`,
+  original: (productId: string, version: string) => `originals/${productId}/${version}.pdf`,
+  /** Whether `path` is one of this download's originals (an upload the admin asks to use). */
+  isOriginalOf: (productId: string, path: string) => new RegExp(`^originals/${productId}/[0-9a-f-]{36}\\.pdf$`).test(path),
   clearPreview: (productId: string, page: number) => `previews/${productId}/${page}.jpg`,
   licensed: (userId: string, entitlementId: string) => `licensed/${userId}/${entitlementId}.pdf`,
   blurredPreview: (productId: string, page: number) => `${productId}/${page}.jpg`,

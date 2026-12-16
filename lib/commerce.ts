@@ -37,3 +37,19 @@ export { adminHome, type AdminOrderView, adminUserDetail, type AdminSeat, adminS
 export { type BillingRow, billingHistory, invoiceForViewer } from "./commerce/billing";
 export { type ManualPaymentInput, recordManualPayment, type ManualRefundInput, recordManualRefund, manualPaymentOptions } from "./commerce/reconcile";
 export { permissionsOnlyHeldBy } from "./org-permissions";
+export {
+  type AdminDownload,
+  type AdminDownloadCategory,
+  adminDownloads,
+  createDownload,
+  saveDownload,
+  startUpload,
+  finishUpload,
+  originalLink,
+  startPreviews,
+  finishPreviews,
+  startCover,
+  finishCover,
+  removeCover,
+  saveDownloadCategory,
+} from "./commerce/downloads";

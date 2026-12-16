@@ -101,7 +101,7 @@ async function makeDownloadWithFile(): Promise<{ id: string; title: string; slug
   pdf.text(72, 72, "Carb counting, page 1", { size: 14 });
   pdf.addPage();
   pdf.text(72, 72, "Carb counting, page 2", { size: 14 });
-  const original = paths.original(product.id);
+  const original = paths.original(product.id, crypto.randomUUID());
   await check(admin().storage.from(PRIVATE_BUCKET).upload(original, pdf.toBytes("Carb counting"), { contentType: "application/pdf", upsert: true }));
   made.files.push(original);
   await check(admin().from("products").update({ file_path: original }).eq("id", product.id));
@@ -339,7 +339,8 @@ describe("downloads in the cart", { skip }, () => {
   test("a download whose file is missing is retried, then set up once the file is there", async () => {
     const buyer = await makePerson();
     const guide = await makeDownloadWithFile();
-    await admin().storage.from(PRIVATE_BUCKET).remove([paths.original(guide.id)]);
+    const { file_path: original } = await check(admin().from("products").select("file_path").eq("id", guide.id).single());
+    await admin().storage.from(PRIVATE_BUCKET).remove([original!]);
     const order = await paidDownload(buyer, guide.id);
     await processOrder(order, new Date());
     const failed = await reloadOrder(order.id);
@@ -351,7 +352,7 @@ describe("downloads in the cart", { skip }, () => {
 
     const pdf = new PdfDocument();
     pdf.text(72, 72, "Back again", { size: 14 });
-    await check(admin().storage.from(PRIVATE_BUCKET).upload(paths.original(guide.id), pdf.toBytes("Back"), { contentType: "application/pdf", upsert: true }));
+    await check(admin().storage.from(PRIVATE_BUCKET).upload(original!, pdf.toBytes("Back"), { contentType: "application/pdf", upsert: true }));
     await processOrder(failed, new Date(new Date(failed.provision_retry_at!).getTime() + 1000));
     assert.equal((await reloadOrder(order.id)).provision_status, "complete");
     assert.equal((await check(admin().from("entitlements").select("id").eq("user_id", buyer.id))).length, 1, "Still one entitlement");

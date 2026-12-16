@@ -4,6 +4,8 @@ import { redirect } from "next/navigation";
 import { ReferralGate } from "@/components/referral-gate";
 import { PortalHeader, labels } from "@/components/chrome";
 import { CoursesPanel, type AdminCourse } from "@/components/admin-courses";
+import { DownloadsPanel, ProductsNav } from "@/components/admin-downloads";
+import { adminDownloads } from "@/lib/commerce";
 import { ActionForm } from "@/components/pay-form";
 import { FreeExtension, HoldExtension } from "@/components/admin-seats";
 import { CrudPanel, DriftPanel } from "@/components/admin-crud";
@@ -88,6 +90,8 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       : Promise.resolve(null as FeedbackReport | null),
   ]);
   const courses = data.courses as AdminCourse[];
+  const productsView = query.view === "downloads" ? "downloads" : "courses";
+  const downloads = tab === "products" && productsView === "downloads" ? await adminDownloads() : null;
   // The Course feedback view shows testimonials with the writer's name, so opening it is recorded (POPIA s 19).
   if (feedback) {
     await logIfFailed(
@@ -116,8 +120,10 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       <PortalHeader title="Admin portal" name={user.name} roles={user.roles} portal="admin" active={tab} />
       <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
-        {/* Downloads (phase 2) and webinars (phase 3) join Courses here, as views of this tab. */}
-        {tab === "products" ? <CoursesPanel courses={courses} /> : null}
+        {/* Courses and downloads are views of this tab; webinars (phase 3) join them. */}
+        {tab === "products" ? <ProductsNav view={productsView} /> : null}
+        {tab === "products" && productsView === "courses" ? <CoursesPanel courses={courses} /> : null}
+        {downloads ? <DownloadsPanel downloads={downloads.downloads} categories={downloads.categories} /> : null}
         {tab === "system" ? (
           // Streams in when the outside services answer, so the rest of the tab doesn't wait for them.
           <Suspense fallback={<ConnectionsLoading />}>

@@ -109,7 +109,7 @@ As built: the two new enum values are in `037_download_enums.sql` on their own, 
 
 ### Admin
 
-- Products tab gets its `Switcher`: **Courses | Downloads**.
+- Products tab gets two view links (`aria-current`, like Feedback's): **Courses | Downloads**.
 - Downloads: list grouped by category (title, price, active, sales), and an editor: title, slug, category, summary, description, price, active, order, the PDF (upload with progress, replaced in place), previews (regenerate), optional cover image. A small categories editor (add, rename, order).
 - Replacing a PDF affects new buyers only; existing buyers keep their copy (a "re-issue copies" action can come later).
 - Billing: a download order shows "Downloaded" or "Not downloaded". Refunds go through **Record refund** (`recordManualRefund`) after refunding in Payfast; "End access" applies to downloads too (revokes the entitlement, deletes the copy) and the dialog warns when the copy has been downloaded. Buyers don't request download refunds in the app; the Library says to contact us.
@@ -152,7 +152,7 @@ As built: the two new enum values are in `037_download_enums.sql` on their own, 
 2. `lib/storage.ts`, `lib/watermark.ts` (pdf-lib), `lib/download-rules.ts`, with unit tests. *Done.*
 3. Products name the line (`productId` through `LineRequest`, `CartLine`, the guest cookie); the `download` line in pricing and cart rules. *Done.*
 4. Provisioning (`download_purchase`), entitlements, invoicing account code, receipt wording. *Done.*
-5. Admin Products → Downloads: upload, previews (pdfjs-dist), editor, categories; CSP.
+5. Admin Products → Downloads: upload, previews (pdfjs-dist), editor, categories; CSP. *Done.*
 6. Public Resources pages and header link; Add to cart for downloads.
 7. Library: `/library`, portal tabs, download endpoint, soft limit; Choose portal and new accounts.
 8. Licence section, `TERMS_VERSION`, checkout tick and its record.

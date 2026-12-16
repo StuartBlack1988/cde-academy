@@ -15,15 +15,20 @@ export function createNonce(): string {
  */
 export function contentSecurityPolicy(nonce: string): string {
   const dev = process.env.NODE_ENV !== "production";
+  // Supabase Storage: download previews and covers are shown from it, and the admin's browser
+  // uploads PDFs and images straight to it.
+  const storage = supabaseOrigin();
   // Vercel's comments toolbar on preview deployments loads from vercel.live.
   const toolbar = process.env.VERCEL_ENV === "preview" ? " https://vercel.live" : "";
   return [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
+    `img-src 'self' data: blob:${storage}`,
     "font-src 'self' data:",
-    `connect-src 'self'${dev ? " ws:" : ""}${toolbar}`,
+    `connect-src 'self'${storage}${dev ? " ws:" : ""}${toolbar}`,
+    // pdf.js renders download previews in a worker (admin only).
+    "worker-src 'self' blob:",
     `frame-src 'self'${toolbar}`,
     // The Payfast checkout form posts to Payfast.
     "form-action 'self' https://*.payfast.co.za",
@@ -32,4 +37,13 @@ export function contentSecurityPolicy(nonce: string): string {
     "object-src 'none'",
     ...(dev ? [] : ["upgrade-insecure-requests"]),
   ].join("; ");
+}
+
+/** " <origin>" of the Supabase project, or "" when it isn't configured. */
+function supabaseOrigin(): string {
+  try {
+    return ` ${new URL(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").origin}`;
+  } catch {
+    return "";
+  }
 }

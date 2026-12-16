@@ -81,7 +81,11 @@ describe("downloads: rules", () => {
   });
 
   it("keeps each kind of file in its own place", () => {
-    assert.equal(paths.original("p1"), "originals/p1.pdf");
+    const version = "0b8f3f5e-4a43-4f7e-9f55-0d7e8f1c2a11";
+    assert.equal(paths.original("p1", version), `originals/p1/${version}.pdf`);
+    assert.equal(paths.isOriginalOf("p1", paths.original("p1", version)), true);
+    assert.equal(paths.isOriginalOf("p1", paths.original("p2", version)), false, "Another download's file");
+    assert.equal(paths.isOriginalOf("p1", `originals/p1/../../licensed/u/e.pdf`), false);
     assert.equal(paths.licensed("u1", "e1"), "licensed/u1/e1.pdf");
     assert.equal(paths.clearPreview("p1", 2), "previews/p1/2.jpg");
     assert.equal(paths.blurredPreview("p1", 2), "p1/2.jpg");
