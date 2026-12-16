@@ -8,7 +8,7 @@ import { formatDate } from "../format";
 import { sendMail } from "../mailer";
 import { type PayfastFields, payfastProcessUrl } from "../payfast";
 import { checkoutFields } from "./checkout";
-import { courseById, type Order, settings } from "./shared";
+import { courseById, type Order, settings, startCheckout } from "./shared";
 
 /**
  * The organisation's seat purchases for one course that still hold seats nobody has taken up:
@@ -109,37 +109,38 @@ export async function holdExtensionCheckout(
   const course = await courseById(courseId);
   const fee = action === "reinstate" ? config.hold_reinstatement_fee_cents : config.hold_extension_fee_cents;
   const free = fee === 0;
-  const { data: order, error } = await admin()
-    .from("orders")
-    .insert({
-      payer_user_id: user.id,
-      organisation_id: user.organisationId,
-      course_id: courseId,
-      type: "hold_extension",
-      quantity: 1,
-      unit_amount_cents: fee,
-      amount_cents: fee,
-      refund_percent: course.refund_percent,
-      access_months: null,
-      // A free extension needs no payment or invoice.
-      ...(free ? { status: "paid", invoice_status: "complete" } : {}),
-      metadata: {
-        poolIds: pools.map((pool) => pool.id),
-        months,
-        unused: pools.reduce((sum, pool) => sum + pool.unused, 0),
-        waiting: pools.reduce((sum, pool) => sum + pool.waiting, 0),
-        ...(action === "reinstate" ? { reinstatement: true } : {}),
+  // A free extension needs no payment or invoice (a R0 invoice is complete from the start).
+  const checkout = await startCheckout(
+    user.id,
+    [
+      {
+        organisation_id: user.organisationId,
+        bill_to_organisation_id: user.organisationId,
+        course_id: courseId,
+        type: "hold_extension",
+        quantity: 1,
+        unit_amount_cents: fee,
+        amount_cents: fee,
+        refund_percent: course.refund_percent,
+        access_months: null,
+        metadata: {
+          poolIds: pools.map((pool) => pool.id),
+          months,
+          unused: pools.reduce((sum, pool) => sum + pool.unused, 0),
+          waiting: pools.reduce((sum, pool) => sum + pool.waiting, 0),
+          ...(action === "reinstate" ? { reinstatement: true } : {}),
+        },
       },
-    })
-    .select("*")
-    .single();
-  if (error || !order) throw internal(error, action === "reinstate" ? "Could not start the reinstatement" : "Could not start the extension");
+    ],
+    { paid: free, failureMessage: action === "reinstate" ? "Could not start the reinstatement" : "Could not start the extension" },
+  );
+  const order = checkout.orders[0];
   if (free) {
-    await applyHoldExtension(order as Order);
+    await applyHoldExtension(order);
     await must(admin().from("orders").update({ provision_status: "complete", provision_error: null }).eq("id", order.id));
     return { free: true };
   }
-  const fields = checkoutFields(order as Order, course, user, origin, "/client?tab=seats&paid=1");
+  const fields = checkoutFields(checkout, order, course, user, origin, "/client?tab=seats&paid=1");
   return { free: false, url: payfastProcessUrl(), fields, orderId: order.id };
 }
 

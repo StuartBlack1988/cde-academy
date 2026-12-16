@@ -19,6 +19,52 @@ export type Database = {
                   Relationships: [
                     
                   ]
+                },"checkout_invoices": {
+                  Row: {
+                    "amount_cents": number,"bill_to_organisation_id": string | null,"checkout_id": string,"created_at": string,"id": string,"invoice_error": string | null,"invoice_failures": number,"invoice_retry_at": string | null,"invoice_status": Database["public"]['Enums']["job_status"],"xero_invoice_id": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_cents": number,"bill_to_organisation_id"?: string | null,"checkout_id": string,"created_at"?: string,"id"?: string,"invoice_error"?: string | null,"invoice_failures"?: number,"invoice_retry_at"?: string | null,"invoice_status"?: Database["public"]['Enums']["job_status"],"xero_invoice_id"?: string | null
+                  }
+                  Update: {
+                    "amount_cents"?: number,"bill_to_organisation_id"?: string | null,"checkout_id"?: string,"created_at"?: string,"id"?: string,"invoice_error"?: string | null,"invoice_failures"?: number,"invoice_retry_at"?: string | null,"invoice_status"?: Database["public"]['Enums']["job_status"],"xero_invoice_id"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "checkout_invoices_bill_to_organisation_id_fkey"
+      columns: ["bill_to_organisation_id"]
+isOneToOne: false
+      referencedRelation: "organisations"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "checkout_invoices_checkout_id_fkey"
+      columns: ["checkout_id"]
+isOneToOne: false
+      referencedRelation: "checkouts"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"checkouts": {
+                  Row: {
+                    "amount_cents": number,"cart_item_ids": (string)[],"created_at": string,"id": string,"payer_user_id": string,"pf_payment_id": string | null,"status": Database["public"]['Enums']["order_status"]
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_cents": number,"cart_item_ids"?: (string)[],"created_at"?: string,"id"?: string,"payer_user_id": string,"pf_payment_id"?: string | null,"status"?: Database["public"]['Enums']["order_status"]
+                  }
+                  Update: {
+                    "amount_cents"?: number,"cart_item_ids"?: (string)[],"created_at"?: string,"id"?: string,"payer_user_id"?: string,"pf_payment_id"?: string | null,"status"?: Database["public"]['Enums']["order_status"]
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "checkouts_payer_user_id_fkey"
+      columns: ["payer_user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"course_feedback": {
                   Row: {
                     "academy_comment_ciphertext": string | null,"academy_rating": number | null,"course_comment_ciphertext": string | null,"course_id": string,"course_rating": number | null,"created_at": string,"enrolment_id": string | null,"id": string,"skipped": boolean,"testimonial_ciphertext": string | null,"testimonial_consent": boolean,"user_id": string | null
@@ -223,17 +269,29 @@ isOneToOne: false
                   ]
                 },"orders": {
                   Row: {
-                    "access_months": number | null,"amount_cents": number,"course_id": string,"created_at": string,"duplicate_of_enrolment": string | null,"id": string,"invoice_error": string | null,"invoice_failures": number,"invoice_retry_at": string | null,"invoice_status": Database["public"]['Enums']["job_status"],"metadata": NonNullable<Json>,"note": string | null,"organisation_id": string | null,"paid_at": string | null,"payer_user_id": string,"payment_method": string,"payment_reference": string | null,"pf_payment_id": string | null,"provision_error": string | null,"provision_failures": number,"provision_retry_at": string | null,"provision_status": Database["public"]['Enums']["job_status"],"quantity": number,"recorded_by": string | null,"refund_percent": number,"status": Database["public"]['Enums']["order_status"],"type": Database["public"]['Enums']["order_type"],"unit_amount_cents": number,"xero_invoice_id": string | null
+                    "access_months": number | null,"amount_cents": number,"bill_to_organisation_id": string | null,"checkout_id": string,"course_id": string,"created_at": string,"duplicate_of_enrolment": string | null,"id": string,"metadata": NonNullable<Json>,"note": string | null,"organisation_id": string | null,"paid_at": string | null,"payer_user_id": string,"payment_method": string,"payment_reference": string | null,"pf_payment_id": string | null,"provision_error": string | null,"provision_failures": number,"provision_retry_at": string | null,"provision_status": Database["public"]['Enums']["job_status"],"quantity": number,"recorded_by": string | null,"refund_percent": number,"status": Database["public"]['Enums']["order_status"],"type": Database["public"]['Enums']["order_type"],"unit_amount_cents": number
                   }
                   ComputedFields: never
                   Insert: {
-                    "access_months"?: number | null,"amount_cents": number,"course_id": string,"created_at"?: string,"duplicate_of_enrolment"?: string | null,"id"?: string,"invoice_error"?: string | null,"invoice_failures"?: number,"invoice_retry_at"?: string | null,"invoice_status"?: Database["public"]['Enums']["job_status"],"metadata"?: NonNullable<Json>,"note"?: string | null,"organisation_id"?: string | null,"paid_at"?: string | null,"payer_user_id": string,"payment_method"?: string,"payment_reference"?: string | null,"pf_payment_id"?: string | null,"provision_error"?: string | null,"provision_failures"?: number,"provision_retry_at"?: string | null,"provision_status"?: Database["public"]['Enums']["job_status"],"quantity": number,"recorded_by"?: string | null,"refund_percent": number,"status"?: Database["public"]['Enums']["order_status"],"type": Database["public"]['Enums']["order_type"],"unit_amount_cents": number,"xero_invoice_id"?: string | null
+                    "access_months"?: number | null,"amount_cents": number,"bill_to_organisation_id"?: string | null,"checkout_id": string,"course_id": string,"created_at"?: string,"duplicate_of_enrolment"?: string | null,"id"?: string,"metadata"?: NonNullable<Json>,"note"?: string | null,"organisation_id"?: string | null,"paid_at"?: string | null,"payer_user_id": string,"payment_method"?: string,"payment_reference"?: string | null,"pf_payment_id"?: string | null,"provision_error"?: string | null,"provision_failures"?: number,"provision_retry_at"?: string | null,"provision_status"?: Database["public"]['Enums']["job_status"],"quantity": number,"recorded_by"?: string | null,"refund_percent": number,"status"?: Database["public"]['Enums']["order_status"],"type": Database["public"]['Enums']["order_type"],"unit_amount_cents": number
                   }
                   Update: {
-                    "access_months"?: number | null,"amount_cents"?: number,"course_id"?: string,"created_at"?: string,"duplicate_of_enrolment"?: string | null,"id"?: string,"invoice_error"?: string | null,"invoice_failures"?: number,"invoice_retry_at"?: string | null,"invoice_status"?: Database["public"]['Enums']["job_status"],"metadata"?: NonNullable<Json>,"note"?: string | null,"organisation_id"?: string | null,"paid_at"?: string | null,"payer_user_id"?: string,"payment_method"?: string,"payment_reference"?: string | null,"pf_payment_id"?: string | null,"provision_error"?: string | null,"provision_failures"?: number,"provision_retry_at"?: string | null,"provision_status"?: Database["public"]['Enums']["job_status"],"quantity"?: number,"recorded_by"?: string | null,"refund_percent"?: number,"status"?: Database["public"]['Enums']["order_status"],"type"?: Database["public"]['Enums']["order_type"],"unit_amount_cents"?: number,"xero_invoice_id"?: string | null
+                    "access_months"?: number | null,"amount_cents"?: number,"bill_to_organisation_id"?: string | null,"checkout_id"?: string,"course_id"?: string,"created_at"?: string,"duplicate_of_enrolment"?: string | null,"id"?: string,"metadata"?: NonNullable<Json>,"note"?: string | null,"organisation_id"?: string | null,"paid_at"?: string | null,"payer_user_id"?: string,"payment_method"?: string,"payment_reference"?: string | null,"pf_payment_id"?: string | null,"provision_error"?: string | null,"provision_failures"?: number,"provision_retry_at"?: string | null,"provision_status"?: Database["public"]['Enums']["job_status"],"quantity"?: number,"recorded_by"?: string | null,"refund_percent"?: number,"status"?: Database["public"]['Enums']["order_status"],"type"?: Database["public"]['Enums']["order_type"],"unit_amount_cents"?: number
                   }
                   Relationships: [
                     {
+      foreignKeyName: "orders_bill_to_organisation_id_fkey"
+      columns: ["bill_to_organisation_id"]
+isOneToOne: false
+      referencedRelation: "organisations"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "orders_checkout_id_fkey"
+      columns: ["checkout_id"]
+isOneToOne: false
+      referencedRelation: "checkouts"
+      referencedColumns: ["id"]
+    },{
       foreignKeyName: "orders_course_id_fkey"
       columns: ["course_id"]
 isOneToOne: false
@@ -500,6 +558,11 @@ isOneToOne: false
             "apply_extension":
 { Args: { "p_actor": string,"p_enrolment": string,"p_expected_end": string,"p_months": number,"p_new_end": string,"p_order": string,"p_source": Database["public"]['Enums']["extension_source"] }; Returns: boolean
                            },
+"create_checkout":
+{ Args: { "p_cart_items"?: (string)[],"p_lines": Json,"p_paid"?: boolean,"p_payer": string }; Returns: {
+              "checkout_id": string,"order_id": string
+            }[]
+                           },
 "crud_run_start":
 { Args: { "p_job": string,"p_run_date": string,"p_stale_seconds": number,"p_trigger": string }; Returns: {
               "attempt": number,"previous_status": string,"run_id": string
@@ -507,6 +570,9 @@ isOneToOne: false
                            },
 "is_admin":
 { Args: Record<PropertyKey, never>; Returns: boolean
+                           },
+"mark_checkout_paid":
+{ Args: { "p_checkout": string,"p_pf_payment_id": string }; Returns: boolean
                            },
 "my_org":
 { Args: Record<PropertyKey, never>; Returns: string

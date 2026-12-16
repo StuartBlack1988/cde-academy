@@ -14,6 +14,7 @@
 // profile (run create-admin or scripts/test-accounts.ts first) and one course.
 
 import { createClient } from "@supabase/supabase-js";
+import { deleteDemoOrders, insertDemoOrder } from "./demo-checkout.ts";
 import { refuseIfLive } from "./live-guard.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -44,7 +45,7 @@ type Course = {
 async function removeDemoOrders(): Promise<number> {
   const rows = check(await db.from("orders").select("id").contains("metadata", { demo: true }), "find dummy orders");
   const ids = (rows ?? []).map((row) => row.id as string);
-  if (ids.length > 0) check(await db.from("orders").delete().in("id", ids), "delete dummy orders");
+  await deleteDemoOrders(db, ids);
   return ids.length;
 }
 
@@ -112,15 +113,14 @@ async function main() {
       access_months: type === "seat_purchase" || type === "individual_enrolment" ? course.access_months : null,
       status,
       pf_payment_id: paid ? `demo-${Date.now()}-${i}` : null,
-      xero_invoice_id: paid ? `INV-DEMO-${invoiceNo++}` : null,
       provision_status: provision,
-      invoice_status: invoice,
       metadata: { demo: true, ...(type.endsWith("extension") ? { months: qty } : {}) },
       created_at: new Date(Date.now() - daysAgo * 86_400_000 - i * 3_600_000).toISOString(),
+      invoice: { status: invoice, xeroInvoiceId: paid ? `INV-DEMO-${invoiceNo++}` : null },
     };
   });
 
-  check(await db.from("orders").insert(rows), "insert dummy orders");
+  for (const { invoice, ...order } of rows) await insertDemoOrder(db, order, invoice);
   if (members.length === 0) console.log("No organisations found: seat orders were given no organisation.");
   console.log(`Removed ${removed} old dummy orders and added ${rows.length}.`);
 }

@@ -22,6 +22,7 @@
 
 import { createClient } from "@supabase/supabase-js";
 import { decryptString, emailHash, encryptString, normaliseEmail } from "../lib/crypto.ts";
+import { deleteDemoOrders, insertDemoOrder } from "./demo-checkout.ts";
 import { refuseIfLive } from "./live-guard.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? process.env.SUPABASE_URL;
@@ -53,7 +54,7 @@ async function removeDemoSeats(): Promise<{ orders: number; seats: number; enrol
     : 0;
   const enrolments = check(await db.from("enrolments").delete().in("order_id", ids).select("id"), "delete dummy enrolments") as unknown[];
   if (poolIds.length) check(await db.from("seat_pools").delete().in("id", poolIds), "delete dummy pools"); // seats cascade
-  check(await db.from("orders").delete().in("id", ids), "delete dummy seat orders");
+  await deleteDemoOrders(db, ids);
   return { orders: ids.length, seats, enrolments: enrolments.length };
 }
 
@@ -161,10 +162,10 @@ async function main() {
     const held = plan.seats.filter((seat) => seat.kind === "accepted" || seat.kind === "invited").length;
     const purchased = plan.seats.length + plan.extra;
     const left = purchased - held;
-    const order = check(
-      await db
-        .from("orders")
-        .insert({
+    const order = {
+      id: await insertDemoOrder(
+        db,
+        {
           payer_user_id: payer,
           organisation_id: org.id,
           course_id: plan.course.id,
@@ -175,16 +176,13 @@ async function main() {
           refund_percent: plan.course.refund_percent,
           access_months: plan.course.access_months,
           status: "paid",
-          xero_invoice_id: `INV-DEMO-SEATS-${invoiceNo++}`,
           provision_status: "complete",
-          invoice_status: "complete",
           metadata: TAG,
           created_at: at(-120 + index),
-        })
-        .select("id")
-        .single(),
-      "insert seat order",
-    ) as { id: string };
+        },
+        { xeroInvoiceId: `INV-DEMO-SEATS-${invoiceNo++}` },
+      ),
+    };
     const pool = check(
       await db
         .from("seat_pools")
@@ -262,10 +260,10 @@ async function main() {
 
   // One course the student bought themselves, so My courses shows both kinds of seat.
   const buyer = person("test-admin-student");
-  const individual = check(
-    await db
-      .from("orders")
-      .insert({
+  const individual = {
+    id: await insertDemoOrder(
+      db,
+      {
         payer_user_id: buyer.id,
         course_id: second.id,
         type: "individual_enrolment",
@@ -275,16 +273,13 @@ async function main() {
         refund_percent: second.refund_percent,
         access_months: second.access_months,
         status: "paid",
-        xero_invoice_id: `INV-DEMO-SEATS-${invoiceNo++}`,
         provision_status: "complete",
-        invoice_status: "complete",
         metadata: TAG,
         created_at: at(-12),
-      })
-      .select("id")
-      .single(),
-    "insert individual order",
-  ) as { id: string };
+      },
+      { xeroInvoiceId: `INV-DEMO-SEATS-${invoiceNo++}` },
+    ),
+  };
   check(
     await db.from("enrolments").insert({
       user_id: buyer.id,

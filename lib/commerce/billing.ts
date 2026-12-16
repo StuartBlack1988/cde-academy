@@ -1,7 +1,7 @@
 /** Billing history and invoice links for students and organisations. */
 import { type AppUser } from "../accounts";
 import { admin } from "../db";
-import { coursesById, humaniseType, type Order, plural, reloadOrder } from "./shared";
+import { coursesById, humaniseType, invoiceForOrder, invoicesForOrders, type Order, plural, reloadOrder } from "./shared";
 
 // ---- Billing history (organisation and student portals) ----
 
@@ -48,6 +48,7 @@ export async function billingHistory(scope: { organisationId: string } | { userI
     (order) => order.status !== "pending" || Date.now() - new Date(order.created_at).getTime() < PENDING_SHOWN_MS,
   );
   const orderIds = orders.map((order) => order.id);
+  const invoices = await invoicesForOrders(orders);
   // Refunds belong to the order that paid for the enrolment.
   const { data: enrolments } = orderIds.length
     ? await admin().from("enrolments").select("id, order_id, course_id").in("order_id", orderIds)
@@ -97,8 +98,8 @@ export async function billingHistory(scope: { organisationId: string } | { userI
       amountCents: order.amount_cents,
       status: order.status,
       fulfilment: !paid ? "not_applicable" : order.provision_status === "complete" ? "done" : order.provision_status === "failed" ? "failed" : "in_progress",
-      invoiceOrderId: order.xero_invoice_id ? order.id : null,
-      invoiceStatus: order.xero_invoice_id ? "ready" : paid && order.amount_cents > 0 ? "preparing" : "none",
+      invoiceOrderId: invoices.get(order.id)?.xero_invoice_id ? order.id : null,
+      invoiceStatus: invoices.get(order.id)?.xero_invoice_id ? "ready" : paid && order.amount_cents > 0 ? "preparing" : "none",
     };
   });
   const refundRowsOut: BillingRow[] = (refunds ?? []).map((refund) => ({
@@ -142,6 +143,7 @@ export async function invoiceForViewer(user: AppUser, orderId: string): Promise<
     user.roles.includes("admin") ||
     (order.organisation_id ? user.organisationId === order.organisation_id && user.roles.includes("client") : order.payer_user_id === user.id);
   if (!allowed) throw new Error("Order not found");
-  if (!order.xero_invoice_id) throw new Error("The invoice for this payment isn't ready yet.");
-  return order.xero_invoice_id;
+  const invoice = await invoiceForOrder(order);
+  if (!invoice?.xero_invoice_id) throw new Error("The invoice for this payment isn't ready yet.");
+  return invoice.xero_invoice_id;
 }

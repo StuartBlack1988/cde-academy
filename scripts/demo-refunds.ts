@@ -20,6 +20,7 @@
 // NEXT_PUBLIC_SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY or SUPABASE_URL / SUPABASE_SECRET_KEY.
 
 import { createClient } from "@supabase/supabase-js";
+import { deleteDemoOrders, insertDemoOrder } from "./demo-checkout.ts";
 import { refuseIfLive } from "./live-guard.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? process.env.SUPABASE_URL;
@@ -50,7 +51,7 @@ async function removeDemoRefunds(): Promise<{ refunds: number; enrolments: numbe
     ? (check(await db.from("refund_requests").delete().in("enrolment_id", enrolmentIds).select("id"), "delete dummy refunds") as unknown[])
     : [];
   if (enrolmentIds.length) check(await db.from("enrolments").delete().in("id", enrolmentIds), "delete dummy enrolments");
-  check(await db.from("orders").delete().in("id", ids), "delete dummy refund orders");
+  await deleteDemoOrders(db, ids);
   return { refunds: refunds.length, enrolments: enrolmentIds.length, orders: ids.length };
 }
 
@@ -106,28 +107,22 @@ async function main() {
     const [status, daysAgo, share] = plan[index];
     const { profile, course } = free[index];
     const paidDaysAgo = daysAgo + 10 + index;
-    const order = check(
-      await db
-        .from("orders")
-        .insert({
-          payer_user_id: profile.id,
-          course_id: course.id,
-          type: "individual_enrolment",
-          quantity: 1,
-          unit_amount_cents: course.individual_price_cents,
-          amount_cents: course.individual_price_cents,
-          refund_percent: course.refund_percent,
-          access_months: course.access_months,
-          status: "paid",
-          provision_status: "complete",
-          invoice_status: "complete",
-          metadata: TAG,
-          created_at: at(-paidDaysAgo),
-        })
-        .select("id")
-        .single(),
-      "insert dummy order",
-    ) as { id: string };
+    const order = {
+      id: await insertDemoOrder(db, {
+        payer_user_id: profile.id,
+        course_id: course.id,
+        type: "individual_enrolment",
+        quantity: 1,
+        unit_amount_cents: course.individual_price_cents,
+        amount_cents: course.individual_price_cents,
+        refund_percent: course.refund_percent,
+        access_months: course.access_months,
+        status: "paid",
+        provision_status: "complete",
+        metadata: TAG,
+        created_at: at(-paidDaysAgo),
+      }),
+    };
     const refunded = status === "processed";
     const enrolment = check(
       await db

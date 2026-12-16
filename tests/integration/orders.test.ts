@@ -65,13 +65,15 @@ console.info = (...args: unknown[]) => {
 const { admin } = await import("../../lib/db.ts");
 const { encryptString } = await import("../../lib/crypto.ts");
 const { createProfile, loadUser } = await import("../../lib/accounts.ts");
-const { processOrder, retryOrder } = await import("../../lib/commerce/worker.ts");
+const { processInvoice, processOrder, retryOrder } = await import("../../lib/commerce/worker.ts");
+const { invoiceForOrder, startCheckout } = await import("../../lib/commerce/shared.ts");
 const { upsertXeroContact } = await import("../../lib/xero.ts");
 const { MAX_ATTEMPTS } = await import("../../lib/retry.ts");
 type Order = import("../../lib/commerce/shared.ts").Order;
+type CheckoutLine = import("../../lib/commerce/shared.ts").CheckoutLine;
 
 const run = Math.random().toString(36).slice(2, 8);
-const made = { users: [] as string[], courses: [] as string[], orders: [] as string[] };
+const made = { users: [] as string[], courses: [] as string[], orders: [] as string[], checkouts: [] as string[], organisations: [] as string[] };
 let savedXero: Record<string, unknown> | null = null;
 let savedClearingAccount: string | null = null;
 let heldWorkerLock = false;
@@ -111,27 +113,54 @@ async function makeCourse(): Promise<string> {
   return row.id;
 }
 
+const enrolmentLine = (course: string): CheckoutLine => ({
+  organisation_id: null,
+  bill_to_organisation_id: null,
+  course_id: course,
+  type: "individual_enrolment",
+  quantity: 1,
+  unit_amount_cents: 10000,
+  amount_cents: 10000,
+  refund_percent: 0,
+  access_months: 3,
+  metadata: {},
+});
+
+async function checkout(payer: string, lines: CheckoutLine[], paid: boolean) {
+  const result = await startCheckout(payer, lines, { paid });
+  made.checkouts.push(result.checkoutId);
+  made.orders.push(...result.orders.map((order) => order.id));
+  return result;
+}
+
+/** A one-order checkout, already paid, as an admin-recorded or confirmed payment leaves it. */
 async function paidOrder(payer: string, course: string): Promise<Order> {
+  return (await checkout(payer, [enrolmentLine(course)], true)).orders[0];
+}
+
+async function makeOrganisation(): Promise<string> {
   const row = await check(
     admin()
-      .from("orders")
-      .insert({
-        payer_user_id: payer,
-        course_id: course,
-        type: "individual_enrolment",
-        quantity: 1,
-        unit_amount_cents: 10000,
-        amount_cents: 10000,
-        refund_percent: 0,
-        access_months: 3,
-        status: "paid",
-        paid_at: new Date().toISOString(),
-      })
-      .select("*")
+      .from("organisations")
+      .insert({ name: `IT org ${run} ${made.organisations.length}`, billing_email_ciphertext: encryptString(`billing-${run}@example.test`) })
+      .select("id")
       .single(),
   );
-  made.orders.push(row.id);
-  return row as unknown as Order;
+  made.organisations.push(row.id);
+  return row.id;
+}
+
+async function invoiceOf(order: Order) {
+  const invoice = await invoiceForOrder(order);
+  assert.ok(invoice, "The order is on an invoice");
+  return invoice;
+}
+
+/** One worker pass over an order: what it bought, then its invoice. */
+async function work(order: Order, now: Date): Promise<boolean> {
+  const provisioned = await processOrder(order, now);
+  const invoiced = await processInvoice(await invoiceOf(order), now);
+  return provisioned || invoiced;
 }
 
 async function reload(id: string): Promise<Order> {
@@ -172,9 +201,12 @@ describe("order pipeline", { skip }, () => {
       await admin().from("enrolment_extensions").delete().in("order_id", made.orders);
       await admin().from("orders").update({ duplicate_of_enrolment: null }).in("id", made.orders);
       await admin().from("enrolments").delete().in("order_id", made.orders);
+      await admin().from("seat_pools").delete().in("order_id", made.orders);
     }
     await admin().from("enrolments").delete().in("course_id", made.courses);
-    await admin().from("orders").delete().in("id", made.orders);
+    // Deleting a checkout deletes its orders and invoices.
+    await admin().from("checkouts").delete().in("id", made.checkouts);
+    await admin().from("organisations").delete().in("id", made.organisations);
     await admin().from("courses").delete().in("id", made.courses);
     await admin().from("audit_log").delete().in("actor_id", made.users);
     for (const id of made.users) {
@@ -192,32 +224,33 @@ describe("order pipeline", { skip }, () => {
 
   test("a paid enrolment is set up in TalentLMS and invoiced in Xero", async () => {
     const order = await paidOrder(await makePerson(), await makeCourse());
-    assert.equal(await processOrder(order, new Date()), true);
+    assert.equal(await work(order, new Date()), true);
 
     const done = await reload(order.id);
     assert.equal(done.provision_status, "complete");
-    assert.equal(done.invoice_status, "complete");
-    assert.match(done.xero_invoice_id ?? "", /^invoice-/);
+    const invoice = await invoiceOf(done);
+    assert.equal(invoice.invoice_status, "complete");
+    assert.match(invoice.xero_invoice_id ?? "", /^invoice-/);
     const enrolment = await check(admin().from("enrolments").select("*").eq("order_id", order.id).single());
     assert.ok(enrolment.talentlms_user_id, "The enrolment has its TalentLMS user");
     assert.equal(enrolment.lms_access, "open");
     assert.equal(callsTo("talent.test", /usersignup$/).length, 1);
     assert.equal(callsTo("api.xero.com", /\/Payments$/).length, 1);
-    assert.equal(await processOrder(done, new Date()), false, "Nothing is left to do");
+    assert.equal(await work(done, new Date()), false, "Nothing is left to do");
   });
 
   test("TalentLMS being down doesn't hold up the invoice, and access is retried later", async () => {
     const order = await paidOrder(await makePerson(), await makeCourse());
     fake.talentDown = true;
     const started = new Date();
-    await processOrder(order, started);
+    await work(order, started);
 
     const failed = await reload(order.id);
     assert.equal(failed.provision_status, "failed");
     assert.equal(failed.provision_error, "TalentLMS is down");
     assert.equal(failed.provision_failures, 1);
     assert.ok(failed.provision_retry_at && new Date(failed.provision_retry_at) > started, "A retry is scheduled");
-    assert.equal(failed.invoice_status, "complete", "Invoicing went ahead");
+    assert.equal((await invoiceOf(failed)).invoice_status, "complete", "Invoicing went ahead");
 
     assert.equal(await processOrder(failed, new Date()), false, "Not retried before its time");
 
@@ -247,16 +280,16 @@ describe("order pipeline", { skip }, () => {
     const payer = await makePerson();
     const course = await makeCourse();
     const first = await paidOrder(payer, course);
-    await processOrder(first, new Date());
+    await work(first, new Date());
     const enrolment = await check(admin().from("enrolments").select("id").eq("order_id", first.id).single());
 
     const second = await paidOrder(payer, course);
-    await processOrder(second, new Date());
+    await work(second, new Date());
     const held = await reload(second.id);
     assert.equal(held.provision_status, "failed");
     assert.equal(held.duplicate_of_enrolment, enrolment.id);
     assert.equal(held.provision_failures, 0, "Not counted as a failed attempt");
-    assert.equal(held.invoice_status, "complete", "The payment is still invoiced");
+    assert.equal((await invoiceOf(held)).invoice_status, "complete", "The payment is still invoiced");
     const enrolments = await check(admin().from("enrolments").select("id").eq("user_id", payer).eq("course_id", course));
     assert.equal(enrolments.length, 1, "No second enrolment");
 
@@ -287,6 +320,66 @@ describe("order pipeline", { skip }, () => {
     fake.talentDown = false;
     await processOrder(await reload(order.id), new Date());
     assert.equal((await reload(order.id)).provision_status, "complete");
+  });
+
+  test("invoicing failing stops after the last attempt, and Retry starts it again", async () => {
+    const payer = await makePerson();
+    const order = await paidOrder(payer, await makeCourse());
+    const invoice = await invoiceOf(order);
+    await check(
+      admin()
+        .from("checkout_invoices")
+        .update({ invoice_status: "failed", invoice_failures: MAX_ATTEMPTS, invoice_retry_at: null })
+        .eq("id", invoice.id),
+    );
+    assert.equal(await processInvoice(await invoiceOf(order), new Date()), false, "The worker has given up");
+
+    const person = await loadUser(payer);
+    await retryOrder({ ...person!, roles: ["admin"] }, order.id);
+    assert.equal(await processInvoice(await invoiceOf(order), new Date()), true);
+    assert.equal((await invoiceOf(order)).invoice_status, "complete");
+  });
+
+  test("a checkout pays for several orders, with one invoice per party billed", async () => {
+    const payer = await makePerson();
+    const org = await makeOrganisation();
+    const [courseA, courseB, courseC] = [await makeCourse(), await makeCourse(), await makeCourse()];
+    const forOrg = (course: string): CheckoutLine => ({
+      ...enrolmentLine(course),
+      organisation_id: org,
+      bill_to_organisation_id: org,
+      type: "seat_purchase",
+      quantity: 2,
+      unit_amount_cents: 9000,
+      amount_cents: 18000,
+    });
+    const started = await checkout(payer, [enrolmentLine(courseA), forOrg(courseB), forOrg(courseC)], false);
+    assert.equal(started.amountCents, 10000 + 18000 + 18000);
+    assert.deepEqual(
+      started.orders.map((order) => order.status),
+      ["pending", "pending", "pending"],
+    );
+    const invoices = await check(admin().from("checkout_invoices").select("*").eq("checkout_id", started.checkoutId));
+    assert.equal(invoices.length, 2, "One for the organisation, one for the person");
+    assert.equal(invoices.find((row) => row.bill_to_organisation_id === org)?.amount_cents, 36000);
+    assert.equal(invoices.find((row) => row.bill_to_organisation_id === null)?.amount_cents, 10000);
+
+    // Payfast confirms the payment once; a repeated notification changes nothing.
+    assert.equal(await check(admin().rpc("mark_checkout_paid", { p_checkout: started.checkoutId, p_pf_payment_id: `pf-${run}` })), true);
+    assert.equal(await check(admin().rpc("mark_checkout_paid", { p_checkout: started.checkoutId, p_pf_payment_id: `pf-${run}` })), false);
+    const paid = await Promise.all(started.orders.map((order) => reload(order.id)));
+    assert.deepEqual(
+      paid.map((order) => [order.status, order.pf_payment_id]),
+      paid.map(() => ["paid", `pf-${run}`]),
+    );
+
+    for (const order of paid) await work(order, new Date());
+    const done = await check(admin().from("checkout_invoices").select("*").eq("checkout_id", started.checkoutId));
+    assert.ok(done.every((row) => row.invoice_status === "complete"));
+    assert.equal(new Set(done.map((row) => row.xero_invoice_id)).size, 2, "Two Xero invoices");
+    assert.equal(callsTo("api.xero.com", /\/Payments$/).length, 2, "Each invoice is marked paid once");
+    const pools = await check(admin().from("seat_pools").select("id").eq("organisation_id", org));
+    assert.equal(pools.length, 2, "Both seat purchases were set up");
   });
 
   test("server instances share one Xero access token and only one refreshes it", async () => {

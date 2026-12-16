@@ -131,13 +131,16 @@ async function removeUnconfirmedAccounts(before: string): Promise<number> {
   return removed;
 }
 
-/** Checkouts never paid. One at a time, so an order something still points at is just skipped. */
+/**
+ * Checkouts never paid, with their orders and invoices. One at a time, so a checkout whose
+ * order something still points at is just skipped.
+ */
 async function deleteUnpaidOrders(before: string): Promise<number> {
-  const { data, error } = await admin().from("orders").select("id").in("status", ["pending", "failed"]).lt("created_at", before).limit(BATCH);
+  const { data, error } = await admin().from("checkouts").select("id").in("status", ["pending", "failed"]).lt("created_at", before).limit(BATCH);
   if (error) throw new Error(error.message);
   let removed = 0;
   for (const { id } of data ?? []) {
-    const { error: deleteError } = await admin().from("orders").delete().eq("id", id).in("status", ["pending", "failed"]);
+    const { error: deleteError } = await admin().from("checkouts").delete().eq("id", id).in("status", ["pending", "failed"]);
     if (!deleteError) removed += 1;
   }
   return removed;

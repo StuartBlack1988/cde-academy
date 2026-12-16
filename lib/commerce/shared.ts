@@ -2,7 +2,8 @@
 import { type AccessSnapshot } from "../access";
 import { type AppUser, loadUser, type Role } from "../accounts";
 import { emailHash } from "../crypto";
-import { admin } from "../db";
+import { admin, type DbEnum } from "../db";
+import type { Json } from "../database.types";
 import { internal } from "../errors";
 
 export type Course = {
@@ -42,15 +43,15 @@ export type Order = {
   refund_percent: number;
   access_months: number | null;
   status: string;
+  /** The checkout (payment) this order was bought in; its invoice is in checkout_invoices. */
+  checkout_id: string;
+  /** Who the order is invoiced to: an organisation, or null for the payer. */
+  bill_to_organisation_id: string | null;
   pf_payment_id: string | null;
-  xero_invoice_id: string | null;
   provision_status: string;
-  invoice_status: string;
   /** Failed tries since the last success or admin retry, and when the next may run (lib/retry.ts). */
   provision_failures: number;
   provision_retry_at: string | null;
-  invoice_failures: number;
-  invoice_retry_at: string | null;
   metadata: {
     enrolmentIds?: string[];
     months?: number;
@@ -69,9 +70,8 @@ export type Order = {
     /** manual_payment: what the payment was for, as it appears on the invoice. */
     description?: string;
   };
-  /** Why provisioning or invoicing last failed; cleared when the step succeeds. */
+  /** Why provisioning last failed; cleared when it succeeds. */
   provision_error: string | null;
-  invoice_error: string | null;
   /**
    * individual_enrolment paid while the payer was already enrolled on the course (e.g. two
    * checkouts open at once). Nothing is provisioned; an admin refunds or arranges it.
@@ -82,6 +82,20 @@ export type Order = {
   paid_at?: string | null;
   payment_reference?: string | null;
   note?: string | null;
+};
+
+/** One Xero invoice in a checkout: for an organisation, or for the payer when bill_to_organisation_id is null. */
+export type CheckoutInvoice = {
+  id: string;
+  checkout_id: string;
+  bill_to_organisation_id: string | null;
+  amount_cents: number;
+  xero_invoice_id: string | null;
+  invoice_status: string;
+  invoice_error: string | null;
+  /** Failed tries since the last success or admin retry, and when the next may run (lib/retry.ts). */
+  invoice_failures: number;
+  invoice_retry_at: string | null;
 };
 
 export type Enrolment = {
@@ -162,6 +176,81 @@ export async function reloadOrder(id: string): Promise<Order> {
   const { data, error } = await admin().from("orders").select("*").eq("id", id).single();
   if (error || !data) throw new Error("Order not found");
   return data as Order;
+}
+
+/** One order to create in a checkout: what was bought and who it's invoiced to. */
+export type CheckoutLine = {
+  organisation_id: string | null;
+  bill_to_organisation_id: string | null;
+  course_id: string;
+  type: DbEnum<"order_type">;
+  quantity: number;
+  unit_amount_cents: number;
+  amount_cents: number;
+  refund_percent: number;
+  access_months: number | null;
+  metadata: Order["metadata"];
+  /** Admin-recorded payments only. */
+  payment_method?: string;
+  paid_at?: string | null;
+  payment_reference?: string | null;
+  recorded_by?: string | null;
+  note?: string | null;
+};
+
+/**
+ * Creates a checkout with its orders and one invoice per party, in one transaction. `paid`
+ * records a payment already received (an admin-recorded or free one). Returns the orders in
+ * the order of `lines`.
+ */
+export async function startCheckout(
+  payerId: string,
+  lines: CheckoutLine[],
+  options: { paid?: boolean; cartItemIds?: string[]; failureMessage?: string } = {},
+): Promise<{ checkoutId: string; amountCents: number; orders: Order[] }> {
+  const { data: rows, error } = await admin().rpc("create_checkout", {
+    p_payer: payerId,
+    p_lines: lines as unknown as Json,
+    p_paid: options.paid ?? false,
+    p_cart_items: options.cartItemIds ?? [],
+  });
+  const failed = options.failureMessage ?? "Could not start checkout";
+  if (error || !rows?.length) throw internal(error, failed);
+  const ids = rows.map((row) => row.order_id);
+  const { data: orders, error: readError } = await admin().from("orders").select("*").in("id", ids);
+  if (readError || !orders || orders.length !== ids.length) throw internal(readError, failed);
+  // In the order of the lines.
+  const byId = new Map((orders as Order[]).map((order) => [order.id, order]));
+  const sorted = ids.map((id) => byId.get(id)!);
+  return { checkoutId: rows[0].checkout_id, amountCents: sorted.reduce((sum, order) => sum + order.amount_cents, 0), orders: sorted };
+}
+
+/** The invoice an order is on: its checkout's invoice for the party the order is billed to. */
+export async function invoiceForOrder(order: Pick<Order, "checkout_id" | "bill_to_organisation_id">): Promise<CheckoutInvoice | null> {
+  let query = admin().from("checkout_invoices").select("*").eq("checkout_id", order.checkout_id);
+  query = order.bill_to_organisation_id ? query.eq("bill_to_organisation_id", order.bill_to_organisation_id) : query.is("bill_to_organisation_id", null);
+  const { data, error } = await query.maybeSingle();
+  if (error) throw internal(error);
+  return (data as CheckoutInvoice | null) ?? null;
+}
+
+/** The invoices for many orders at once, keyed by order id. */
+export async function invoicesForOrders(orders: Pick<Order, "id" | "checkout_id" | "bill_to_organisation_id">[]): Promise<Map<string, CheckoutInvoice>> {
+  const result = new Map<string, CheckoutInvoice>();
+  const checkoutIds = [...new Set(orders.map((order) => order.checkout_id))];
+  if (checkoutIds.length === 0) return result;
+  const rows: CheckoutInvoice[] = [];
+  for (let i = 0; i < checkoutIds.length; i += 200) {
+    const { data, error } = await admin().from("checkout_invoices").select("*").in("checkout_id", checkoutIds.slice(i, i + 200));
+    if (error) throw internal(error);
+    rows.push(...((data ?? []) as CheckoutInvoice[]));
+  }
+  const byParty = new Map(rows.map((row) => [`${row.checkout_id}:${row.bill_to_organisation_id ?? ""}`, row]));
+  for (const order of orders) {
+    const invoice = byParty.get(`${order.checkout_id}:${order.bill_to_organisation_id ?? ""}`);
+    if (invoice) result.set(order.id, invoice);
+  }
+  return result;
 }
 
 export async function enrolmentFor(userId: string, courseId: string): Promise<Enrolment | null> {

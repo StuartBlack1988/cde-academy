@@ -10,7 +10,7 @@ import { createCreditNote, upsertXeroContact } from "../xero";
 import { assertCanEnrol } from "./checkout";
 import { extendablePools } from "./holds";
 import { revokeEnrolment } from "./learners";
-import { assertRole, courseById, type Enrolment, enrolmentFor, messageOf, type Order, orgVatNumber, reloadOrder, settings, snapshot } from "./shared";
+import { assertRole, courseById, type Enrolment, enrolmentFor, invoiceForOrder, messageOf, type Order, orgVatNumber, reloadOrder, settings, snapshot, startCheckout } from "./shared";
 
 // ---- Manual reconciliation (admin Billing tab) ----
 
@@ -108,31 +108,31 @@ export async function recordManualPayment(actor: AppUser, input: ManualPaymentIn
     }
   }
 
-  const { data: order, error } = await admin()
-    .from("orders")
-    .insert({
-      payer_user_id: payerId,
-      organisation_id: organisationId,
-      course_id: course.id,
-      type: input.kind,
-      quantity,
-      unit_amount_cents: Math.round(input.amountCents / quantity),
-      amount_cents: input.amountCents,
-      refund_percent: course.refund_percent,
-      access_months: accessMonths,
-      status: "paid",
-      // Nothing to invoice for a zero amount.
-      ...(input.amountCents === 0 ? { invoice_status: "complete" } : {}),
-      metadata,
-      payment_method: input.method,
-      paid_at: paidAt.toISOString(),
-      payment_reference: input.reference?.trim() || null,
-      note: input.note?.trim() || null,
-      recorded_by: actor.id,
-    })
-    .select("id")
-    .single();
-  if (error || !order) throw internal(error, "Could not record the payment");
+  // A one-line checkout, already paid. Nothing to invoice for a zero amount.
+  const checkout = await startCheckout(
+    payerId,
+    [
+      {
+        organisation_id: organisationId,
+        bill_to_organisation_id: organisationId,
+        course_id: course.id,
+        type: input.kind,
+        quantity,
+        unit_amount_cents: Math.round(input.amountCents / quantity),
+        amount_cents: input.amountCents,
+        refund_percent: course.refund_percent,
+        access_months: accessMonths,
+        metadata,
+        payment_method: input.method,
+        paid_at: paidAt.toISOString(),
+        payment_reference: input.reference?.trim() || null,
+        note: input.note?.trim() || null,
+        recorded_by: actor.id,
+      },
+    ],
+    { paid: true, failureMessage: "Could not record the payment" },
+  );
+  const order = checkout.orders[0];
   await logIfFailed(
     admin().from("audit_log").insert({ actor_id: actor.id, action: "manual_payment_recorded", detail: { orderId: order.id, kind: input.kind, amountCents: input.amountCents, method: input.method } }),
     "Audit log",
@@ -180,6 +180,7 @@ export async function recordManualRefund(actor: AppUser, input: ManualRefundInpu
   const refundedAt = new Date(input.refundedAt);
   if (Number.isNaN(refundedAt.getTime()) || refundedAt.getTime() > Date.now() + 86_400_000) throw new Error("Enter the date the refund was paid.");
   const individual = !order.organisation_id && (order.type === "individual_enrolment" || order.type === "individual_extension");
+  const invoice = await invoiceForOrder(order);
   if (input.endAccess && !individual) throw new Error("Ending access applies to a student's own course. For organisation seats, cancel or remove seats separately.");
   const { data: row, error } = await admin()
     .from("order_refunds")
@@ -193,7 +194,7 @@ export async function recordManualRefund(actor: AppUser, input: ManualRefundInpu
       ended_access: input.endAccess,
       recorded_by: actor.id,
       // No invoice in Xero means nothing to credit.
-      credit_status: order.xero_invoice_id || order.invoice_status !== "complete" ? "pending" : "complete",
+      credit_status: invoice && (invoice.xero_invoice_id || invoice.invoice_status !== "complete") ? "pending" : "complete",
     })
     .select("id")
     .single();
@@ -224,14 +225,16 @@ export async function recordOrderRefundCredits(): Promise<void> {
     try {
       const order = await reloadOrder(refund.order_id as string);
       // Wait for the order's own invoice first.
-      if (!order.xero_invoice_id) continue;
+      const invoice = await invoiceForOrder(order);
+      if (!invoice?.xero_invoice_id) continue;
       const payer = await loadUser(order.payer_user_id);
       if (!payer) throw new Error("Payer not found");
       let contactName = payer.name;
       let contactEmail = payer.email;
       let taxNumber: string | undefined;
-      if (order.organisation_id) {
-        const { data: org } = await admin().from("organisations").select("*").eq("id", order.organisation_id).single();
+      // The credit note goes to whoever the invoice was addressed to.
+      if (order.bill_to_organisation_id) {
+        const { data: org } = await admin().from("organisations").select("*").eq("id", order.bill_to_organisation_id).single();
         if (org?.billing_email_ciphertext) {
           contactEmail = decryptString(org.billing_email_ciphertext as string);
           contactName = org.name as string;
@@ -242,7 +245,7 @@ export async function recordOrderRefundCredits(): Promise<void> {
       const contactId = await upsertXeroContact(contactName, contactEmail, taxNumber);
       const creditId = await createCreditNote({
         contactId,
-        invoiceId: order.xero_invoice_id,
+        invoiceId: invoice.xero_invoice_id,
         description: `Refund — ${course.title}`,
         amount: (refund.amount_cents as number) / 100,
         reference: `refund-${refund.id}`,

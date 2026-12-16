@@ -169,7 +169,6 @@ export async function clientPortal(user: AppUser) {
       amountCents: order.amount_cents as number,
       status: order.status as string,
       provisionStatus: order.provision_status as string,
-      invoiceStatus: order.invoice_status as string,
       payerId: order.payer_user_id as string,
     })),
   };

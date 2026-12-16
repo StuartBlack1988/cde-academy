@@ -10,7 +10,7 @@ import { allocateRefund, monthsUsed, readSentRefunds, type RefundPart, refundQuo
 import { createCreditNote, upsertXeroContact } from "../xero";
 import { refundAdminFeeCents } from "./catalog";
 import { revokeEnrolment } from "./learners";
-import { courseById, coursesById, type Enrolment, messageOf, type Order, orgVatNumber, reloadOrder } from "./shared";
+import { courseById, coursesById, type Enrolment, invoiceForOrder, messageOf, type Order, orgVatNumber, reloadOrder } from "./shared";
 
 /**
  * Only a student who bought the course for themselves can ask for a refund, from their own
@@ -265,13 +265,15 @@ export async function attachCredit(requestId: string, payer: AppUser, enrolment:
   try {
     if (!enrolment.order_id) return;
     const order = await reloadOrder(enrolment.order_id);
-    if (!order.xero_invoice_id) return;
+    const invoice = await invoiceForOrder(order);
+    if (!invoice?.xero_invoice_id) return;
     const course = await courseById(enrolment.course_id);
     let contactName = payer.name;
     let contactEmail = payer.email;
     let taxNumber: string | undefined;
-    if (order.organisation_id) {
-      const { data: org } = await admin().from("organisations").select("*").eq("id", order.organisation_id).single();
+    // The credit note goes to whoever the invoice was addressed to.
+    if (order.bill_to_organisation_id) {
+      const { data: org } = await admin().from("organisations").select("*").eq("id", order.bill_to_organisation_id).single();
       if (org?.billing_email_ciphertext) {
         contactEmail = decryptString(org.billing_email_ciphertext as string);
         contactName = org.name as string;
@@ -281,7 +283,7 @@ export async function attachCredit(requestId: string, payer: AppUser, enrolment:
     const contactId = await upsertXeroContact(contactName, contactEmail, taxNumber);
     const creditId = await createCreditNote({
       contactId,
-      invoiceId: order.xero_invoice_id,
+      invoiceId: invoice.xero_invoice_id,
       description: `Partial refund — ${course.title}`,
       amount: amountCents / 100,
       reference: `refund-${requestId}`,

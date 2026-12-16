@@ -8,13 +8,13 @@ import { sendMail } from "../mailer";
 import { zar } from "../payfast";
 import { gaveUp, nextRetryAt, retryDue } from "../retry";
 import { after } from "next/server";
-import { invoiceOrder } from "./invoicing";
+import { invoiceCheckoutInvoice, ordersOnInvoice } from "./invoicing";
 import { revokeEnrolment } from "./learners";
 import { DuplicatePurchase, ensureLms, notifyDuplicatePurchase, provisionOrder } from "./provisioning";
 import { recordOrderRefundCredits } from "./reconcile";
 import { attachCredit } from "./refunds";
 import { releaseSeats } from "./seats";
-import { assertRole, courseById, eachLimited, type Enrolment, extensionOpen, messageOf, type Order, reloadOrder, snapshot } from "./shared";
+import { assertRole, type CheckoutInvoice, courseById, eachLimited, type Enrolment, extensionOpen, invoiceForOrder, messageOf, type Order, reloadOrder, snapshot } from "./shared";
 
 // No longer than a function may run (maxDuration 300 on every route that runs the worker), so a
 // run that was cut off frees the lock in time for the next scheduled run.
@@ -82,13 +82,17 @@ export async function withQueueLock<T>(work: (renew: () => Promise<void>) => Pro
 }
 
 async function runQueuePass(): Promise<void> {
-  const { data: orders } = await admin()
-    .from("orders")
-    .select("*")
-    .eq("status", "paid")
-    .or("provision_status.neq.complete,invoice_status.neq.complete");
+  const { data: orders } = await admin().from("orders").select("*").eq("status", "paid").neq("provision_status", "complete");
   const now = new Date();
   for (const order of (orders ?? []) as Order[]) await processOrder(order, now);
+  await renewQueueLease();
+  const { data: invoices } = await admin()
+    .from("checkout_invoices")
+    .select("*, checkouts!inner(status)")
+    .eq("checkouts.status", "paid")
+    .neq("invoice_status", "complete");
+  // Each invoice of a paid checkout that isn't in Xero yet (the joined checkout is only the filter).
+  for (const invoice of (invoices ?? []) as unknown as CheckoutInvoice[]) await processInvoice(invoice, now);
   await renewQueueLease();
   await retryPendingLms();
   await renewQueueLease();
@@ -110,63 +114,73 @@ async function runQueuePass(): Promise<void> {
 }
 
 /**
- * Provisions and invoices one paid order, each step only if it is due (lib/retry.ts), and
- * records a failure on that step alone. Returns whether anything was due.
+ * Sets up what one paid order bought, if that step is due (lib/retry.ts), and records a failure
+ * on the order's own columns alone. Returns whether anything was due. Invoicing is separate
+ * (processInvoice), so a TalentLMS failure never holds up the invoice.
  */
 export async function processOrder(order: Order, now: Date): Promise<boolean> {
   // A duplicate purchase waits for an admin; retrying it would change nothing.
-  const provisionDue =
+  const due =
+    order.status === "paid" &&
     !order.duplicate_of_enrolment &&
     retryDue({ status: order.provision_status, failures: order.provision_failures, retryAt: order.provision_retry_at }, now);
-  const invoiceDue = retryDue({ status: order.invoice_status, failures: order.invoice_failures, retryAt: order.invoice_retry_at }, now);
-  if (!provisionDue && !invoiceDue) return false;
+  if (!due) return false;
   await renewQueueLease();
-  if (provisionDue) {
-    try {
-      await provisionOrder(order);
-      await must(
-        admin().from("orders").update({ provision_status: "complete", provision_error: null, provision_failures: 0, provision_retry_at: null }).eq("id", order.id),
-      );
-    } catch (error) {
-      const duplicate = error instanceof DuplicatePurchase;
-      // A duplicate isn't retried at all, so it doesn't count towards giving up.
-      const failures = duplicate ? order.provision_failures : order.provision_failures + 1;
-      // Only this step's own columns are written, so nothing else on the order is undone.
-      await logIfFailed(
-        admin()
-          .from("orders")
-          .update({
-            provision_status: "failed",
-            provision_error: messageOf(error),
-            ...(duplicate ? { duplicate_of_enrolment: error.enrolmentId } : {}),
-            provision_failures: failures,
-            provision_retry_at: nextRetryAt(failures, new Date())?.toISOString() ?? null,
-          })
-          .eq("id", order.id),
-        `Recording provisioning failure on order ${order.id}`,
-      );
-      if (duplicate) await notifyDuplicatePurchase(order, error.message);
-      else if (gaveUp(failures)) await notifyGaveUp(order, "Setting up access", messageOf(error), failures);
-    }
+  try {
+    await provisionOrder(order);
+    await must(
+      admin().from("orders").update({ provision_status: "complete", provision_error: null, provision_failures: 0, provision_retry_at: null }).eq("id", order.id),
+    );
+  } catch (error) {
+    const duplicate = error instanceof DuplicatePurchase;
+    // A duplicate isn't retried at all, so it doesn't count towards giving up.
+    const failures = duplicate ? order.provision_failures : order.provision_failures + 1;
+    // Only this step's own columns are written, so nothing else on the order is undone.
+    await logIfFailed(
+      admin()
+        .from("orders")
+        .update({
+          provision_status: "failed",
+          provision_error: messageOf(error),
+          ...(duplicate ? { duplicate_of_enrolment: error.enrolmentId } : {}),
+          provision_failures: failures,
+          provision_retry_at: nextRetryAt(failures, new Date())?.toISOString() ?? null,
+        })
+        .eq("id", order.id),
+      `Recording provisioning failure on order ${order.id}`,
+    );
+    if (duplicate) await notifyDuplicatePurchase(order, error.message);
+    else if (gaveUp(failures)) await notifyGaveUp(order, "Setting up access", messageOf(error), failures);
   }
-  if (invoiceDue) {
-    try {
-      await invoiceOrder(order);
-    } catch (error) {
-      const failures = order.invoice_failures + 1;
-      await logIfFailed(
-        admin()
-          .from("orders")
-          .update({
-            invoice_status: "failed",
-            invoice_error: messageOf(error),
-            invoice_failures: failures,
-            invoice_retry_at: nextRetryAt(failures, new Date())?.toISOString() ?? null,
-          })
-          .eq("id", order.id),
-        `Recording invoicing failure on order ${order.id}`,
-      );
-      if (gaveUp(failures)) await notifyGaveUp(order, "Invoicing in Xero", messageOf(error), failures);
+  return true;
+}
+
+/**
+ * Makes the Xero invoice for one party of a paid checkout, if that step is due, and records a
+ * failure on the invoice's own columns alone. Returns whether anything was due.
+ */
+export async function processInvoice(invoice: CheckoutInvoice, now: Date): Promise<boolean> {
+  if (!retryDue({ status: invoice.invoice_status, failures: invoice.invoice_failures, retryAt: invoice.invoice_retry_at }, now)) return false;
+  await renewQueueLease();
+  try {
+    await invoiceCheckoutInvoice(invoice);
+  } catch (error) {
+    const failures = invoice.invoice_failures + 1;
+    await logIfFailed(
+      admin()
+        .from("checkout_invoices")
+        .update({
+          invoice_status: "failed",
+          invoice_error: messageOf(error),
+          invoice_failures: failures,
+          invoice_retry_at: nextRetryAt(failures, new Date())?.toISOString() ?? null,
+        })
+        .eq("id", invoice.id),
+      `Recording invoicing failure on invoice ${invoice.id}`,
+    );
+    if (gaveUp(failures)) {
+      const [order] = await ordersOnInvoice(invoice).catch(() => [] as Order[]);
+      if (order) await notifyGaveUp(order, "Invoicing in Xero", messageOf(error), failures);
     }
   }
   return true;
@@ -224,10 +238,18 @@ export async function retryOrder(actor: AppUser, orderId: string): Promise<void>
   if (order.provision_status !== "complete" && !order.duplicate_of_enrolment) {
     Object.assign(update, { provision_failures: 0, provision_retry_at: null });
   }
-  if (order.invoice_status !== "complete") Object.assign(update, { invoice_failures: 0, invoice_retry_at: null });
-  if (Object.keys(update).length === 0) throw new Error("There is nothing left to retry on this order.");
-  await must(admin().from("orders").update(update).eq("id", order.id), "Could not retry the order");
-  await logIfFailed(admin().from("audit_log").insert({ actor_id: actor.id, action: "order_retried", detail: { orderId: order.id, ...update } }), "Audit log");
+  // The order's invoice may cover other orders of the same checkout; retrying it is still one invoice.
+  const invoice = await invoiceForOrder(order);
+  const retryInvoice = Boolean(invoice && invoice.invoice_status !== "complete");
+  if (Object.keys(update).length === 0 && !retryInvoice) throw new Error("There is nothing left to retry on this order.");
+  if (Object.keys(update).length) await must(admin().from("orders").update(update).eq("id", order.id), "Could not retry the order");
+  if (retryInvoice && invoice) {
+    await must(admin().from("checkout_invoices").update({ invoice_failures: 0, invoice_retry_at: null }).eq("id", invoice.id), "Could not retry the order");
+  }
+  await logIfFailed(
+    admin().from("audit_log").insert({ actor_id: actor.id, action: "order_retried", detail: { orderId: order.id, ...update, ...(retryInvoice ? { invoiceId: invoice?.id } : {}) } }),
+    "Audit log",
+  );
 }
 
 async function lapseInvites(): Promise<void> {

@@ -6,7 +6,7 @@ import { admin, type DbEnum } from "../db";
 import { internal } from "../errors";
 import { type PayfastFields, payfastProcessUrl, payfastSignature, validateItnWithPayfast, zar } from "../payfast";
 import { ownIndividualEnrolment } from "./learners";
-import { type Course, type Enrolment, enrolmentFor, type Order, settings, snapshot } from "./shared";
+import { type Course, type Enrolment, enrolmentFor, type Order, settings, snapshot, startCheckout } from "./shared";
 
 /** Keeps one checkout to a size a person would really buy; larger orders are arranged by EFT. */
 export const MAX_SEATS_PER_ORDER = 1000;
@@ -82,11 +82,11 @@ export async function createCheckout(
 
   const lapsedFee = lapsed.length ? hold.lapsed_extension_fee_cents : 0;
   if (lapsedFee) Object.assign(metadata, { lapsedEnrolmentIds: lapsed, lapsedFeeCents: lapsedFee });
-  const { data: order, error } = await admin()
-    .from("orders")
-    .insert({
-      payer_user_id: user.id,
+  const checkout = await startCheckout(user.id, [
+    {
       organisation_id: organisationId,
+      // An organisation's purchases are invoiced to it; anything else to the payer.
+      bill_to_organisation_id: organisationId,
       course_id: course.id,
       type,
       quantity,
@@ -95,15 +95,21 @@ export async function createCheckout(
       refund_percent: course.refund_percent,
       access_months: type === "seat_purchase" || type === "individual_enrolment" ? course.access_months : null,
       metadata,
-    })
-    .select("*")
-    .single();
-  if (error || !order) throw internal(error, "Could not start checkout");
-  const fields = checkoutFields(order as Order, course, user, origin);
-  return { url: payfastProcessUrl(), fields, orderId: order.id, holdMonths: hold.seat_hold_months };
+    },
+  ]);
+  const fields = checkoutFields(checkout, checkout.orders[0], course, user, origin);
+  return { url: payfastProcessUrl(), fields, orderId: checkout.orders[0].id, holdMonths: hold.seat_hold_months };
 }
 
-export function checkoutFields(order: Order, course: Course, user: AppUser, origin: string, returnPath = "/student?paid=1"): PayfastFields {
+/** The signed Payfast form for paying a checkout. */
+export function checkoutFields(
+  checkout: { checkoutId: string; amountCents: number },
+  order: Order,
+  course: Course,
+  user: AppUser,
+  origin: string,
+  returnPath = "/student?paid=1",
+): PayfastFields {
   const fields: PayfastFields = {
     merchant_id: process.env.PAYFAST_MERCHANT_ID ?? "",
     merchant_key: process.env.PAYFAST_MERCHANT_KEY ?? "",
@@ -113,11 +119,11 @@ export function checkoutFields(order: Order, course: Course, user: AppUser, orig
     name_first: user.name.split(" ")[0] ?? user.name,
     name_last: user.name.split(" ").slice(1).join(" ") || user.name,
     email_address: user.email,
-    m_payment_id: order.id,
-    amount: zar(order.amount_cents),
+    m_payment_id: checkout.checkoutId,
+    amount: zar(checkout.amountCents),
     item_name: course.title.slice(0, 100),
     item_description: order.type.replaceAll("_", " ").slice(0, 255),
-    custom_str1: order.id,
+    custom_str1: checkout.checkoutId,
   };
   fields.signature = payfastSignature(fields, process.env.PAYFAST_PASSPHRASE ?? "");
   return fields;
@@ -134,18 +140,14 @@ export async function handleItn(rawBody: string): Promise<void> {
   const valid = await validateItnWithPayfast(rawBody);
   if (!valid) throw new Error("Payfast did not validate the notification");
   if (fields.payment_status !== "COMPLETE") return;
-  const { data: order } = await admin().from("orders").select("*").eq("id", fields.m_payment_id).maybeSingle();
-  if (!order) throw new Error("Order not found");
-  const row = order as Order;
-  if (zar(row.amount_cents) !== Number(fields.amount_gross).toFixed(2)) {
+  const { data: checkout } = await admin().from("checkouts").select("*").eq("id", fields.m_payment_id).maybeSingle();
+  if (!checkout) throw new Error("Order not found");
+  if (zar(checkout.amount_cents) !== Number(fields.amount_gross).toFixed(2)) {
     throw new Error("Amount does not match the order");
   }
-  if (row.status === "paid") return;
-  const { error } = await admin()
-    .from("orders")
-    .update({ status: "paid", pf_payment_id: fields.pf_payment_id })
-    .eq("id", row.id)
-    .eq("status", "pending");
+  if (checkout.status === "paid") return;
+  // The checkout and all its orders become paid together; a repeated notification changes nothing.
+  const { error } = await admin().rpc("mark_checkout_paid", { p_checkout: checkout.id, p_pf_payment_id: fields.pf_payment_id ?? "" });
   if (error) {
     if (error.code === "23505") return;
     throw internal(error);

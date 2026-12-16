@@ -6,16 +6,16 @@ import { admin } from "../db";
 import { gaveUp } from "../retry";
 import { talentConfigured, type TalentSeatState, talentUserState } from "../talent";
 import { userCourses } from "./learners";
-import { type Course, coursesById, eachLimited, type Enrolment, type Order, ORDER_KINDS, organisationName, plural, snapshot, withTimeout } from "./shared";
+import { type CheckoutInvoice, type Course, coursesById, eachLimited, type Enrolment, invoicesForOrders, type Order, ORDER_KINDS, organisationName, plural, snapshot, withTimeout } from "./shared";
 
 /** For the admin Orders table: when a failed step is tried next, and whether Retry applies. */
-function retryState(order: Order): { retryNote: string | null; canRetry: boolean } {
+function retryState(order: Order, invoice: CheckoutInvoice | undefined): { retryNote: string | null; canRetry: boolean } {
   if (order.status !== "paid") return { retryNote: null, canRetry: false };
   const steps = [
     !order.duplicate_of_enrolment && order.provision_status === "failed"
       ? { failures: order.provision_failures ?? 0, retryAt: order.provision_retry_at ?? null }
       : null,
-    order.invoice_status === "failed" ? { failures: order.invoice_failures ?? 0, retryAt: order.invoice_retry_at ?? null } : null,
+    invoice?.invoice_status === "failed" ? { failures: invoice.invoice_failures ?? 0, retryAt: invoice.invoice_retry_at ?? null } : null,
   ].filter((step): step is { failures: number; retryAt: string | null } => step !== null);
   if (steps.length === 0) return { retryNote: null, canRetry: false };
   const stopped = steps.find((step) => gaveUp(step.failures));
@@ -127,13 +127,14 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
   const orgIds = [...new Set(orders.map((order) => order.organisation_id).filter((id): id is string => Boolean(id)))];
   const extensionEnrolments = [...new Set(orders.filter((order) => order.type === "org_extension").flatMap((order) => order.metadata?.enrolmentIds ?? []))];
   const orderIds = orders.map((order) => order.id);
-  const [{ data: orgs }, { data: enrolments }, { data: recorded }, { data: orderEnrolments }] = await Promise.all([
+  const [{ data: orgs }, { data: enrolments }, { data: recorded }, { data: orderEnrolments }, invoices] = await Promise.all([
     orgIds.length ? admin().from("organisations").select("id, name").in("id", orgIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
     extensionEnrolments.length
       ? admin().from("enrolments").select("id, user_id").in("id", extensionEnrolments)
       : Promise.resolve({ data: [] as Record<string, unknown>[] }),
     orderIds.length ? admin().from("order_refunds").select("*").in("order_id", orderIds).order("refunded_at") : Promise.resolve({ data: [] as Record<string, unknown>[] }),
     orderIds.length ? admin().from("enrolments").select("id, order_id").in("order_id", orderIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    invoicesForOrders(orders),
   ]);
   const orderOfEnrolment = new Map((orderEnrolments ?? []).map((row) => [row.id as string, row.order_id as string]));
   const { data: requested } = orderEnrolments?.length
@@ -152,6 +153,7 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
     return found ? { name: found.name, email: found.email } : { name: "Unknown person", email: "" };
   };
   return orders.map((order) => {
+    const invoice = invoices.get(order.id);
     const months = order.metadata?.months ?? order.quantity;
     const learners = (order.metadata?.enrolmentIds ?? []).map((id) => learnerOf.get(id)).filter(Boolean) as string[];
     const quantity =
@@ -179,10 +181,11 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
       status: order.status,
       provisionStatus: order.provision_status,
       provisionError: order.provision_status === "failed" ? order.provision_error : null,
-      invoiceStatus: order.invoice_status,
-      invoiceError: order.invoice_status === "failed" ? order.invoice_error : null,
-      ...retryState(order),
-      xeroInvoiceId: order.xero_invoice_id,
+      // An order shares its invoice with the checkout's other orders billed to the same party.
+      invoiceStatus: invoice?.invoice_status ?? "pending",
+      invoiceError: invoice?.invoice_status === "failed" ? invoice.invoice_error : null,
+      ...retryState(order, invoice),
+      xeroInvoiceId: invoice?.xero_invoice_id ?? null,
       method: order.payment_method ?? "payfast",
       reference: order.payment_reference ?? null,
       note: order.note ?? null,

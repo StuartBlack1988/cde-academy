@@ -1,23 +1,72 @@
-/** Invoicing paid orders in Xero and emailing the receipt. */
+/** Invoicing paid checkouts in Xero (one invoice per party billed) and emailing the receipt. */
 import { loadUser } from "../accounts";
 import { decryptString } from "../crypto";
 import { admin, logIfFailed, must } from "../db";
 import { paymentReceivedEmail } from "../emails";
+import { internal } from "../errors";
 import { sendMail } from "../mailer";
 import { createPaidInvoice, upsertXeroContact } from "../xero";
-import { courseById, type Order, orgVatNumber, reloadOrder } from "./shared";
+import { type CheckoutInvoice, type Course, coursesById, type Order, orgVatNumber } from "./shared";
 
-export async function invoiceOrder(order: Order): Promise<void> {
-  const fresh = await reloadOrder(order.id);
+/** Reloads an invoice row so a step that already finished is never repeated. */
+async function reloadInvoice(id: string): Promise<CheckoutInvoice> {
+  const { data, error } = await admin().from("checkout_invoices").select("*").eq("id", id).single();
+  if (error || !data) throw new Error("Invoice not found");
+  return data as CheckoutInvoice;
+}
+
+/** The orders on one invoice: the checkout's orders billed to that party, oldest first. */
+export async function ordersOnInvoice(invoice: Pick<CheckoutInvoice, "checkout_id" | "bill_to_organisation_id">): Promise<Order[]> {
+  let query = admin().from("orders").select("*").eq("checkout_id", invoice.checkout_id);
+  query = invoice.bill_to_organisation_id ? query.eq("bill_to_organisation_id", invoice.bill_to_organisation_id) : query.is("bill_to_organisation_id", null);
+  const { data, error } = await query.order("created_at").order("id");
+  if (error) throw internal(error);
+  return (data ?? []) as Order[];
+}
+
+function lineDescription(order: Order, course: Course | undefined): string {
+  const manual = (order.payment_method ?? "payfast") !== "payfast";
+  const title = course?.title ?? "Course";
+  if (order.type === "manual_payment") return `${order.metadata.description ?? "Payment"}${course ? ` (${title})` : ""}`;
+  if (order.type === "hold_extension") {
+    return `Seat hold ${order.metadata.reinstatement ? "reinstatement" : "extension"}, ${order.metadata.months ?? 1} months: ${title}`;
+  }
+  return `${title} (${order.type.replaceAll("_", " ")}${manual && order.type === "seat_purchase" ? `, ${order.quantity} seats` : ""})`;
+}
+
+/** Invoice lines for one order: the order itself, then its lapsed extension admin fee if any. */
+function linesFor(order: Order, course: Course | undefined) {
+  const manual = (order.payment_method ?? "payfast") !== "payfast";
+  // An admin-recorded payment is invoiced as one line for the amount actually agreed and received.
+  const lines = [
+    {
+      description: lineDescription(order, course),
+      quantity: manual ? 1 : order.quantity,
+      unitAmount: (manual ? order.amount_cents : order.unit_amount_cents) / 100,
+    },
+  ];
+  if (!manual && order.metadata.lapsedFeeCents && order.metadata.lapsedEnrolmentIds?.length) {
+    lines.push({ description: "Admin fee: extending access that had ended", quantity: order.metadata.lapsedEnrolmentIds.length, unitAmount: order.metadata.lapsedFeeCents / 100 });
+  }
+  return lines;
+}
+
+export async function invoiceCheckoutInvoice(invoice: CheckoutInvoice): Promise<void> {
+  const fresh = await reloadInvoice(invoice.id);
   if (fresh.invoice_status === "complete") return;
-  const payer = await loadUser(fresh.payer_user_id);
+  const { data: checkout, error } = await admin().from("checkouts").select("*").eq("id", fresh.checkout_id).single();
+  if (error || !checkout) throw new Error("Checkout not found");
+  const orders = await ordersOnInvoice(fresh);
+  if (orders.length === 0) throw new Error("This invoice has no orders");
+  const payer = await loadUser(checkout.payer_user_id);
   if (!payer) throw new Error("Payer not found");
-  const course = await courseById(fresh.course_id);
+  const courses = await coursesById(orders.map((order) => order.course_id));
+
   let to = payer.email;
   let contactName = payer.name;
   let taxNumber: string | undefined;
-  if (fresh.organisation_id) {
-    const { data: org } = await admin().from("organisations").select("*").eq("id", fresh.organisation_id).single();
+  if (fresh.bill_to_organisation_id) {
+    const { data: org } = await admin().from("organisations").select("*").eq("id", fresh.bill_to_organisation_id).single();
     if (org?.billing_email_ciphertext) {
       to = decryptString(org.billing_email_ciphertext as string);
       contactName = org.name as string;
@@ -25,48 +74,42 @@ export async function invoiceOrder(order: Order): Promise<void> {
     taxNumber = orgVatNumber(org);
   }
   const contactId = await upsertXeroContact(contactName, to, taxNumber);
-  if (fresh.organisation_id) {
-    await logIfFailed(admin().from("organisations").update({ xero_contact_id: contactId }).eq("id", fresh.organisation_id), "Saving the Xero contact");
+  if (fresh.bill_to_organisation_id) {
+    await logIfFailed(admin().from("organisations").update({ xero_contact_id: contactId }).eq("id", fresh.bill_to_organisation_id), "Saving the Xero contact");
   }
-  const manual = (fresh.payment_method ?? "payfast") !== "payfast";
-  const description =
-    fresh.type === "manual_payment"
-      ? `${fresh.metadata.description ?? "Payment"}${course ? ` (${course.title})` : ""}`
-      : fresh.type === "hold_extension"
-        ? `Seat hold ${fresh.metadata.reinstatement ? "reinstatement" : "extension"}, ${fresh.metadata.months ?? 1} months: ${course.title}`
-        : `${course.title} (${fresh.type.replaceAll("_", " ")}${manual && fresh.type === "seat_purchase" ? `, ${fresh.quantity} seats` : ""})`;
-  const invoice = await createPaidInvoice({
+
+  const [first, ...rest] = orders.flatMap((order) => linesFor(order, courses.get(order.course_id)));
+  // An admin-recorded payment is a checkout of one order; Payfast checkouts are paid through the clearing account.
+  const manualOrder = orders.find((order) => (order.payment_method ?? "payfast") !== "payfast");
+  const result = await createPaidInvoice({
     contactId,
-    description,
-    // An admin-recorded payment is invoiced as one line for the amount actually agreed and received.
-    quantity: manual ? 1 : fresh.quantity,
-    unitAmount: (manual ? fresh.amount_cents : fresh.unit_amount_cents) / 100,
-    extraLines:
-      !manual && fresh.metadata.lapsedFeeCents && fresh.metadata.lapsedEnrolmentIds?.length
-        ? [{ description: "Admin fee: extending access that had ended", quantity: fresh.metadata.lapsedEnrolmentIds.length, unitAmount: fresh.metadata.lapsedFeeCents / 100 }]
-        : undefined,
+    description: first.description,
+    quantity: first.quantity,
+    unitAmount: first.unitAmount,
+    extraLines: rest.length ? rest : undefined,
+    // Unique per invoice: a retry finds this invoice in Xero instead of making another.
     reference: fresh.id,
-    payment: manual
-      ? { via: "bank", date: fresh.paid_at ?? undefined, reference: fresh.payment_reference ?? undefined }
+    payment: manualOrder
+      ? { via: "bank", date: manualOrder.paid_at ?? undefined, reference: manualOrder.payment_reference ?? undefined }
       : { via: "payfast" },
   });
-  // If this fails the next run finds the invoice in Xero by its reference instead of making another.
   await must(
     admin()
-      .from("orders")
-      .update({ invoice_status: "complete", xero_invoice_id: invoice.invoiceId, invoice_error: null, invoice_failures: 0, invoice_retry_at: null })
+      .from("checkout_invoices")
+      .update({ invoice_status: "complete", xero_invoice_id: result.invoiceId, invoice_error: null, invoice_failures: 0, invoice_retry_at: null })
       .eq("id", fresh.id),
   );
+  const lead = orders[0];
   await sendMail({
     to,
     ...paymentReceivedEmail({
-      courseTitle: course.title,
-      orderType: fresh.type,
-      quantity: fresh.quantity,
+      courseTitle: courses.get(lead.course_id)?.title ?? "Course",
+      orderType: lead.type,
+      quantity: lead.quantity,
       amountCents: fresh.amount_cents,
-      invoiceAttached: Boolean(invoice.pdfBase64),
-      forOrganisation: Boolean(fresh.organisation_id),
+      invoiceAttached: Boolean(result.pdfBase64),
+      forOrganisation: Boolean(fresh.bill_to_organisation_id),
     }),
-    attachments: invoice.pdfBase64 ? [{ filename: "invoice.pdf", content: invoice.pdfBase64 }] : undefined,
+    attachments: result.pdfBase64 ? [{ filename: "invoice.pdf", content: result.pdfBase64 }] : undefined,
   });
 }
