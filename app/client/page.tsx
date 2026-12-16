@@ -6,7 +6,7 @@ import { ActionForm, PayButton } from "@/components/pay-form";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, ProgressCell, seatDate } from "@/components/seats";
 import { BuySeats, InviteStudents } from "@/components/client-seats";
-import { billingHistory, clientPortal, clientReport } from "@/lib/commerce";
+import { billingHistory, cartCount, clientPortal, clientReport } from "@/lib/commerce";
 import { BillingTable } from "@/components/billing";
 import { ProgressReportView } from "@/components/progress-report";
 import { rands } from "@/lib/format";
@@ -40,7 +40,7 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
     const report = await clientReport(user);
     return (
       <>
-        <PortalHeader title="Organisation portal" name={user.name} roles={user.roles} portal="client" active={tab} hiddenTabs={hiddenTabs} />
+        <PortalHeader title="Organisation portal" name={user.name} roles={user.roles} portal="client" active={tab} hiddenTabs={hiddenTabs} cartCount={await cartCount(user, undefined)} />
         <ReferralGate />
         <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8">
           <ProgressReportView report={report} />
@@ -51,7 +51,7 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
   const data = await clientPortal(user);
   return (
     <>
-      <PortalHeader title="Organisation portal" name={data.name} roles={data.roles} portal="client" active={tab} hiddenTabs={hiddenTabs} />
+      <PortalHeader title="Organisation portal" name={data.name} roles={data.roles} portal="client" active={tab} hiddenTabs={hiddenTabs} cartCount={await cartCount(user, undefined)} />
       <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8">
         {tab === "seats" ? (

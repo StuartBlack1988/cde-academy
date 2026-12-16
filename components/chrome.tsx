@@ -4,6 +4,27 @@ import { BrandMark } from "./brand-mark";
 import { LogoutButton } from "./logout-button";
 import { ContactEmail, initials } from "./ui";
 
+/** The cart link, with how many items it holds. */
+function CartLink({ count, onDark = false }: { count: number; onDark?: boolean }) {
+  const label = `Cart, ${count === 1 ? "1 item" : `${count} items`}`;
+  return (
+    <Link
+      href="/cart"
+      aria-label={label}
+      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-semibold no-underline ${
+        onDark ? "text-white ring-1 ring-white/30 hover:bg-white/10" : "text-navy ring-1 ring-navy/20 hover:bg-mist"
+      }`}
+    >
+      Cart
+      {count ? (
+        <span aria-hidden="true" className={`grid h-5 min-w-5 place-items-center rounded-full px-1 text-xs ${onDark ? "bg-white text-navy" : "bg-navy text-white"}`}>
+          {count}
+        </span>
+      ) : null}
+    </Link>
+  );
+}
+
 function Logo({ onDark = false }: { onDark?: boolean }) {
   return (
     <Link href="/" className={`flex items-center gap-2.5 no-underline ${onDark ? "text-white" : "text-navy"}`}>
@@ -18,7 +39,7 @@ function Logo({ onDark = false }: { onDark?: boolean }) {
  * the person's name (to their profile), a button per portal they have, and Log out.
  * Server pages pass `user` through `SiteHeader` in site-header.tsx.
  */
-export function PublicHeader({ user }: { user?: { name: string; roles: Role[] } }) {
+export function PublicHeader({ user, cartCount }: { user?: { name: string; roles: Role[] }; cartCount?: number }) {
   return (
     <>
       <header className="sticky top-0 z-20 border-b border-line bg-white/90 backdrop-blur">
@@ -34,10 +55,12 @@ export function PublicHeader({ user }: { user?: { name: string; roles: Role[] } 
                 <span className="sr-only">, your profile</span>
               </Link>
               {user.roles.length ? <PortalSwitcher roles={user.roles} tone="light" /> : null}
+              {cartCount !== undefined ? <CartLink count={cartCount} /> : null}
               <LogoutButton />
             </div>
           ) : (
             <nav aria-label="Account" className="flex items-center gap-4 text-sm font-semibold">
+              {cartCount !== undefined ? <CartLink count={cartCount} /> : null}
               <Link href="/login">Log in</Link>
               <Link href="/register" className="btn no-underline">
                 Register
@@ -107,6 +130,7 @@ export function PortalHeader({
   active,
   hiddenTabs = [],
   eyebrow = "CDE Academy",
+  cartCount,
 }: {
   title: string;
   name: string;
@@ -117,6 +141,8 @@ export function PortalHeader({
   /** Tabs this person may not use, e.g. "reports" for an organisation admin without that permission. */
   hiddenTabs?: string[];
   eyebrow?: string;
+  /** Shown as a cart link when given. */
+  cartCount?: number;
 }) {
   const links = (portal ? portalLinks[portal] : []).filter(([href]) => !hiddenTabs.some((tab) => href === `?tab=${tab}`));
   return (
@@ -145,6 +171,7 @@ export function PortalHeader({
                 Profile
               </Link>
               {roles.length ? <PortalSwitcher roles={roles} current={portal} /> : null}
+              {cartCount !== undefined ? <CartLink count={cartCount} onDark /> : null}
               <LogoutButton />
             </div>
           </div>

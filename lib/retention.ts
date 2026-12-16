@@ -10,6 +10,8 @@ export const RETENTION = {
   unconfirmedAccountDays: 30,
   /** Checkouts that were never paid. */
   unpaidOrderDays: 90,
+  /** Cart items not changed for this long. */
+  cartItemDays: 90,
   /** TalentLMS learners found with no enrolment here, once resolved. */
   resolvedDriftDays: 90,
   /** Failure details of the nightly TalentLMS sync (can quote outside services' messages). */

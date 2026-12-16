@@ -4,7 +4,7 @@ import { admin } from "../db";
 import { internal } from "../errors";
 import { type PayfastFields, payfastProcessUrl, payfastSignature, validateItnWithPayfast, zar } from "../payfast";
 import { priceLine } from "./pricing";
-import { type Course, type Order, settings, startCheckout } from "./shared";
+import { settings, startCheckout } from "./shared";
 
 const LINE_TYPE = {
   individual: "enrolment",
@@ -37,37 +37,48 @@ export async function createCheckout(
     enrolmentIds: input.enrolmentIds,
   });
   const checkout = await startCheckout(user.id, [priced.line]);
-  const fields = checkoutFields(checkout, checkout.orders[0], priced.course, user, origin);
+  const fields = checkoutFields(checkout, [priced.description], user, origin, {
+    returnPath: "/student?paid=1",
+    cancelPath: `/courses/${priced.course.slug}?cancelled=1`,
+  });
   const hold = await settings();
   return { url: payfastProcessUrl(), fields, orderId: checkout.orders[0].id, holdMonths: hold.seat_hold_months };
 }
 
-/** The signed Payfast form for paying a checkout. */
+/**
+ * The signed Payfast form for paying a checkout. One line is named by its description; several by
+ * an order number, with the lines listed in the description (Payfast allows 100 and 255 characters).
+ */
 export function checkoutFields(
   checkout: { checkoutId: string; amountCents: number },
-  order: Order,
-  course: Course,
+  descriptions: string[],
   user: AppUser,
   origin: string,
-  returnPath = "/student?paid=1",
+  paths: { returnPath: string; cancelPath: string },
 ): PayfastFields {
+  const several = descriptions.length > 1;
   const fields: PayfastFields = {
     merchant_id: process.env.PAYFAST_MERCHANT_ID ?? "",
     merchant_key: process.env.PAYFAST_MERCHANT_KEY ?? "",
-    return_url: `${origin}${returnPath}`,
-    cancel_url: `${origin}/courses/${course.slug}?cancelled=1`,
+    return_url: `${origin}${paths.returnPath}`,
+    cancel_url: `${origin}${paths.cancelPath}`,
     notify_url: `${origin}/api/payfast/itn`,
     name_first: user.name.split(" ")[0] ?? user.name,
     name_last: user.name.split(" ").slice(1).join(" ") || user.name,
     email_address: user.email,
     m_payment_id: checkout.checkoutId,
     amount: zar(checkout.amountCents),
-    item_name: course.title.slice(0, 100),
-    item_description: order.type.replaceAll("_", " ").slice(0, 255),
+    item_name: (several ? `CDE Academy order ${orderNumber(checkout.checkoutId)}` : descriptions[0]).slice(0, 100),
+    item_description: (several ? descriptions.join("; ") : descriptions[0]).slice(0, 255),
     custom_str1: checkout.checkoutId,
   };
   fields.signature = payfastSignature(fields, process.env.PAYFAST_PASSPHRASE ?? "");
   return fields;
+}
+
+/** A short reference for a checkout, for people (Payfast's item name, receipts). */
+export function orderNumber(checkoutId: string): string {
+  return checkoutId.replaceAll("-", "").slice(0, 8).toUpperCase();
 }
 
 export async function handleItn(rawBody: string): Promise<void> {

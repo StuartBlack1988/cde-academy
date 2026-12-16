@@ -4,7 +4,23 @@
  */
 export { type Landing, type Enrolment, snapshot, extensionOpen, assertRole } from "./commerce/shared";
 export { listPublishedCourses, getPublishedCourse, refundAdminFeeCents, saveRefundAdminFee, type CourseInput, createCourse, saveCourse, saveSettings } from "./commerce/catalog";
-export { createCheckout, handleItn } from "./commerce/checkout";
+export { createCheckout, handleItn, orderNumber } from "./commerce/checkout";
+export {
+  type AddRequest,
+  addToCart,
+  type CartCheckout,
+  cartCount,
+  type CartLineView,
+  type CartView,
+  cartView,
+  checkoutCart,
+  GUEST_CART_COOKIE,
+  guestCartCookie,
+  guestCartIds,
+  mergeGuestCart,
+  removeFromCart,
+  updateCartLine,
+} from "./commerce/cart";
 export { MAX_SEATS_PER_ORDER, type LineRequest, type PricedLine, isOrganisationLine, priceLine } from "./commerce/pricing";
 export { processQueues, withQueueLock, retryOrder } from "./commerce/worker";
 export { grantFreeMonths } from "./commerce/provisioning";

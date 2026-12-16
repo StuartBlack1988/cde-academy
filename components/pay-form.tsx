@@ -6,6 +6,22 @@ import { FormStatus } from "./ui";
 
 type Checkout = { url: string; fields: Record<string, string> };
 
+/** Sends the browser to Payfast with the signed form the server returned. */
+export function goToPayfast(checkout: Checkout): void {
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = checkout.url;
+  Object.entries(checkout.fields).forEach(([name, value]) => {
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = name;
+    input.value = value;
+    form.appendChild(input);
+  });
+  document.body.appendChild(form);
+  form.submit();
+}
+
 export function PayButton({
   label,
   body,
@@ -33,19 +49,7 @@ export function PayButton({
         onClick={async () => {
           // Stays busy on success: the browser is about to leave for Payfast.
           const checkout = await post<Checkout>(endpoint, body, { leaving: true });
-          if (!checkout) return;
-          const form = document.createElement("form");
-          form.method = "post";
-          form.action = checkout.url;
-          Object.entries(checkout.fields).forEach(([name, value]) => {
-            const input = document.createElement("input");
-            input.type = "hidden";
-            input.name = name;
-            input.value = value;
-            form.appendChild(input);
-          });
-          document.body.appendChild(form);
-          form.submit();
+          if (checkout) goToPayfast(checkout);
         }}
       >
         {busy ? "Opening Payfast…" : label}

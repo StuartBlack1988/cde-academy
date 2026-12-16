@@ -23,7 +23,7 @@ import { loadMfaRoles } from "@/lib/accounts";
 import { viewer } from "@/lib/http";
 import { adminCandidates, deletionCheck, loadPlatformSettings, loadProfile, platformAdmins } from "@/lib/profile";
 import { referralSources } from "@/lib/referrals";
-import { refundAdminFeeCents } from "@/lib/commerce";
+import { cartCount, refundAdminFeeCents } from "@/lib/commerce";
 
 export const metadata = { title: "Your profile" };
 
@@ -62,7 +62,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
 
   return (
     <>
-      <PortalHeader title="Your profile" name={user.name} roles={user.roles} />
+      <PortalHeader title="Your profile" name={user.name} roles={user.roles} cartCount={await cartCount(user, undefined)} />
       <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8 md:grid-cols-[15rem_1fr] md:items-start">
         <nav aria-label="Profile sections" className="md:sticky md:top-4">

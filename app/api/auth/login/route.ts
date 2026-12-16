@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { findByUsername, loadMfaRoles } from "@/lib/accounts";
+import { cookies } from "next/headers";
+import { findByUsername, loadMfaRoles, loadUser } from "@/lib/accounts";
+import { GUEST_CART_COOKIE, mergeGuestCart } from "@/lib/commerce";
 import { admin, logIfFailed } from "@/lib/db";
 import { activityCookie, jsonError, limit, limitBy } from "@/lib/http";
 import { authClient } from "@/lib/supabase/server";
@@ -55,9 +57,16 @@ export async function POST(request: Request) {
       const { data: level } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
       mfa = level?.nextLevel === "aal2" ? "verify" : "enrol";
     }
+    // Courses put in the cart before logging in join the person's cart.
+    const guestCart = (await cookies()).get(GUEST_CART_COOKIE)?.value;
+    if (guestCart) {
+      const user = await loadUser(account.id);
+      if (user) await mergeGuestCart(user, guestCart);
+    }
     const response = NextResponse.json({ roles: account.roles, mfa });
     const cookie = activityCookie();
     response.cookies.set(cookie.name, cookie.value, cookie.options);
+    if (guestCart) response.cookies.delete(GUEST_CART_COOKIE);
     return response;
   } catch (error) {
     return jsonError(error);

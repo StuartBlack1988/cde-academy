@@ -1,0 +1,408 @@
+/**
+ * The cart: what a person has chosen to buy, priced afresh each time it's shown and again at
+ * checkout (priceLine), and paid for in one or two Payfast payments (lib/cart-rules.ts decides
+ * which lines a payment takes and who each line is invoiced to). A signed-out visitor's cart is
+ * a signed cookie of courses to enrol on, merged into their cart when they log in.
+ */
+import { type AppUser } from "../accounts";
+import {
+  billToIssue,
+  type Buyer,
+  canChangeBillTo,
+  type Capacity,
+  capacityOf,
+  cartParties,
+  type CartLine,
+  combineLine,
+  defaultBillTo,
+  guestLinesToAdd,
+  type HoldAction,
+  isOrganisationLine,
+  type LineType,
+  linesToPay,
+  readGuestCart,
+  signGuestCart,
+} from "../cart-rules";
+import { signingKey } from "../crypto";
+import { admin } from "../db";
+import { InternalError, internal } from "../errors";
+import { payfastProcessUrl, type PayfastFields } from "../payfast";
+import { checkoutFields } from "./checkout";
+import { priceLine, type PricedLine } from "./pricing";
+import { type Course, startCheckout } from "./shared";
+
+/** The cookie holding a signed-out visitor's cart. */
+export const GUEST_CART_COOKIE = "cde_cart";
+
+export function guestCartIds(cookie: string | undefined): string[] {
+  return readGuestCart(cookie, signingKey("guest-cart"));
+}
+
+export function guestCartCookie(productIds: string[]): string {
+  return signGuestCart(productIds, signingKey("guest-cart"));
+}
+
+export function buyerOf(user: AppUser): Buyer {
+  return {
+    organisationId: user.organisationId,
+    canBuyForOrganisation: Boolean(user.organisationId) && user.roles.includes("client") && user.orgPermissions.includes("buy_seats"),
+  };
+}
+
+type StoredLine = CartLine & { id: string; courseId: string; updatedAt: string };
+
+async function storedLines(userId: string): Promise<StoredLine[]> {
+  const { data, error } = await admin()
+    .from("cart_items")
+    .select("*, products!inner(course_id)")
+    .eq("user_id", userId)
+    .order("added_at");
+  if (error) throw internal(error, "Could not load your cart.");
+  return (data ?? []).map((row) => ({
+    id: row.id,
+    lineType: row.line_type,
+    productId: row.product_id,
+    courseId: (row.products as { course_id: string | null }).course_id ?? "",
+    organisationId: row.organisation_id,
+    billToOrganisationId: row.bill_to_organisation_id,
+    quantity: row.quantity,
+    months: row.months,
+    enrolmentIds: row.enrolment_ids,
+    holdAction: row.hold_action as HoldAction | null,
+    updatedAt: row.updated_at,
+  }));
+}
+
+/** How many lines the cart holds, for the header. */
+export async function cartCount(user: AppUser | null, guestCookie: string | undefined): Promise<number> {
+  if (!user) return guestCartIds(guestCookie).length;
+  const { count, error } = await admin().from("cart_items").select("id", { count: "exact", head: true }).eq("user_id", user.id);
+  if (error) return 0;
+  return count ?? 0;
+}
+
+const issueOf = (error: unknown) => (error instanceof InternalError ? error.publicMessage : error instanceof Error ? error.message : "This can't be bought right now.");
+
+function requestFor(line: CartLine & { courseId: string }) {
+  return {
+    lineType: line.lineType,
+    courseId: line.courseId,
+    quantity: line.quantity,
+    months: line.months ?? undefined,
+    enrolmentIds: line.enrolmentIds,
+    holdAction: line.holdAction ?? undefined,
+    billToOrganisationId: line.billToOrganisationId,
+  };
+}
+
+export type CartLineView = {
+  /** The cart line's id; for a signed-out visitor, the product id. */
+  id: string;
+  lineType: LineType;
+  courseSlug: string | null;
+  title: string;
+  /** What the line is, without the course title, e.g. "5 seats" or "3 months access". */
+  detail: string;
+  quantity: number;
+  months: number | null;
+  learners: number;
+  holdAction: HoldAction | null;
+  /** Null when the line can't be priced (see issue). */
+  amountCents: number | null;
+  unitCents: number | null;
+  /** The lapsed extension admin fee included in amountCents. */
+  lapsedFeeCents: number;
+  /** Why this line can't be paid for as it stands; it must be changed or removed first. */
+  issue: string | null;
+  billToOrganisationId: string | null;
+  capacity: Capacity;
+  canChangeBillTo: boolean;
+};
+
+export type CartView = {
+  signedIn: boolean;
+  emailConfirmed: boolean;
+  buyerName: string | null;
+  /** The buyer's organisation, when they may invoice it. */
+  organisation: { id: string; name: string } | null;
+  lines: CartLineView[];
+  parties: { organisation: boolean; personal: boolean; both: boolean };
+  totals: { organisationCents: number; personalCents: number; totalCents: number };
+};
+
+function view(line: Pick<CartLine, "lineType" | "quantity" | "months" | "enrolmentIds" | "holdAction" | "billToOrganisationId">, id: string, extra: Partial<CartLineView>): CartLineView {
+  return {
+    id,
+    lineType: line.lineType,
+    courseSlug: null,
+    title: "Course",
+    detail: "",
+    quantity: line.quantity,
+    months: line.months,
+    learners: line.enrolmentIds.length,
+    holdAction: line.holdAction,
+    amountCents: null,
+    unitCents: null,
+    lapsedFeeCents: 0,
+    issue: null,
+    billToOrganisationId: line.billToOrganisationId,
+    capacity: capacityOf(line),
+    canChangeBillTo: false,
+    ...extra,
+  };
+}
+
+/** "Course: 5 seats" → "5 seats"; "Course (3 months access)" → "3 months access". */
+function detailOf(description: string, title: string): string {
+  if (!description.startsWith(title)) return description;
+  return description.slice(title.length).replace(/^[:\s(]+/, "").replace(/\)$/, "");
+}
+
+function pricedView(priced: PricedLine): Partial<CartLineView> {
+  const lapsed = (priced.line.metadata.lapsedEnrolmentIds?.length ?? 0) * (priced.line.metadata.lapsedFeeCents ?? 0);
+  return {
+    courseSlug: priced.course.slug,
+    title: priced.course.title,
+    detail: detailOf(priced.description, priced.course.title),
+    amountCents: priced.line.amount_cents,
+    unitCents: priced.line.unit_amount_cents,
+    lapsedFeeCents: lapsed,
+  };
+}
+
+async function coursesForProducts(productIds: string[]): Promise<Map<string, Course>> {
+  if (productIds.length === 0) return new Map();
+  const { data, error } = await admin().from("products").select("id, courses!inner(*)").in("id", productIds).eq("kind", "course");
+  if (error) throw internal(error, "Could not load your cart.");
+  return new Map((data ?? []).map((row) => [row.id, row.courses as unknown as Course]));
+}
+
+function totals(lines: CartLineView[]): CartView["totals"] {
+  const sum = (capacity: Capacity) => lines.filter((line) => line.capacity === capacity).reduce((total, line) => total + (line.amountCents ?? 0), 0);
+  const organisationCents = sum("organisation");
+  const personalCents = sum("personal");
+  return { organisationCents, personalCents, totalCents: organisationCents + personalCents };
+}
+
+/** The cart as the /cart page shows it: every line priced now, with anything that stops it being paid for. */
+export async function cartView(user: AppUser | null, guestCookie: string | undefined): Promise<CartView> {
+  if (!user) {
+    const ids = guestCartIds(guestCookie);
+    const courses = await coursesForProducts(ids);
+    const lines = ids.map((productId) => {
+      const course = courses.get(productId);
+      const base = { lineType: "enrolment" as const, quantity: 1, months: null, enrolmentIds: [], holdAction: null, billToOrganisationId: null };
+      if (!course || !course.published) return view(base, productId, { issue: "This course is no longer available. Remove it." });
+      return view(base, productId, {
+        courseSlug: course.slug,
+        title: course.title,
+        detail: `${course.access_months} months access`,
+        amountCents: course.individual_price_cents,
+        unitCents: course.individual_price_cents,
+      });
+    });
+    return { signedIn: false, emailConfirmed: false, buyerName: null, organisation: null, lines, parties: cartParties(lines), totals: totals(lines) };
+  }
+
+  const buyer = buyerOf(user);
+  const stored = await storedLines(user.id);
+  const lines: CartLineView[] = [];
+  for (const line of stored) {
+    const changeable = canChangeBillTo(buyer, line);
+    const billIssue = billToIssue(buyer, line);
+    try {
+      const priced = await priceLine(user, requestFor(billIssue && !isOrganisationLine(line.lineType) ? { ...line, billToOrganisationId: null } : line));
+      lines.push(view(line, line.id, { ...pricedView(priced), canChangeBillTo: changeable, issue: billIssue }));
+    } catch (error) {
+      if (error instanceof InternalError) console.error("Pricing a cart line failed", error.message);
+      lines.push(view(line, line.id, { canChangeBillTo: changeable, issue: billIssue ?? issueOf(error) }));
+    }
+  }
+  let organisation: CartView["organisation"] = null;
+  if (buyer.canBuyForOrganisation && buyer.organisationId) {
+    const { data } = await admin().from("organisations").select("id, name").eq("id", buyer.organisationId).maybeSingle();
+    if (data) organisation = { id: data.id, name: data.name };
+  }
+  return {
+    signedIn: true,
+    emailConfirmed: user.emailConfirmed,
+    buyerName: user.name,
+    organisation,
+    lines,
+    parties: cartParties(lines),
+    totals: totals(lines),
+  };
+}
+
+/** What the "Add to cart" buttons send. */
+export type AddRequest = {
+  lineType: LineType;
+  courseId: string;
+  quantity?: number;
+  months?: number;
+  enrolmentIds?: string[];
+  holdAction?: HoldAction;
+};
+
+async function productForCourse(courseId: string): Promise<string> {
+  const { data, error } = await admin().from("products").select("id").eq("course_id", courseId).maybeSingle();
+  if (error) throw internal(error);
+  if (!data) throw new Error("This course isn't available to buy.");
+  return data.id;
+}
+
+/**
+ * Adds a line to a signed-in person's cart, after checking they may buy it now (priceLine), and
+ * joins it to a line already there where the rules say so. Returns the cart's line count.
+ */
+export async function addToCart(user: AppUser, request: AddRequest): Promise<number> {
+  const buyer = buyerOf(user);
+  const organisationId = isOrganisationLine(request.lineType) ? user.organisationId : null;
+  const lineType = request.lineType;
+  const draft: CartLine = {
+    lineType,
+    productId: await productForCourse(request.courseId),
+    organisationId,
+    billToOrganisationId: null,
+    quantity: lineType === "seats" ? (request.quantity ?? 1) : 1,
+    months: lineType === "individual_extension" || lineType === "org_extension" ? (request.months ?? 1) : null,
+    enrolmentIds: lineType === "individual_extension" || lineType === "org_extension" ? [...new Set(request.enrolmentIds ?? [])] : [],
+    holdAction: lineType === "hold_extension" ? (request.holdAction ?? "extend") : null,
+  };
+  draft.billToOrganisationId = defaultBillTo(buyer, draft);
+  const stored = await storedLines(user.id);
+  const line = combineLine(stored, draft);
+  // Checked as the line will be stored, e.g. the seats added together.
+  const priced = await priceLine(user, requestFor({ ...line, courseId: request.courseId }));
+  if (lineType === "hold_extension" && priced.line.amount_cents === 0) {
+    throw new Error("There's no fee for this, so it needs no payment. Use the button on the Seats tab instead.");
+  }
+  const row = {
+    organisation_id: line.organisationId,
+    bill_to_organisation_id: line.billToOrganisationId,
+    quantity: line.quantity,
+    months: line.months,
+    enrolment_ids: line.enrolmentIds,
+    hold_action: line.holdAction,
+    updated_at: new Date().toISOString(),
+  };
+  const { error } = line.id
+    ? await admin().from("cart_items").update(row).eq("id", line.id).eq("user_id", user.id)
+    : await admin().from("cart_items").insert({ ...row, user_id: user.id, line_type: line.lineType, product_id: line.productId });
+  if (error) {
+    if (error.code === "23505") throw new Error("This is already in your cart.");
+    throw internal(error, "Could not add this to your cart.");
+  }
+  return line.id ? stored.length : stored.length + 1;
+}
+
+async function ownLine(user: AppUser, id: string): Promise<StoredLine> {
+  const line = (await storedLines(user.id)).find((row) => row.id === id);
+  if (!line) throw new Error("That item is no longer in your cart.");
+  return line;
+}
+
+/** Changes a line's seats, months, or (personal lines only) who it's invoiced to. */
+export async function updateCartLine(
+  user: AppUser,
+  id: string,
+  change: { quantity?: number; months?: number; billTo?: Capacity },
+): Promise<void> {
+  const line = await ownLine(user, id);
+  const next = { ...line };
+  if (change.quantity !== undefined) {
+    if (line.lineType !== "seats") throw new Error("Only seats have a number to change.");
+    next.quantity = change.quantity;
+  }
+  if (change.months !== undefined) {
+    if (line.lineType !== "individual_extension" && line.lineType !== "org_extension") throw new Error("Only extensions have months to change.");
+    next.months = change.months;
+  }
+  if (change.billTo !== undefined) {
+    const buyer = buyerOf(user);
+    if (!canChangeBillTo(buyer, line)) throw new Error("Who this is invoiced to can't be changed.");
+    next.billToOrganisationId = change.billTo === "organisation" ? buyer.organisationId : null;
+  }
+  // Refuses a quantity, months or invoice choice the person may not have.
+  await priceLine(user, requestFor(next));
+  const { error } = await admin()
+    .from("cart_items")
+    .update({ quantity: next.quantity, months: next.months, bill_to_organisation_id: next.billToOrganisationId, updated_at: new Date().toISOString() })
+    .eq("id", id)
+    .eq("user_id", user.id);
+  if (error) throw internal(error, "Could not update your cart.");
+}
+
+export async function removeFromCart(user: AppUser, id: string): Promise<void> {
+  const { error } = await admin().from("cart_items").delete().eq("id", id).eq("user_id", user.id);
+  if (error) throw internal(error, "Could not update your cart.");
+}
+
+/**
+ * Moves a signed-out visitor's courses into their cart once they log in. Courses already in
+ * the cart are skipped; a course they can't buy is still added, and the cart says why.
+ */
+export async function mergeGuestCart(user: AppUser, guestCookie: string | undefined): Promise<void> {
+  const ids = guestCartIds(guestCookie);
+  if (ids.length === 0) return;
+  const stored = await storedLines(user.id);
+  const add = guestLinesToAdd(stored, ids);
+  const { data: products } = add.length ? await admin().from("products").select("id").in("id", add).eq("kind", "course") : { data: [] };
+  const known = new Set((products ?? []).map((row) => row.id));
+  const billTo = defaultBillTo(buyerOf(user), { lineType: "enrolment", organisationId: null });
+  const rows = add
+    .filter((id) => known.has(id))
+    .map((productId) => ({ user_id: user.id, line_type: "enrolment" as const, product_id: productId, bill_to_organisation_id: billTo }));
+  for (const row of rows) {
+    const { error } = await admin().from("cart_items").insert(row);
+    // Already there (a second log-in racing this one) is fine. The guest cart is a convenience:
+    // losing it must not stop the person logging in.
+    if (error && error.code !== "23505") console.error("Merging a guest cart failed", error.message);
+  }
+}
+
+export type CartCheckout = { free: true } | { free: false; url: string; fields: PayfastFields };
+
+/**
+ * Pays for the cart, or for the chosen capacity's lines with separate payments. Every line is
+ * priced again; any line that can't be bought stops the payment and is named. A total of R0 is
+ * recorded as paid at once (the caller runs the worker); otherwise this returns the Payfast form.
+ */
+export async function checkoutCart(user: AppUser, choice: { separate: boolean; capacity: Capacity }, origin: string): Promise<CartCheckout> {
+  if (!user.emailConfirmed) throw new Error("Confirm your email before paying. Use the link we sent you.");
+  const buyer = buyerOf(user);
+  const chosen = linesToPay(await storedLines(user.id), choice);
+  const priced: PricedLine[] = [];
+  for (const line of chosen) {
+    const billIssue = billToIssue(buyer, line);
+    let result: PricedLine | null = null;
+    let problem = billIssue;
+    if (!problem) {
+      try {
+        result = await priceLine(user, requestFor(line));
+      } catch (error) {
+        if (error instanceof InternalError) throw error;
+        problem = issueOf(error);
+      }
+    }
+    if (!result || problem) {
+      const { data: course } = await admin().from("courses").select("title").eq("id", line.courseId).maybeSingle();
+      throw new Error(`${course?.title ?? "An item in your cart"}: ${problem}`);
+    }
+    priced.push(result);
+  }
+  const free = priced.every((line) => line.line.amount_cents === 0);
+  const checkout = await startCheckout(
+    user.id,
+    priced.map((line) => line.line),
+    { paid: free, cartItemIds: chosen.map((line) => line.id) },
+  );
+  if (free) {
+    const { error } = await admin().from("cart_items").delete().in("id", chosen.map((line) => line.id)).eq("user_id", user.id);
+    if (error) console.error("Clearing a free checkout from the cart failed", error.message);
+    return { free: true };
+  }
+  const descriptions = priced.map((line) => line.description);
+  const fields = checkoutFields(checkout, descriptions, user, origin, { returnPath: "/cart?paid=1", cancelPath: "/cart?cancelled=1" });
+  return { free: false, url: payfastProcessUrl(), fields };
+}

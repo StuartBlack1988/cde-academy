@@ -7,6 +7,8 @@ const TOUCH_MS = 60 * 1000;
 
 const PUBLIC_PREFIXES = [
   "/courses",
+  "/cart",
+  "/api/cart",
   "/login",
   "/register",
   "/forgot-password",

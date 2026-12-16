@@ -115,7 +115,10 @@ export async function holdExtensionCheckout(
     await must(admin().from("orders").update({ provision_status: "complete", provision_error: null }).eq("id", order.id));
     return { free: true };
   }
-  const fields = checkoutFields(checkout, order, priced.course, user, origin, "/client?tab=seats&paid=1");
+  const fields = checkoutFields(checkout, [priced.description], user, origin, {
+    returnPath: "/client?tab=seats&paid=1",
+    cancelPath: `/courses/${priced.course.slug}?cancelled=1`,
+  });
   return { free: false, url: payfastProcessUrl(), fields, orderId: order.id };
 }
 

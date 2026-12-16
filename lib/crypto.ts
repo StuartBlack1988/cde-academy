@@ -100,6 +100,11 @@ export function normaliseEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+/** A key for signing values the site hands out and reads back (the guest cart cookie), separate per purpose. */
+export function signingKey(purpose: string): string {
+  return createHmac("sha256", hashKey()).update(`signing:${purpose}`).digest("hex");
+}
+
 export function hashToken(token: string): string {
   return createHmac("sha256", hashKey()).update(token).digest("hex");
 }

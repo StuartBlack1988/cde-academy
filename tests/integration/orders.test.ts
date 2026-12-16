@@ -70,6 +70,7 @@ const { invoiceForOrder, startCheckout } = await import("../../lib/commerce/shar
 const { upsertXeroContact } = await import("../../lib/xero.ts");
 const { priceLine } = await import("../../lib/commerce/pricing.ts");
 const { createCheckout } = await import("../../lib/commerce/checkout.ts");
+const cart = await import("../../lib/commerce/cart.ts");
 const { MAX_ATTEMPTS } = await import("../../lib/retry.ts");
 type Order = import("../../lib/commerce/shared.ts").Order;
 type CheckoutLine = import("../../lib/commerce/shared.ts").CheckoutLine;
@@ -468,6 +469,101 @@ describe("order pipeline", { skip }, () => {
     assert.equal(result.fields.amount, "100.00");
     const checkoutRow = await check(admin().from("checkouts").select("amount_cents, status").eq("id", order.checkout_id).single());
     assert.deepEqual(checkoutRow, { amount_cents: 10000, status: "pending" });
+  });
+
+  async function cartBuyer() {
+    const payerId = await makePerson();
+    const org = await makeOrganisation();
+    const person = (await loadUser(payerId))!;
+    return { org, orgAdmin: { ...person, roles: [...person.roles, "client" as const], organisationId: org, orgPermissions: ["buy_seats" as const] } };
+  }
+
+  async function payCart(user: Awaited<ReturnType<typeof cartBuyer>>["orgAdmin"], choice: { separate: boolean; capacity: "organisation" | "personal" }) {
+    const result = await cart.checkoutCart(user, choice, "http://localhost:3000");
+    assert.equal(result.free, false);
+    const checkoutId = (result as { fields: Record<string, string> }).fields.m_payment_id;
+    made.checkouts.push(checkoutId);
+    const orders = await check(admin().from("orders").select("*").eq("checkout_id", checkoutId));
+    made.orders.push(...orders.map((order) => order.id));
+    const invoices = await check(admin().from("checkout_invoices").select("*").eq("checkout_id", checkoutId));
+    return { checkoutId, orders, invoices, fields: (result as { fields: Record<string, string> }).fields };
+  }
+
+  const cartIds = async (userId: string) => (await check(admin().from("cart_items").select("id, line_type").eq("user_id", userId))).map((row) => row.line_type).sort();
+
+  test("cart: an organisation admin's mixed cart is paid separately, one capacity at a time", async () => {
+    const { org, orgAdmin } = await cartBuyer();
+    const [ownCourse, seatCourse] = [await makeCourse(), await makeCourse()];
+    await cart.addToCart(orgAdmin, { lineType: "seats", courseId: seatCourse, quantity: 2 });
+    await cart.addToCart(orgAdmin, { lineType: "seats", courseId: seatCourse, quantity: 3 });
+    await cart.addToCart(orgAdmin, { lineType: "enrolment", courseId: ownCourse });
+    await assert.rejects(cart.addToCart(orgAdmin, { lineType: "enrolment", courseId: ownCourse }), /already in your cart/);
+
+    let view = await cart.cartView(orgAdmin, undefined);
+    assert.equal(view.lines.length, 2, "The seats joined one line");
+    const seatLine = view.lines.find((line) => line.lineType === "seats")!;
+    const ownLine = view.lines.find((line) => line.lineType === "enrolment")!;
+    assert.equal(seatLine.quantity, 5);
+    assert.equal(seatLine.canChangeBillTo, false);
+    assert.equal(ownLine.capacity, "organisation", "An admin's own course is invoiced to the organisation by default");
+    assert.equal(view.parties.both, false);
+
+    await cart.updateCartLine(orgAdmin, ownLine.id, { billTo: "personal" });
+    await assert.rejects(cart.updateCartLine(orgAdmin, seatLine.id, { billTo: "personal" }), /can't be changed/);
+    view = await cart.cartView(orgAdmin, undefined);
+    assert.equal(view.parties.both, true);
+    assert.deepEqual(view.totals, { organisationCents: 45000, personalCents: 10000, totalCents: 55000 });
+
+    const first = await payCart(orgAdmin, { separate: true, capacity: "organisation" });
+    assert.equal(first.fields.amount, "450.00");
+    assert.deepEqual(first.orders.map((order) => [order.type, order.quantity, order.bill_to_organisation_id]), [["seat_purchase", 5, org]]);
+    assert.equal(first.invoices.length, 1);
+    assert.deepEqual(await cartIds(orgAdmin.id), ["enrolment", "seats"], "Nothing leaves the cart until it's paid");
+    await check(admin().rpc("mark_checkout_paid", { p_checkout: first.checkoutId, p_pf_payment_id: `pf-a-${run}` }));
+    assert.deepEqual(await cartIds(orgAdmin.id), ["enrolment"], "Paid lines leave the cart; the rest stay");
+
+    const second = await payCart(orgAdmin, { separate: true, capacity: "personal" });
+    assert.equal(second.fields.amount, "100.00");
+    assert.deepEqual(second.orders.map((order) => [order.type, order.bill_to_organisation_id]), [["individual_enrolment", null]]);
+    await check(admin().rpc("mark_checkout_paid", { p_checkout: second.checkoutId, p_pf_payment_id: `pf-b-${run}` }));
+    assert.deepEqual(await cartIds(orgAdmin.id), []);
+  });
+
+  test("cart: paid together, one payment gives one invoice per party", async () => {
+    const { org, orgAdmin } = await cartBuyer();
+    const [ownCourse, seatCourse] = [await makeCourse(), await makeCourse()];
+    await cart.addToCart(orgAdmin, { lineType: "seats", courseId: seatCourse, quantity: 2 });
+    await cart.addToCart(orgAdmin, { lineType: "enrolment", courseId: ownCourse });
+    const own = (await cart.cartView(orgAdmin, undefined)).lines.find((line) => line.lineType === "enrolment")!;
+    await cart.updateCartLine(orgAdmin, own.id, { billTo: "personal" });
+
+    const paid = await payCart(orgAdmin, { separate: false, capacity: "organisation" });
+    assert.equal(paid.fields.amount, "280.00");
+    assert.match(paid.fields.item_name, /^CDE Academy order [0-9A-F]{8}$/);
+    assert.equal(paid.orders.length, 2);
+    assert.deepEqual(
+      paid.invoices.map((invoice) => [invoice.bill_to_organisation_id, invoice.amount_cents]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      [[org, 18000], [null, 10000]].sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    );
+  });
+
+  test("cart: a signed-out visitor's courses join their cart when they log in, once", async () => {
+    const payerId = await makePerson();
+    const course = await makeCourse();
+    const product = await check(admin().from("products").select("id").eq("course_id", course).single());
+    const person = (await loadUser(payerId))!;
+    const cookie = cart.guestCartCookie([product.id]);
+    const guest = await cart.cartView(null, cookie);
+    assert.deepEqual(guest.lines.map((line) => [line.id, line.amountCents]), [[product.id, 10000]]);
+    assert.equal(guest.signedIn, false);
+
+    await cart.mergeGuestCart(person, cookie);
+    await cart.mergeGuestCart(person, cookie);
+    const view = await cart.cartView(person, undefined);
+    assert.equal(view.lines.length, 1);
+    assert.equal(view.lines[0].capacity, "personal");
+    assert.equal(await cart.cartCount(person, undefined), 1);
+    assert.deepEqual(cart.guestCartIds(cookie.replace(/.$/, (c) => (c === "A" ? "B" : "A"))), [], "An edited cookie holds nothing");
   });
 
   test("server instances share one Xero access token and only one refreshes it", async () => {

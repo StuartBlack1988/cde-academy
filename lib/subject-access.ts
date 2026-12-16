@@ -27,7 +27,7 @@ const ELSEWHERE = [
 export async function personalDataExport(userId: string) {
   const user = await loadUser(userId);
   if (!user) throw new Error("That person was not found.");
-  const [{ data: profile }, { data: member }, { data: enrolments }, { data: seats }, { data: orders }, { data: refunds }, { data: audit }, { data: feedback }] = await Promise.all([
+  const [{ data: profile }, { data: member }, { data: enrolments }, { data: seats }, { data: orders }, { data: refunds }, { data: audit }, { data: feedback }, { data: cart }] = await Promise.all([
     admin().from("profiles").select("*").eq("id", userId).single(),
     admin().from("organisation_members").select("organisation_id, permissions").eq("user_id", userId).maybeSingle(),
     admin().from("enrolments").select("*").eq("user_id", userId),
@@ -36,6 +36,7 @@ export async function personalDataExport(userId: string) {
     admin().from("refund_requests").select("id, enrolment_id, amount_cents, status, created_at, resolved_at").eq("payer_user_id", userId),
     admin().from("audit_log").select("action, detail, created_at").eq("actor_id", userId).order("created_at", { ascending: true }),
     admin().from("course_feedback").select("*").eq("user_id", userId),
+    admin().from("cart_items").select("line_type, quantity, months, bill_to_organisation_id, added_at, updated_at, products(course_id)").eq("user_id", userId),
   ]);
   const enrolmentIds = (enrolments ?? []).map((row) => row.id as string);
   const courseIds = [
@@ -44,6 +45,7 @@ export async function personalDataExport(userId: string) {
       ...(seats ?? []).map((row) => row.course_id),
       ...(orders ?? []).map((row) => row.course_id),
       ...(feedback ?? []).map((row) => row.course_id),
+      ...(cart ?? []).map((row) => (row.products as { course_id: string | null } | null)?.course_id),
     ]),
   ] as string[];
   const poolIds = [...new Set((seats ?? []).map((row) => row.seat_pool_id as string))];
@@ -116,6 +118,15 @@ export async function personalDataExport(userId: string) {
       status: row.status,
       payfastReference: row.pf_payment_id,
       at: row.created_at,
+    })),
+    cart: (cart ?? []).map((row) => ({
+      item: row.line_type,
+      course: course((row.products as { course_id: string | null } | null)?.course_id),
+      quantity: row.quantity,
+      months: row.months,
+      invoicedToOrganisation: row.bill_to_organisation_id !== null,
+      addedAt: row.added_at,
+      changedAt: row.updated_at,
     })),
     refunds: (refunds ?? []).map((row) => ({ amountRands: row.amount_cents / 100, status: row.status, requestedAt: row.created_at, resolvedAt: row.resolved_at })),
     courseFeedback: (feedback ?? []).map((row) => ({

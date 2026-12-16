@@ -5,7 +5,7 @@ import { DEFAULT_NEW_ADMIN_PERMISSIONS, ORG_PERMISSIONS, orgPermissionInfo, type
 import type { DeletionCheck } from "@/lib/profile";
 import { useSubmit } from "@/lib/use-submit";
 import { Modal } from "./modal";
-import { FormStatus, Segmented, TableWrap } from "./ui";
+import { FormStatus, Segmented, TableWrap, Toggle } from "./ui";
 import { useConfirm } from "./confirm-dialog";
 
 type Result = { ok: boolean; message: string };
@@ -34,48 +34,6 @@ function SaveButton({ busy, label = "Save changes", busyLabel = "Saving…" }: {
     <button type="submit" disabled={busy} aria-busy={busy}>
       {busy ? busyLabel : label}
     </button>
-  );
-}
-
-/** A labelled on/off switch, announced as a switch to screen readers. */
-function Toggle({
-  checked,
-  onChange,
-  label,
-  hint,
-  disabled,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-  hint?: string;
-  disabled?: boolean;
-}) {
-  const id = useId();
-  return (
-    <div className="flex items-start justify-between gap-4">
-      <span>
-        <span id={`${id}-label`} className="block text-sm font-semibold">
-          {label}
-        </span>
-        {hint ? <span className="block text-sm text-ink/70">{hint}</span> : null}
-      </span>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-labelledby={`${id}-label`}
-        disabled={disabled}
-        onClick={() => onChange(!checked)}
-        className={`relative h-7 w-12 shrink-0 rounded-full p-0 transition-colors ${checked ? "bg-navy" : "bg-ink/25 hover:bg-ink/35"}`}
-      >
-        <span className="sr-only">{checked ? "Yes" : "No"}</span>
-        <span
-          aria-hidden="true"
-          className={`absolute top-1 left-1 h-5 w-5 rounded-full bg-white shadow transition-transform ${checked ? "translate-x-5" : ""}`}
-        />
-      </button>
-    </div>
   );
 }
 

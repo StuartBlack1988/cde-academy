@@ -1,5 +1,6 @@
 // Shared presentational pieces so every page carries the landing page's look.
 
+import { useId } from "react";
 import { CONTACT_EMAIL } from "@/lib/legal";
 import { AlertIcon, CheckIcon, InfoIcon } from "./icons";
 
@@ -241,4 +242,46 @@ export function Segmented<T extends string>({
 /** The contact address as a mailto link, so it can be tapped on a phone. */
 export function ContactEmail() {
   return <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>;
+}
+
+/** A labelled on/off switch, announced as a switch to screen readers. */
+export function Toggle({
+  checked,
+  onChange,
+  label,
+  hint,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+  hint?: string;
+  disabled?: boolean;
+}) {
+  const id = useId();
+  return (
+    <div className="flex items-start justify-between gap-4">
+      <span>
+        <span id={`${id}-label`} className="block text-sm font-semibold">
+          {label}
+        </span>
+        {hint ? <span className="block text-sm text-ink/70">{hint}</span> : null}
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-labelledby={`${id}-label`}
+        disabled={disabled}
+        onClick={() => onChange(!checked)}
+        className={`relative h-7 w-12 shrink-0 rounded-full p-0 transition-colors ${checked ? "bg-navy" : "bg-ink/25 hover:bg-ink/35"}`}
+      >
+        <span className="sr-only">{checked ? "Yes" : "No"}</span>
+        <span
+          aria-hidden="true"
+          className={`absolute top-1 left-1 h-5 w-5 rounded-full bg-white shadow transition-transform ${checked ? "translate-x-5" : ""}`}
+        />
+      </button>
+    </div>
+  );
 }

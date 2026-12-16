@@ -236,7 +236,7 @@ export default function PrivacyPage() {
                 </li>
                 <li>
                   A seat invitation that lapsed or was cancelled: your name and email address are removed from it after 90 days. Checkouts that were
-                  never paid are deleted after 90 days.
+                  never paid are deleted after 90 days, and items left in your cart 90 days after you last changed them.
                 </li>
                 <li>Records of sign-ins: one year. Other records of actions on the site, which include payments and refunds: five years.</li>
                 <li>Hosting and email delivery logs: kept by Vercel and Resend for their own short retention periods.</li>

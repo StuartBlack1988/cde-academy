@@ -6,7 +6,7 @@ import { ActionForm, PayButton } from "@/components/pay-form";
 import { RefundRequest } from "@/components/refund-request";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, seatDate } from "@/components/seats";
-import { assertRole, billingHistory, studentPortal } from "@/lib/commerce";
+import { assertRole, billingHistory, cartCount, studentPortal } from "@/lib/commerce";
 import { BillingTable } from "@/components/billing";
 import { rands } from "@/lib/format";
 import { viewer } from "@/lib/http";
@@ -28,7 +28,7 @@ export default async function StudentPage({ searchParams }: { searchParams: Prom
   const data = await studentPortal(user);
   return (
     <>
-      <PortalHeader title="Student portal" name={data.name} roles={data.roles} portal="student" active={tab} />
+      <PortalHeader title="Student portal" name={data.name} roles={data.roles} portal="student" active={tab} cartCount={await cartCount(user, undefined)} />
       <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
         {query.notice ? <Notice>{query.notice}</Notice> : null}
