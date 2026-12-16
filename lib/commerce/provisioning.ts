@@ -7,6 +7,11 @@ import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
 import { zar } from "../payfast";
 import { enrolTalent, ensureTalentUser, setTalentUserActive } from "../talent";
+import { paths, PRIVATE_BUCKET, watermarkText } from "../download-rules";
+import { formatDate } from "../format";
+import { readFile, writeFile } from "../storage";
+import { watermarkPdf } from "../watermark";
+import { orderNumber } from "./checkout";
 import { applyHoldExtension } from "./holds";
 import { courseById, courseIdOf, type Enrolment, enrolmentFor, type Order, orderTitle, reloadOrder, settings, snapshot } from "./shared";
 
@@ -63,6 +68,10 @@ export async function provisionOrder(order: Order): Promise<void> {
     await applyHoldExtension(fresh);
     return;
   }
+  if (fresh.type === "download_purchase") {
+    await provisionDownload(fresh);
+    return;
+  }
   // A payment recorded by an admin for something custom: nothing to set up.
   if (fresh.type === "manual_payment") return;
   const ids = fresh.metadata.enrolmentIds ?? [];
@@ -72,15 +81,58 @@ export async function provisionOrder(order: Order): Promise<void> {
   }
 }
 
-/** An individual enrolment paid for by someone already enrolled on the course. */
+/**
+ * A payment that bought nothing: an individual enrolment for someone already on the course
+ * (enrolmentId is theirs), or a download for someone who already has a copy (enrolmentId null).
+ */
 export class DuplicatePurchase extends Error {
   constructor(
-    readonly enrolmentId: string,
+    readonly enrolmentId: string | null,
     payerName: string,
   ) {
-    super(`${payerName} was already enrolled on this course when this payment arrived, so it gave them nothing. Refund it (Record refund) or arrange it with them.`);
+    super(
+      enrolmentId
+        ? `${payerName} was already enrolled on this course when this payment arrived, so it gave them nothing. Refund it (Record refund) or arrange it with them.`
+        : `${payerName} already had this download when this payment arrived, so it gave them nothing. Refund it (Record refund) or arrange it with them.`,
+    );
     this.name = "DuplicatePurchase";
   }
+}
+
+/**
+ * A bought download: the buyer's entitlement (one per order), then their own copy, watermarked
+ * with their name, email and order number, in the private bucket. Each part is skipped once
+ * done, so a retry after a Storage failure carries on where it stopped.
+ */
+async function provisionDownload(order: Order): Promise<void> {
+  if (!order.product_id) throw new Error("This download order has no product");
+  const payer = await loadUser(order.payer_user_id);
+  if (!payer) throw new Error("Payer not found");
+  const byOrder = () => admin().from("entitlements").select("*").eq("order_id", order.id).maybeSingle();
+  let { data: entitlement } = await byOrder();
+  if (!entitlement) {
+    const { error } = await admin().from("entitlements").insert({ user_id: payer.id, product_id: order.product_id, order_id: order.id });
+    if (error && error.code !== "23505") throw internal(error, "Could not record the download");
+    ({ data: entitlement } = await byOrder());
+    // Not this order's (a parallel run would have made it): the person already has a live copy
+    // from another payment (entitlements_live_once).
+    if (!entitlement) throw new DuplicatePurchase(null, payer.name);
+  }
+  // Done, or refunded before it was set up: nothing to make.
+  if (entitlement.licensed_at || entitlement.revoked_at) return;
+  const { data: product, error } = await admin().from("products").select("file_path").eq("id", order.product_id).single();
+  if (error || !product) throw internal(error, "Download not found");
+  if (!product.file_path) throw new Error("This download has no file to send. Upload its PDF.");
+  const number = orderNumber(order.checkout_id);
+  const name = payer.name.trim() || payer.email;
+  const stamped = await watermarkPdf(
+    await readFile(PRIVATE_BUCKET, product.file_path),
+    watermarkText({ name, email: payer.email, orderNumber: number, date: formatDate(new Date()) }),
+    [`Order ${number}`, `Licensed to ${name}`],
+  );
+  const path = paths.licensed(payer.id, entitlement.id);
+  await writeFile(PRIVATE_BUCKET, path, stamped, "application/pdf");
+  await must(admin().from("entitlements").update({ licensed_path: path, licensed_at: new Date().toISOString() }).eq("id", entitlement.id));
 }
 
 /** Tells the admins once, when the worker first finds a duplicate purchase. */
@@ -94,8 +146,8 @@ export async function notifyDuplicatePurchase(order: Order, message: string): Pr
       await sendMail({
         to,
         ...noticeEmail({
-          subject: "Payment for a course the person already has",
-          heading: "Duplicate course payment",
+          subject: "Payment for something the person already has",
+          heading: "Duplicate payment",
           message: base ? `${detail} See ${base}/admin?tab=billing.` : detail,
           origin: base,
         }),

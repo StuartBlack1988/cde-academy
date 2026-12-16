@@ -173,6 +173,21 @@ export async function orderTitle(order: Pick<Order, "course_id" | "product_id">)
   return "Order";
 }
 
+/** What each order is for, by name (see orderTitle), loaded together: order id → title. */
+export async function orderTitles(orders: Pick<Order, "id" | "course_id" | "product_id">[]): Promise<Map<string, string>> {
+  const courses = await coursesById(orders.map((order) => order.course_id));
+  const productIds = [...new Set(orders.filter((order) => !order.course_id && order.product_id).map((order) => order.product_id as string))];
+  const products = new Map<string, string>();
+  if (productIds.length) {
+    const { data, error } = await admin().from("products").select("id, title").in("id", productIds);
+    if (error) throw internal(error);
+    for (const row of data ?? []) if (row.title) products.set(row.id, row.title);
+  }
+  return new Map(
+    orders.map((order) => [order.id, order.course_id ? (courses.get(order.course_id)?.title ?? "Course") : (products.get(order.product_id ?? "") ?? "Order")]),
+  );
+}
+
 /** Loads the given courses in one query; null ids (download purchases) are skipped. `known` rows are reused instead of fetched again. */
 export async function coursesById(ids: (string | null)[], known: Course[] = []): Promise<Map<string, Course>> {
   const map = new Map(known.map((course) => [course.id, course]));

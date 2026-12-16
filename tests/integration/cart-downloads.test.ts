@@ -1,8 +1,12 @@
-// Downloads in the cart against the local database: pricing, the owned-copy check, guest carts
-// and checkout. Nothing here calls an outside service. Like orders.test.ts it refuses any
-// database that isn't on this machine and deletes every row it makes.
+// Downloads against the local database and Storage: pricing, the owned-copy check, guest carts,
+// checkout, then setting up a bought copy (entitlement and watermarked file), its invoice line
+// and the receipt. Xero and email are faked at fetch. Like orders.test.ts it refuses any
+// database that isn't on this machine, deletes every row and file it makes, and puts the Xero
+// connection back as it was. The integration files run one at a time (package.json), as both
+// use the worker lock and the Xero connection.
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
+import { PDFDocument } from "pdf-lib";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
 const local = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(supabaseUrl);
@@ -15,12 +19,43 @@ const skip = !local
 process.env.PAYFAST_MERCHANT_ID = "10000100";
 process.env.PAYFAST_PASSPHRASE = "it-passphrase";
 delete process.env.PAYFAST_PROCESS_URL;
+process.env.XERO_CLIENT_ID = "test";
+process.env.XERO_CLIENT_SECRET = "test";
+process.env.XERO_SALES_ACCOUNT_CODE = "200";
+process.env.XERO_DOWNLOADS_ACCOUNT_CODE = "210";
+delete process.env.RESEND_API_KEY;
 
+/** The invoices posted to Xero. */
+const invoicesPosted: { LineItems: { Description: string; AccountCode: string; UnitAmount: number }[] }[] = [];
+let nextId = 5000;
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return realFetch(input, init);
-  throw new Error(`Unexpected request in a test: ${url}`);
+  const method = init?.method ?? "GET";
+  if (url.hostname === "identity.xero.com") return json({ access_token: `access-${nextId++}`, refresh_token: `refresh-${nextId++}`, expires_in: 1800 });
+  if (url.hostname === "api.xero.com") {
+    const path = url.pathname.replace("/api.xro/2.0", "");
+    if (path === "/Contacts") return method === "GET" ? json({ Contacts: [] }) : json({ Contacts: [{ ContactID: `contact-${nextId++}` }] });
+    if (path === "/Invoices" && method === "GET") return json({ Invoices: [] });
+    if (path === "/Invoices") {
+      invoicesPosted.push(...JSON.parse(String(init?.body)).Invoices);
+      return json({ Invoices: [{ InvoiceID: `invoice-${nextId++}`, Total: 100, AmountDue: 100 }] });
+    }
+    if (path === "/Payments") return json({ Payments: [{}] });
+    if (/^\/Invoices\/[^/]+\/Email$/.test(path)) return new Response(null, { status: 204 });
+    if (/^\/Invoices\/[^/]+$/.test(path)) return new Response("%PDF", { status: 200 });
+  }
+  throw new Error(`Unexpected request in a test: ${method} ${url}`);
+};
+
+// Emails are only logged without a Resend key: kept here for the tests to read.
+const mails: string[] = [];
+const info = console.info;
+console.info = (...args: unknown[]) => {
+  if (typeof args[0] === "string" && args[0].startsWith("[mail:dev]")) mails.push(args.map(String).join(" "));
+  else info(...args);
 };
 
 const { admin } = await import("../../lib/db.ts");
@@ -28,10 +63,21 @@ const { createProfile, loadUser } = await import("../../lib/accounts.ts");
 const { priceLine } = await import("../../lib/commerce/pricing.ts");
 const { startCheckout } = await import("../../lib/commerce/shared.ts");
 const cart = await import("../../lib/commerce/cart.ts");
+const { processInvoice, processOrder } = await import("../../lib/commerce/worker.ts");
+const { sendCheckoutReceipt } = await import("../../lib/commerce/invoicing.ts");
+const { orderNumber } = await import("../../lib/commerce/checkout.ts");
+const { encryptString } = await import("../../lib/crypto.ts");
+const { PdfDocument } = await import("../../lib/pdf.ts");
+const { paths, PRIVATE_BUCKET } = await import("../../lib/download-rules.ts");
+const { MAX_ATTEMPTS } = await import("../../lib/retry.ts");
 type AppUser = import("../../lib/accounts.ts").AppUser;
+type Order = import("../../lib/commerce/shared.ts").Order;
 
 const run = Math.random().toString(36).slice(2, 8);
-const made = { users: [] as string[], products: [] as string[], courses: [] as string[], checkouts: [] as string[], organisations: [] as string[] };
+const made = { users: [] as string[], products: [] as string[], courses: [] as string[], checkouts: [] as string[], organisations: [] as string[], files: [] as string[] };
+let savedXero: Record<string, unknown> | null = null;
+let savedClearingAccount: string | null = null;
+let heldWorkerLock = false;
 
 async function check<T>(query: PromiseLike<{ data: T; error: { message: string } | null }>): Promise<T> {
   const { data, error } = await query;
@@ -47,6 +93,30 @@ async function makePerson(): Promise<AppUser> {
   await createProfile(data.user.id, { username: `it_dl_${run}_${made.users.length}`, name: "Test Buyer", email, emailConfirmed: true }, ["student"]);
   return (await loadUser(data.user.id))!;
 }
+
+/** A download whose original PDF is in Storage (2 pages). */
+async function makeDownloadWithFile(): Promise<{ id: string; title: string; slug: string }> {
+  const product = await makeDownload();
+  const pdf = new PdfDocument();
+  pdf.text(72, 72, "Carb counting, page 1", { size: 14 });
+  pdf.addPage();
+  pdf.text(72, 72, "Carb counting, page 2", { size: 14 });
+  const original = paths.original(product.id);
+  await check(admin().storage.from(PRIVATE_BUCKET).upload(original, pdf.toBytes("Carb counting"), { contentType: "application/pdf", upsert: true }));
+  made.files.push(original);
+  await check(admin().from("products").update({ file_path: original }).eq("id", product.id));
+  return product;
+}
+
+/** A paid checkout for the download, as the ITN leaves it. */
+async function paidDownload(user: AppUser, productId: string): Promise<Order> {
+  const priced = await priceLine(user, { lineType: "download", productId });
+  const result = await startCheckout(user.id, [priced.line], { paid: true });
+  made.checkouts.push(result.checkoutId);
+  return result.orders[0] as Order;
+}
+
+const reloadOrder = async (id: string) => (await check(admin().from("orders").select("*").eq("id", id).single())) as Order;
 
 async function makeDownload(overrides: { active?: boolean; priceCents?: number } = {}): Promise<{ id: string; title: string; slug: string }> {
   const n = made.products.length;
@@ -103,7 +173,33 @@ async function own(user: AppUser, productId: string): Promise<string> {
 }
 
 describe("downloads in the cart", { skip }, () => {
+  before(async () => {
+    // processOrder renews the worker's lease, so hold the lock: a dev server's worker then waits.
+    for (let tries = 0; tries < 30 && !heldWorkerLock; tries++) {
+      heldWorkerLock = Boolean(await check(admin().rpc("queue_try_lock", { p_seconds: 300 })));
+      if (!heldWorkerLock) await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    assert.ok(heldWorkerLock, "The worker lock stayed taken for a minute");
+    savedXero = await check(admin().from("xero_connections").select("*").eq("id", 1).maybeSingle());
+    const settings = await check(admin().from("platform_settings").select("xero_clearing_account_code").eq("id", 1).single());
+    savedClearingAccount = settings.xero_clearing_account_code;
+    await check(admin().from("platform_settings").update({ xero_clearing_account_code: "1100" }).eq("id", 1));
+    await check(
+      admin()
+        .from("xero_connections")
+        .upsert({ id: 1, refresh_token_ciphertext: encryptString("refresh-start"), tenant_id: "tenant", pays_tax: false, access_token_ciphertext: null, access_expires_at: null, refresh_locked_until: null }),
+    );
+  });
+
+  beforeEach(() => {
+    invoicesPosted.length = 0;
+    mails.length = 0;
+  });
+
   after(async () => {
+    const { data: copies } = await admin().from("entitlements").select("licensed_path").in("user_id", made.users);
+    const files = [...made.files, ...(copies ?? []).map((row) => row.licensed_path).filter((path): path is string => Boolean(path))];
+    if (files.length) await admin().storage.from(PRIVATE_BUCKET).remove(files);
     await admin().from("entitlements").delete().in("user_id", made.users);
     await admin().from("cart_items").delete().in("user_id", made.users);
     await admin().from("checkouts").delete().in("id", made.checkouts);
@@ -115,7 +211,12 @@ describe("downloads in the cart", { skip }, () => {
       await admin().from("profiles").delete().eq("id", id);
       await admin().auth.admin.deleteUser(id);
     }
+    if (savedXero) await admin().from("xero_connections").upsert(savedXero);
+    else await admin().from("xero_connections").delete().eq("id", 1);
+    await admin().from("platform_settings").update({ xero_clearing_account_code: savedClearingAccount }).eq("id", 1);
+    if (heldWorkerLock) await admin().rpc("queue_unlock", { p_force: true });
     globalThis.fetch = realFetch;
+    console.info = info;
   });
 
   test("a download is priced, held once, and paid for with a course as one order each", async () => {
@@ -210,5 +311,92 @@ describe("downloads in the cart", { skip }, () => {
       stored.map((row) => `${row.line_type}:${row.product_id}`).sort(),
       [`download:${guide.id}`, `download:${gone.id}`, `enrolment:${courseProduct.id}`].sort(),
     );
+  });
+
+  test("a paid download is set up: the buyer's entitlement and their own watermarked copy", async () => {
+    const buyer = await makePerson();
+    const guide = await makeDownloadWithFile();
+    const order = await paidDownload(buyer, guide.id);
+    assert.equal(await processOrder(order, new Date()), true);
+    const done = await reloadOrder(order.id);
+    assert.equal(done.provision_status, "complete", done.provision_error ?? "");
+
+    const entitlement = await check(admin().from("entitlements").select("*").eq("order_id", order.id).single());
+    assert.equal(entitlement.user_id, buyer.id);
+    assert.equal(entitlement.licensed_path, paths.licensed(buyer.id, entitlement.id));
+    assert.ok(entitlement.licensed_at);
+    const { data: file } = await admin().storage.from(PRIVATE_BUCKET).download(entitlement.licensed_path!);
+    const copy = await PDFDocument.load(new Uint8Array(await file!.arrayBuffer()));
+    assert.equal(copy.getPageCount(), 2);
+    const number = orderNumber(order.checkout_id);
+    assert.match(copy.getSubject() ?? "", new RegExp(`^Licensed to Test Buyer · it-dl-${run}-\\d+@example\\.test · Order ${number} · `));
+    assert.equal(copy.getKeywords(), `Order ${number} Licensed to Test Buyer`);
+
+    assert.equal(await processOrder(done, new Date()), false, "Nothing is left to do");
+    await assert.rejects(priceLine(buyer, { lineType: "download", productId: guide.id }), /already have this download/);
+  });
+
+  test("a download whose file is missing is retried, then set up once the file is there", async () => {
+    const buyer = await makePerson();
+    const guide = await makeDownloadWithFile();
+    await admin().storage.from(PRIVATE_BUCKET).remove([paths.original(guide.id)]);
+    const order = await paidDownload(buyer, guide.id);
+    await processOrder(order, new Date());
+    const failed = await reloadOrder(order.id);
+    assert.equal(failed.provision_status, "failed");
+    assert.equal(failed.provision_failures, 1);
+    assert.ok(failed.provision_retry_at, "A retry is scheduled");
+    const entitlement = await check(admin().from("entitlements").select("licensed_at").eq("order_id", order.id).single());
+    assert.equal(entitlement.licensed_at, null, "The entitlement waits for its copy");
+
+    const pdf = new PdfDocument();
+    pdf.text(72, 72, "Back again", { size: 14 });
+    await check(admin().storage.from(PRIVATE_BUCKET).upload(paths.original(guide.id), pdf.toBytes("Back"), { contentType: "application/pdf", upsert: true }));
+    await processOrder(failed, new Date(new Date(failed.provision_retry_at!).getTime() + 1000));
+    assert.equal((await reloadOrder(order.id)).provision_status, "complete");
+    assert.equal((await check(admin().from("entitlements").select("id").eq("user_id", buyer.id))).length, 1, "Still one entitlement");
+  });
+
+  test("a second payment for a download someone already has stops at once and tells the admins", async () => {
+    const buyer = await makePerson();
+    // Someone for the notice to go to (the local database may have no admin).
+    const admin_ = await makePerson();
+    await check(admin().from("user_roles").insert({ user_id: admin_.id, role: "admin" }));
+    const guide = await makeDownloadWithFile();
+    const [first, second] = [await paidDownload(buyer, guide.id), await paidDownload(buyer, guide.id)];
+    await processOrder(first, new Date());
+    await processOrder(second, new Date());
+    const duplicate = await reloadOrder(second.id);
+    assert.equal(duplicate.provision_status, "failed");
+    assert.match(duplicate.provision_error ?? "", /already had this download/);
+    assert.equal(duplicate.provision_failures, MAX_ATTEMPTS, "Not retried");
+    assert.equal(duplicate.duplicate_of_enrolment, null);
+    assert.ok(mails.some((mail) => mail.includes("Payment for something the person already has")), "The admins are told");
+  });
+
+  test("a download is invoiced to its own Xero account, and the receipt points to the Library", async () => {
+    const buyer = await makePerson();
+    const guide = await makeDownloadWithFile();
+    const course = await makeCourse();
+    const coursePriced = await priceLine(buyer, { lineType: "enrolment", courseId: course });
+    const downloadPriced = await priceLine(buyer, { lineType: "download", productId: guide.id });
+    const result = await startCheckout(buyer.id, [coursePriced.line, downloadPriced.line], { paid: true });
+    made.checkouts.push(result.checkoutId);
+    const invoice = await check(admin().from("checkout_invoices").select("*").eq("checkout_id", result.checkoutId).single());
+    await processInvoice(invoice as never, new Date());
+    const invoiced = await check(admin().from("checkout_invoices").select("invoice_status, invoice_error").eq("id", invoice.id).single());
+    assert.equal(invoiced.invoice_status, "complete", invoiced.invoice_error ?? "");
+    assert.deepEqual(
+      invoicesPosted[0].LineItems.map((line) => [line.Description, line.AccountCode]).sort(),
+      [
+        ["Integration test course (individual enrolment)", "200"],
+        [`${guide.title} (PDF download)`, "210"],
+      ],
+    );
+    assert.equal(await sendCheckoutReceipt(result.checkoutId), true);
+    const receipt = mails.find((mail) => mail.includes("Payment received"));
+    assert.ok(receipt, "A receipt was sent");
+    assert.ok(receipt.includes(`${guide.title} (PDF download)`), "It names the download");
+    assert.ok(receipt.includes("/library"), "It links to the Library");
   });
 });

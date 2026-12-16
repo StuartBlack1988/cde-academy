@@ -6,7 +6,7 @@ import { noticeEmail } from "../emails";
 import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
 import { zar } from "../payfast";
-import { gaveUp, nextRetryAt, retryDue } from "../retry";
+import { gaveUp, MAX_ATTEMPTS, nextRetryAt, retryDue } from "../retry";
 import { after } from "next/server";
 import { invoiceCheckoutInvoice, ordersOnInvoice, sendCheckoutReceipt } from "./invoicing";
 import { revokeEnrolment } from "./learners";
@@ -135,8 +135,10 @@ export async function processOrder(order: Order, now: Date): Promise<boolean> {
     );
   } catch (error) {
     const duplicate = error instanceof DuplicatePurchase;
-    // A duplicate isn't retried at all, so it doesn't count towards giving up.
-    const failures = duplicate ? order.provision_failures : order.provision_failures + 1;
+    // A duplicate isn't retried at all. A course's is held by duplicate_of_enrolment and doesn't
+    // count towards giving up; a download's has no enrolment to point to, so it's given up on at
+    // once and waits for an admin's Retry.
+    const failures = !duplicate ? order.provision_failures + 1 : error.enrolmentId ? order.provision_failures : Math.max(order.provision_failures, MAX_ATTEMPTS);
     // Only this step's own columns are written, so nothing else on the order is undone.
     await logIfFailed(
       admin()
@@ -144,7 +146,7 @@ export async function processOrder(order: Order, now: Date): Promise<boolean> {
         .update({
           provision_status: "failed",
           provision_error: messageOf(error),
-          ...(duplicate ? { duplicate_of_enrolment: error.enrolmentId } : {}),
+          ...(duplicate && error.enrolmentId ? { duplicate_of_enrolment: error.enrolmentId } : {}),
           provision_failures: failures,
           provision_retry_at: nextRetryAt(failures, new Date())?.toISOString() ?? null,
         })
