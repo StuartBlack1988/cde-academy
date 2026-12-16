@@ -298,7 +298,10 @@ async function findByReference<T>(kind: "Invoices" | "CreditNotes", reference: s
  */
 export async function createCreditNote(input: {
   contactId: string;
-  /** The invoice being refunded; named in the credit note for the record. */
+  /**
+   * The invoice being refunded. It's already paid, so Xero can't allocate the credit note to it;
+   * instead the credit note names it, and both carry a history note pointing at the other.
+   */
   invoiceId: string;
   description: string;
   amount: number;
@@ -343,6 +346,8 @@ export async function createCreditNote(input: {
 
   async function createCredit(): Promise<string> {
     const taxType = auth.paysTax ? auth.taxType || "OUTPUT" : "NONE";
+    const invoiceNumber = await numberOfInvoice(input.invoiceId, auth);
+    const invoiceName = invoiceNumber ? `invoice ${invoiceNumber}` : "the original invoice";
     const created = await xeroFetch(
       "/CreditNotes",
       {
@@ -357,7 +362,7 @@ export async function createCreditNote(input: {
               LineAmountTypes: auth.paysTax ? "Inclusive" : "NoTax",
               LineItems: [
                 {
-                  Description: input.description,
+                  Description: `${input.description} (refund on ${invoiceName})`,
                   Quantity: 1,
                   UnitAmount: input.amount,
                   AccountCode: process.env.XERO_SALES_ACCOUNT_CODE ?? "200",
@@ -371,10 +376,35 @@ export async function createCreditNote(input: {
       auth,
       `credit-${input.reference}`,
     );
-    const json = (await created.json()) as { CreditNotes?: { CreditNoteID: string }[] };
+    const json = (await created.json()) as { CreditNotes?: { CreditNoteID: string; CreditNoteNumber?: string }[] };
     const createdId = json.CreditNotes?.[0]?.CreditNoteID;
     if (!createdId) throw new Error("Xero credit note failed");
+    const creditName = json.CreditNotes?.[0]?.CreditNoteNumber ? `credit note ${json.CreditNotes[0].CreditNoteNumber}` : "a credit note";
+    await addHistory(`/CreditNotes/${createdId}`, `Refund on ${invoiceName}.`, auth);
+    await addHistory(`/Invoices/${input.invoiceId}`, `R${input.amount.toFixed(2)} refunded by ${creditName}.`, auth);
     return createdId;
+  }
+}
+
+/** An invoice's number (e.g. INV-0012), or null if Xero doesn't give it; never throws. */
+async function numberOfInvoice(invoiceId: string, auth: Token): Promise<string | null> {
+  try {
+    const response = await xeroFetch(`/Invoices/${encodeURIComponent(invoiceId)}`, { method: "GET" }, auth);
+    if (!response.ok) return null;
+    const json = (await response.json()) as { Invoices?: { InvoiceNumber?: string }[] };
+    return json.Invoices?.[0]?.InvoiceNumber ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Adds a note to a Xero document's history. Only a convenience for the reader: a failure is logged, not thrown. */
+async function addHistory(path: string, details: string, auth: Token): Promise<void> {
+  try {
+    const response = await xeroFetch(`${path}/History`, { method: "PUT", body: JSON.stringify({ HistoryRecords: [{ Details: details.slice(0, 250) }] }) }, auth);
+    if (!response.ok) console.error(`Xero history note on ${path} failed (${response.status})`);
+  } catch (error) {
+    console.error(`Xero history note on ${path} failed`, error instanceof Error ? error.message : String(error));
   }
 }
 

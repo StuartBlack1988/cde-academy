@@ -54,9 +54,13 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => 
     if (path === "/Contacts") return method === "GET" ? json({ Contacts: [] }) : json({ Contacts: [{ ContactID: `contact-${nextId++}` }] });
     if (path === "/Invoices") return method === "GET" ? json({ Invoices: [] }) : json({ Invoices: [{ InvoiceID: `invoice-${nextId++}`, Total: 100, AmountDue: 100 }] });
     if (path === "/Payments") return json({ Payments: [{}] });
-    if (path === "/CreditNotes") return method === "GET" ? json({ CreditNotes: [] }) : json({ CreditNotes: [{ CreditNoteID: `credit-${nextId++}` }] });
+    if (path === "/CreditNotes") return method === "GET" ? json({ CreditNotes: [] }) : json({ CreditNotes: [{ CreditNoteID: `credit-${nextId}`, CreditNoteNumber: `CN-${nextId++}` }] });
     if (/^\/Invoices\/[^/]+\/Email$/.test(path)) return new Response(null, { status: 204 });
-    if (/^\/Invoices\/[^/]+$/.test(path)) return new Response("%PDF", { status: 200 });
+    if (/^\/(Invoices|CreditNotes)\/[^/]+\/History$/.test(path)) return json({ HistoryRecords: [{}] });
+    if (/^\/Invoices\/[^/]+$/.test(path)) {
+      const accept = new Headers(init?.headers).get("Accept") ?? "";
+      return accept.includes("pdf") ? new Response("%PDF", { status: 200 }) : json({ Invoices: [{ InvoiceNumber: `INV-${path.split("/")[2]}` }] });
+    }
   }
   throw new Error(`Unexpected request in a test: ${method} ${url}`);
 };
@@ -652,6 +656,13 @@ describe("order pipeline", { skip }, () => {
     assert.equal(JSON.parse(refunds[0].body ?? "{}").amount, quote.refundableCents);
     const contact = callsTo("api.xero.com", /^\/api.xro\/2.0\/Contacts$/).find((call) => call.method !== "GET");
     assert.match(contact?.body ?? "", /Test Learner/, "The credit note goes to the person, whose invoice the course was on");
+    const personalInvoice = paid.invoices.find((invoice) => invoice.bill_to_organisation_id === null)!;
+    const { xero_invoice_id: invoiceId } = await check(admin().from("checkout_invoices").select("xero_invoice_id").eq("id", personalInvoice.id).single());
+    const credit = callsTo("api.xero.com", /^\/api.xro\/2.0\/CreditNotes$/).find((call) => call.method === "POST");
+    assert.match(credit?.body ?? "", new RegExp(`refund on invoice INV-${invoiceId}`), "The credit note names the invoice it refunds");
+    const invoiceNote = callsTo("api.xero.com", new RegExp(`^/api.xro/2.0/Invoices/${invoiceId}/History$`));
+    assert.equal(invoiceNote.length, 1, "The person's invoice notes the refund");
+    assert.match(invoiceNote[0].body ?? "", /refunded by credit note CN-/);
     const done = await check(admin().from("refund_requests").select("status, credit_status").eq("id", request.id).single());
     assert.deepEqual(done, { status: "processed", credit_status: "complete" });
     const seatsStill = await check(admin().from("seat_pools").select("seats_left").eq("course_id", seatCourse));
