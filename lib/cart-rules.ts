@@ -5,7 +5,7 @@
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-export type LineType = "enrolment" | "seats" | "individual_extension" | "org_extension" | "hold_extension";
+export type LineType = "enrolment" | "seats" | "individual_extension" | "org_extension" | "hold_extension" | "download";
 export type HoldAction = "extend" | "reinstate";
 /** Whose payment a line is in: the organisation's or the person's own. */
 export type Capacity = "organisation" | "personal";

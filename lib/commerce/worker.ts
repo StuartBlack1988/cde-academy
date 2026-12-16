@@ -14,7 +14,7 @@ import { DuplicatePurchase, ensureLms, notifyDuplicatePurchase, provisionOrder }
 import { recordOrderRefundCredits } from "./reconcile";
 import { attachCredit } from "./refunds";
 import { releaseSeats } from "./seats";
-import { assertRole, type CheckoutInvoice, courseById, eachLimited, type Enrolment, extensionOpen, invoiceForOrder, messageOf, type Order, reloadOrder, snapshot } from "./shared";
+import { assertRole, type CheckoutInvoice, eachLimited, type Enrolment, extensionOpen, invoiceForOrder, messageOf, type Order, orderTitle, reloadOrder, snapshot } from "./shared";
 
 // No longer than a function may run (maxDuration 300 on every route that runs the worker), so a
 // run that was cut off frees the lock in time for the next scheduled run.
@@ -241,10 +241,10 @@ async function retryPendingLms(): Promise<void> {
 /** Tells the admins once, when the worker stops retrying an order step. */
 async function notifyGaveUp(order: Order, step: string, problem: string, failures: number): Promise<void> {
   try {
-    const course = await courseById(order.course_id);
+    const title = await orderTitle(order);
     const { systemNotificationRecipients } = await import("../profile");
     const base = process.env.APP_URL?.trim().replace(/\/$/, "");
-    const detail = `${step} for order ${order.id} (${course.title}, R${zar(order.amount_cents)}) failed ${failures} times, so it is no longer retried automatically. Last error: ${problem}. Fix the cause, then use Retry on the order.`;
+    const detail = `${step} for order ${order.id} (${title}, R${zar(order.amount_cents)}) failed ${failures} times, so it is no longer retried automatically. Last error: ${problem}. Fix the cause, then use Retry on the order.`;
     for (const to of await systemNotificationRecipients()) {
       await sendMail({
         to,

@@ -10,7 +10,7 @@ import { createCreditNote, upsertXeroContact } from "../xero";
 import { assertCanEnrol } from "./pricing";
 import { extendablePools } from "./holds";
 import { revokeEnrolment } from "./learners";
-import { assertRole, courseById, type Enrolment, enrolmentFor, invoiceForOrder, messageOf, type Order, orgVatNumber, reloadOrder, settings, snapshot, startCheckout } from "./shared";
+import { assertRole, courseById, type Enrolment, enrolmentFor, invoiceForOrder, messageOf, type Order, orderTitle, orgVatNumber, reloadOrder, settings, snapshot, startCheckout } from "./shared";
 
 // ---- Manual reconciliation (admin Billing tab) ----
 
@@ -241,12 +241,12 @@ export async function recordOrderRefundCredits(): Promise<void> {
         }
         taxNumber = orgVatNumber(org);
       }
-      const course = await courseById(order.course_id);
+      const title = await orderTitle(order);
       const contactId = await upsertXeroContact(contactName, contactEmail, taxNumber);
       const creditId = await createCreditNote({
         contactId,
         invoiceId: invoice.xero_invoice_id,
-        description: `Refund — ${course.title}`,
+        description: `Refund — ${title}`,
         amount: (refund.amount_cents as number) / 100,
         reference: `refund-${refund.id}`,
         refund: { via: refund.method === "payfast" ? "payfast" : "bank", date: refund.refunded_at as string, reference: (refund.reference as string | null) ?? undefined },

@@ -47,7 +47,8 @@ export async function personalDataExport(userId: string) {
       ...(feedback ?? []).map((row) => row.course_id),
       ...(cart ?? []).map((row) => (row.products as { course_id: string | null } | null)?.course_id),
     ]),
-  ] as string[];
+    // Download purchases and download cart lines have no course.
+  ].filter((id): id is string => typeof id === "string");
   const poolIds = [...new Set((seats ?? []).map((row) => row.seat_pool_id as string))];
   const [{ data: extensions }, { data: courses }, { data: pools }] = await Promise.all([
     enrolmentIds.length ? admin().from("enrolment_extensions").select("enrolment_id, months, source, created_at").in("enrolment_id", enrolmentIds) : Promise.resolve({ data: [] }),

@@ -8,7 +8,7 @@ import { sendMail } from "../mailer";
 import { zar } from "../payfast";
 import { enrolTalent, ensureTalentUser, setTalentUserActive } from "../talent";
 import { applyHoldExtension } from "./holds";
-import { courseById, type Enrolment, enrolmentFor, type Order, reloadOrder, settings, snapshot } from "./shared";
+import { courseById, courseIdOf, type Enrolment, enrolmentFor, type Order, orderTitle, reloadOrder, settings, snapshot } from "./shared";
 
 export async function provisionOrder(order: Order): Promise<void> {
   const fresh = await reloadOrder(order.id);
@@ -20,7 +20,7 @@ export async function provisionOrder(order: Order): Promise<void> {
       const config = await settings();
       const { error } = await admin().from("seat_pools").insert({
         organisation_id: fresh.organisation_id,
-        course_id: fresh.course_id,
+        course_id: courseIdOf(fresh),
         order_id: fresh.id,
         seats_purchased: fresh.quantity,
         seats_left: fresh.quantity,
@@ -35,7 +35,7 @@ export async function provisionOrder(order: Order): Promise<void> {
   if (fresh.type === "individual_enrolment") {
     const payer = await loadUser(fresh.payer_user_id);
     if (!payer) throw new Error("Payer not found");
-    let enrolment = await enrolmentFor(payer.id, fresh.course_id);
+    let enrolment = await enrolmentFor(payer.id, courseIdOf(fresh));
     // Enrolled before this payment (two checkouts opened at once, or a seat taken meanwhile):
     // the money bought nothing, so it goes to an admin instead of being silently absorbed.
     if (enrolment && enrolment.order_id !== fresh.id) throw new DuplicatePurchase(enrolment.id, payer.name);
@@ -45,7 +45,7 @@ export async function provisionOrder(order: Order): Promise<void> {
         .from("enrolments")
         .insert({
           user_id: payer.id,
-          course_id: fresh.course_id,
+          course_id: courseIdOf(fresh),
           order_id: fresh.id,
           source: "individual",
           access_starts_at: now.toISOString(),
@@ -86,10 +86,10 @@ export class DuplicatePurchase extends Error {
 /** Tells the admins once, when the worker first finds a duplicate purchase. */
 export async function notifyDuplicatePurchase(order: Order, message: string): Promise<void> {
   try {
-    const course = await courseById(order.course_id);
+    const title = await orderTitle(order);
     const { systemNotificationRecipients } = await import("../profile");
     const base = process.env.APP_URL?.trim().replace(/\/$/, "");
-    const detail = `Order ${order.id} for ${course.title} (R${zar(order.amount_cents)}): ${message}`;
+    const detail = `Order ${order.id} for ${title} (R${zar(order.amount_cents)}): ${message}`;
     for (const to of await systemNotificationRecipients()) {
       await sendMail({
         to,

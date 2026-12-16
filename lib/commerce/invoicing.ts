@@ -80,7 +80,7 @@ export async function invoiceCheckoutInvoice(invoice: CheckoutInvoice): Promise<
     await logIfFailed(admin().from("organisations").update({ xero_contact_id: contactId }).eq("id", fresh.bill_to_organisation_id), "Saving the Xero contact");
   }
 
-  const [first, ...rest] = orders.flatMap((order) => linesFor(order, courses.get(order.course_id)));
+  const [first, ...rest] = orders.flatMap((order) => linesFor(order, courses.get(order.course_id ?? "")));
   // An admin-recorded payment is a checkout of one order; Payfast checkouts are paid through the clearing account.
   const manualOrder = orders.find((order) => (order.payment_method ?? "payfast") !== "payfast");
   const result = await createPaidInvoice({
@@ -147,7 +147,7 @@ export async function sendCheckoutReceipt(checkoutId: string): Promise<boolean> 
         invoiced: Boolean(invoice.xero_invoice_id) || invoice.amount_cents === 0,
         lines: orders
           .filter((order) => (order.bill_to_organisation_id ?? null) === (invoice.bill_to_organisation_id ?? null))
-          .map((order) => ({ description: receiptLine(order, courses.get(order.course_id)), amountCents: order.amount_cents })),
+          .map((order) => ({ description: receiptLine(order, courses.get(order.course_id ?? "")), amountCents: order.amount_cents })),
         xeroInvoiceId: invoice.xero_invoice_id,
       }));
     const attachments: { filename: string; content: string }[] = [];

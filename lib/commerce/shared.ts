@@ -35,7 +35,8 @@ export type Order = {
   id: string;
   payer_user_id: string;
   organisation_id: string | null;
-  course_id: string;
+  /** Null only for a download purchase, which has no course. */
+  course_id: string | null;
   type: string;
   quantity: number;
   unit_amount_cents: number;
@@ -156,16 +157,32 @@ export async function courseById(id: string): Promise<Course> {
   return data as Course;
 }
 
-/** Loads the given courses in one query. `known` rows are reused instead of fetched again. */
-export async function coursesById(ids: string[], known: Course[] = []): Promise<Map<string, Course>> {
+/** An order's course, for steps that only course orders reach (a download purchase has none). */
+export function courseIdOf(order: Pick<Order, "id" | "course_id">): string {
+  if (!order.course_id) throw new Error(`Order ${order.id} has no course.`);
+  return order.course_id;
+}
+
+/** What an order is for, by name: its course's title, or the download's. */
+export async function orderTitle(order: Pick<Order, "course_id" | "product_id">): Promise<string> {
+  if (order.course_id) return (await courseById(order.course_id)).title;
+  if (order.product_id) {
+    const { data } = await admin().from("products").select("title").eq("id", order.product_id).maybeSingle();
+    if (data?.title) return data.title;
+  }
+  return "Order";
+}
+
+/** Loads the given courses in one query; null ids (download purchases) are skipped. `known` rows are reused instead of fetched again. */
+export async function coursesById(ids: (string | null)[], known: Course[] = []): Promise<Map<string, Course>> {
   const map = new Map(known.map((course) => [course.id, course]));
-  const missing = [...new Set(ids)].filter((id) => !map.has(id));
+  const missing = [...new Set(ids)].filter((id): id is string => id !== null && !map.has(id));
   if (missing.length) {
     const { data, error } = await admin().from("courses").select("*").in("id", missing);
     if (error) throw internal(error);
     for (const course of (data ?? []) as Course[]) map.set(course.id, course);
   }
-  for (const id of ids) if (!map.has(id)) throw new Error("Course not found");
+  for (const id of ids) if (id !== null && !map.has(id)) throw new Error("Course not found");
   return map;
 }
 

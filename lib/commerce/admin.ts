@@ -177,7 +177,7 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
     return {
       id: order.id,
       kind: order.type === "manual_payment" ? `Payment: ${order.metadata?.description ?? ""}` : (ORDER_KINDS[order.type] ?? order.type),
-      courseTitle: titles.get(order.course_id) ?? "Course",
+      courseTitle: titles.get(order.course_id ?? "") ?? "Course",
       quantity,
       organisation: isOrg ? (orgNames.get(order.organisation_id ?? "") ?? "Not recorded") : null,
       orderNumber: order.checkout_id ? orderNumber(order.checkout_id) : null,

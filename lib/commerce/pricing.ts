@@ -42,6 +42,7 @@ const ORDER_TYPE: Record<LineType, DbEnum<"order_type">> = {
   individual_extension: "individual_extension",
   org_extension: "org_extension",
   hold_extension: "hold_extension",
+  download: "download_purchase",
 };
 
 /** Refuses a course the person (or the invited email) is already on. */
@@ -83,6 +84,8 @@ function billTo(user: AppUser, request: LineRequest, organisationId: string | nu
  * written for the buyer.
  */
 export async function priceLine(user: AppUser, request: LineRequest): Promise<PricedLine> {
+  // Downloads go on sale in a later step of phase 2.
+  if (request.lineType === "download") throw new Error("This can't be bought yet.");
   const { data: courseRow, error } = await admin().from("courses").select("*").eq("id", request.courseId).maybeSingle();
   if (error) throw internal(error);
   // An unpublished course is closed to new buyers, but people already on it can still extend.

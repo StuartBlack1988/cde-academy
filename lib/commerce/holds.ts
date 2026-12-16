@@ -7,7 +7,7 @@ import { noticeEmail } from "../emails";
 import { formatDate } from "../format";
 import { sendMail } from "../mailer";
 import { priceLine } from "./pricing";
-import { courseById, type Order, settings, startCheckout } from "./shared";
+import { courseById, courseIdOf, type Order, settings, startCheckout } from "./shared";
 
 /**
  * The organisation's seat purchases for one course that still hold seats nobody has taken up:
@@ -115,7 +115,7 @@ async function notifyReinstated(order: Order, holds: Record<string, string>): Pr
   try {
     const [{ data: org }, course, { systemNotificationRecipients }] = await Promise.all([
       admin().from("organisations").select("name").eq("id", order.organisation_id ?? "").maybeSingle(),
-      courseById(order.course_id),
+      courseById(courseIdOf(order)),
       import("../profile"),
     ]);
     const base = process.env.APP_URL?.trim().replace(/\/$/, "");
@@ -198,7 +198,7 @@ export async function adminHolds(): Promise<{ requests: AdminHoldRequest[]; pool
       id: order.id,
       createdAt: order.created_at,
       organisation: orgName.get(order.organisation_id ?? "") ?? "Organisation",
-      courseTitle: courseTitle.get(order.course_id) ?? "Course",
+      courseTitle: courseTitle.get(order.course_id ?? "") ?? "Course",
       unused: order.metadata.unused ?? 0,
       waiting: order.metadata.waiting ?? 0,
       months: order.metadata.months ?? 1,
