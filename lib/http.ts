@@ -77,7 +77,8 @@ export function cronAuthorized(request: Request): boolean {
 
 const WINDOW_MS = 15 * 60 * 1000;
 
-function clientIp(request: Request): string {
+/** The caller's IP as Vercel reports it; "local" in development. Hash it before storing it. */
+export function clientIp(request: Request): string {
   return (
     request.headers.get("x-real-ip")?.trim() ||
     request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||

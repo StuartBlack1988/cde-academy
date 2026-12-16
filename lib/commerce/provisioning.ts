@@ -120,7 +120,19 @@ async function provisionDownload(order: Order): Promise<void> {
   }
   // Done, or refunded before it was set up: nothing to make.
   if (entitlement.licensed_at || entitlement.revoked_at) return;
-  const { data: product, error } = await admin().from("products").select("file_path").eq("id", order.product_id).single();
+  await makeLicensedCopy(entitlement, order, payer);
+}
+
+/**
+ * Stamps the buyer's own copy from the download's current PDF and records where it is. Run when
+ * the order is set up, and again by the Library if the copy has gone missing; it overwrites.
+ */
+export async function makeLicensedCopy(
+  entitlement: { id: string; product_id: string },
+  order: { checkout_id: string },
+  payer: { id: string; name: string; email: string },
+): Promise<string> {
+  const { data: product, error } = await admin().from("products").select("file_path").eq("id", entitlement.product_id).single();
   if (error || !product) throw internal(error, "Download not found");
   if (!product.file_path) throw new Error("This download has no file to send. Upload its PDF.");
   const number = orderNumber(order.checkout_id);
@@ -133,6 +145,7 @@ async function provisionDownload(order: Order): Promise<void> {
   const path = paths.licensed(payer.id, entitlement.id);
   await writeFile(PRIVATE_BUCKET, path, stamped, "application/pdf");
   await must(admin().from("entitlements").update({ licensed_path: path, licensed_at: new Date().toISOString() }).eq("id", entitlement.id));
+  return path;
 }
 
 /** Tells the admins once, when the worker first finds a duplicate purchase. */

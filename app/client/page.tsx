@@ -6,7 +6,8 @@ import { ActionForm, AddToCartButton } from "@/components/pay-form";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, ProgressCell, seatDate } from "@/components/seats";
 import { BuySeats, InviteStudents } from "@/components/client-seats";
-import { billingHistory, cartCount, clientPortal, clientReport } from "@/lib/commerce";
+import { billingHistory, cartCount, clientPortal, clientReport, libraryFor, ownsDownloads } from "@/lib/commerce";
+import { LibraryPanel } from "@/components/library";
 import { BillingTable } from "@/components/billing";
 import { ProgressReportView } from "@/components/progress-report";
 import { rands } from "@/lib/format";
@@ -17,7 +18,7 @@ export const metadata = { title: "Organisation portal" };
 
 export const dynamic = "force-dynamic";
 
-const TABS = ["seats", "reports", "billing"] as const;
+const TABS = ["seats", "reports", "billing", "library"] as const;
 type Tab = (typeof TABS)[number];
 
 export default async function ClientPage({ searchParams }: { searchParams: Promise<{ tab?: string; buy?: string; paid?: string; invoiceError?: string }> }) {
@@ -33,9 +34,23 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
     reports: user.orgPermissions.includes("view_reports"),
     settings: user.orgPermissions.includes("org_settings"),
   };
-  const hiddenTabs = can.reports ? [] : ["reports"];
+  // The Library tab shows once they own a download themselves.
+  const hasLibrary = await ownsDownloads(user.id);
+  const hiddenTabs = [...(can.reports ? [] : ["reports"]), ...(hasLibrary ? [] : ["library"])];
   const asked: Tab = (TABS as readonly string[]).includes(query.tab ?? "") ? (query.tab as Tab) : "seats";
-  const tab: Tab = asked === "reports" && !can.reports ? "seats" : asked;
+  const tab: Tab = (asked === "reports" && !can.reports) || (asked === "library" && !hasLibrary) ? "seats" : asked;
+  if (tab === "library") {
+    const items = await libraryFor(user);
+    return (
+      <>
+        <PortalHeader title="Organisation portal" name={user.name} roles={user.roles} portal="client" active={tab} hiddenTabs={hiddenTabs} cartCount={await cartCount(user, undefined)} />
+        <ReferralGate />
+        <main id="main" className="mx-auto grid max-w-6xl gap-6 px-4 py-8">
+          <LibraryPanel items={items} />
+        </main>
+      </>
+    );
+  }
   if (tab === "reports") {
     const report = await clientReport(user);
     return (

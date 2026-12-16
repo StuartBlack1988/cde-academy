@@ -108,6 +108,7 @@ const portalLinks: Record<Portal, [string, string][]> = {
     ["?tab=seats", "Seats"],
     ["?tab=reports", "Reports"],
     ["?tab=billing", "Billing"],
+    ["?tab=library", "Library"],
   ],
   admin: [
     ["?tab=products", "Products"],
@@ -122,6 +123,7 @@ const portalLinks: Record<Portal, [string, string][]> = {
     ["?tab=my-courses", "My courses"],
     ["?tab=courses", "Courses"],
     ["?tab=billing", "Billing"],
+    ["?tab=library", "Library"],
   ],
 };
 

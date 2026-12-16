@@ -64,6 +64,8 @@ const { priceLine } = await import("../../lib/commerce/pricing.ts");
 const { startCheckout } = await import("../../lib/commerce/shared.ts");
 const cart = await import("../../lib/commerce/cart.ts");
 const { publishedResource, publishedResources } = await import("../../lib/commerce/resources.ts");
+const { downloadLink, libraryFor } = await import("../../lib/commerce/library.ts");
+const { DOWNLOAD_SOFT_LIMIT } = await import("../../lib/download-rules.ts");
 const { processInvoice, processOrder } = await import("../../lib/commerce/worker.ts");
 const { sendCheckoutReceipt } = await import("../../lib/commerce/invoicing.ts");
 const { orderNumber } = await import("../../lib/commerce/checkout.ts");
@@ -435,5 +437,70 @@ describe("downloads in the cart", { skip }, () => {
     assert.ok(receipt, "A receipt was sent");
     assert.ok(receipt.includes(`${guide.title} (PDF download)`), "It names the download");
     assert.ok(receipt.includes("/library"), "It links to the Library");
+  });
+  test("the Library hands the owner a short link to their own copy, and counts each download", async () => {
+    const buyer = await makePerson();
+    const stranger = await makePerson();
+    const guide = await makeDownloadWithFile();
+    const order = await paidDownload(buyer, guide.id);
+    await processOrder(order, new Date());
+    const entitlement = await check(admin().from("entitlements").select("*").eq("order_id", order.id).single());
+
+    const [item] = await libraryFor(buyer);
+    assert.equal(item.id, entitlement.id);
+    assert.equal(item.ready, true);
+    assert.equal(item.orderNumber, orderNumber(order.checkout_id));
+    assert.deepEqual(await libraryFor(stranger), []);
+
+    const url = await downloadLink(buyer, entitlement.id, "203.0.113.9");
+    const response = await fetch(url);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-disposition") ?? "", new RegExp(`${guide.slug}\\.pdf`));
+    const { data: stored } = await admin().storage.from(PRIVATE_BUCKET).download(entitlement.licensed_path!);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array(await stored!.arrayBuffer()), "Their own stamped copy, never the original");
+
+    let row = await check(admin().from("entitlements").select("download_count, first_downloaded_at").eq("id", entitlement.id).single());
+    assert.equal(row.download_count, 1);
+    const first = row.first_downloaded_at;
+    assert.ok(first, "The first download is recorded: it ends the right to a refund");
+    const [event] = await check(admin().from("download_events").select("ip_hash").eq("entitlement_id", entitlement.id));
+    assert.ok(event.ip_hash && !event.ip_hash.includes("203.0.113.9"), "Only a hash of the address is kept");
+
+    await downloadLink(buyer, entitlement.id, "203.0.113.9");
+    row = await check(admin().from("entitlements").select("download_count, first_downloaded_at").eq("id", entitlement.id).single());
+    assert.equal(row.download_count, 2);
+    assert.equal(row.first_downloaded_at, first, "The first download stays the first");
+
+    await assert.rejects(downloadLink(stranger, entitlement.id, "203.0.113.10"), /isn't in your Library/);
+
+    // A copy that has gone missing is made again.
+    await check(admin().storage.from(PRIVATE_BUCKET).remove([entitlement.licensed_path!]));
+    assert.equal((await fetch(await downloadLink(buyer, entitlement.id, "203.0.113.9"))).status, 200);
+
+    await check(admin().from("entitlements").update({ revoked_at: new Date().toISOString(), revoke_reason: "refunded" }).eq("id", entitlement.id));
+    await assert.rejects(downloadLink(buyer, entitlement.id, "203.0.113.9"), /refunded/);
+    assert.deepEqual(await libraryFor(buyer), [], "A refunded download leaves the Library");
+  });
+
+  test("a copy downloaded many times tells the admins once, and is never blocked", async () => {
+    const buyer = await makePerson();
+    const admin_ = await makePerson();
+    await check(admin().from("user_roles").insert({ user_id: admin_.id, role: "admin" }));
+    const guide = await makeDownloadWithFile();
+    const order = await paidDownload(buyer, guide.id);
+    await processOrder(order, new Date());
+    const entitlement = await check(admin().from("entitlements").select("id").eq("order_id", order.id).single());
+    await check(admin().from("download_events").insert(Array.from({ length: DOWNLOAD_SOFT_LIMIT - 1 }, () => ({ entitlement_id: entitlement.id }))));
+
+    await downloadLink(buyer, entitlement.id, "203.0.113.9");
+    const told = () => mails.filter((mail) => mail.includes("A download has been downloaded many times")).length;
+    assert.ok(told() >= 1, "The admins are told at the limit");
+    const afterFirst = told();
+    const row = await check(admin().from("entitlements").select("download_count, limit_notified_at").eq("id", entitlement.id).single());
+    assert.equal(row.download_count, DOWNLOAD_SOFT_LIMIT);
+    assert.ok(row.limit_notified_at);
+
+    assert.ok(await downloadLink(buyer, entitlement.id, "203.0.113.9"), "Past the limit still works");
+    assert.equal(told(), afterFirst, "Told once");
   });
 });

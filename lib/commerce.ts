@@ -54,3 +54,4 @@ export {
   saveDownloadCategory,
 } from "./commerce/downloads";
 export { type ResourceCard, type ResourceCategory, type Resource, publishedResources, publishedResource } from "./commerce/resources";
+export { type LibraryItem, ownsDownloads, libraryFor, downloadLink } from "./commerce/library";
