@@ -150,7 +150,7 @@ As built: the two new enum values are in `037_download_enums.sql` on their own, 
 
 1. Migrations 037–038, buckets, types; `orders.course_id` nullable and its readers fixed. No visible change. *Done.*
 2. `lib/storage.ts`, `lib/watermark.ts` (pdf-lib), `lib/download-rules.ts`, with unit tests. *Done.*
-3. Products name the line (`productId` through `LineRequest`, `CartLine`, the guest cookie); the `download` line in pricing and cart rules.
+3. Products name the line (`productId` through `LineRequest`, `CartLine`, the guest cookie); the `download` line in pricing and cart rules. *Done.*
 4. Provisioning (`download_purchase`), entitlements, invoicing account code, receipt wording.
 5. Admin Products → Downloads: upload, previews (pdfjs-dist), editor, categories; CSP.
 6. Public Resources pages and header link; Add to cart for downloads.

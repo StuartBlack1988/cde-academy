@@ -19,17 +19,19 @@ import { admin } from "@/lib/db";
 import { forLog } from "@/lib/errors";
 import { appOrigin, jsonError, limit, viewer } from "@/lib/http";
 
-// Public, so a signed-out visitor can put courses in their cart (a signed cookie); everything
-// else needs them to log in.
+// Public, so a signed-out visitor can put courses and downloads in their cart (a signed cookie);
+// everything else needs them to log in.
 export const maxDuration = 300;
 
-const lineType = z.enum(["enrolment", "seats", "individual_extension", "org_extension", "hold_extension"]);
+const lineType = z.enum(["enrolment", "seats", "individual_extension", "org_extension", "hold_extension", "download"]);
 const bodySchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("add"),
     lineType,
     courseId: z.string().uuid().optional(),
     courseSlug: z.string().min(1).max(200).optional(),
+    /** A download's product. */
+    productId: z.string().uuid().optional(),
     quantity: z.number().int().positive().max(1000).optional(),
     months: z.number().int().positive().max(24).optional(),
     enrolmentIds: z.array(z.string().uuid()).max(500).optional(),
@@ -54,14 +56,26 @@ export async function POST(request: Request) {
   if (blocked) return blocked;
   try {
     const parsed = bodySchema.parse(await request.json());
-    const body = parsed.action === "add" ? { ...parsed, courseId: parsed.courseId ?? (await courseIdForSlug(parsed.courseSlug)) } : parsed;
+    const body =
+      parsed.action === "add" && parsed.lineType !== "download" ? { ...parsed, courseId: parsed.courseId ?? (await courseIdForSlug(parsed.courseSlug)) } : parsed;
     const user = await viewer();
     const jar = await cookies();
     const guestCookie = jar.get(GUEST_CART_COOKIE)?.value;
 
     if (!user) {
-      // Signed out: courses to enrol on only, kept in the cookie until they log in.
+      // Signed out: courses to enrol on and downloads only, kept in the cookie until they log in.
+      if (body.action === "add" && body.lineType === "download") {
+        const { data: product } = body.productId
+          ? await admin().from("products").select("id, active, price_cents").eq("id", body.productId).eq("kind", "download").maybeSingle()
+          : { data: null };
+        if (!product || !product.active || product.price_cents === null) throw new Error("This download isn't available to buy.");
+        const next = addToGuestCart(guestCartIds(guestCookie), product.id);
+        const response = NextResponse.json({ count: next.length, message: "Added to your cart." });
+        response.cookies.set(GUEST_CART_COOKIE, guestCartCookie(next), COOKIE_OPTIONS);
+        return response;
+      }
       if (body.action === "add" && body.lineType === "enrolment") {
+        if (!body.courseId) throw new Error("Choose a course.");
         const { data: product } = await admin().from("products").select("id, courses!inner(published)").eq("course_id", body.courseId).maybeSingle();
         if (!product || !(product.courses as unknown as { published: boolean }).published) throw new Error("This course isn't available to buy.");
         const next = addToGuestCart(guestCartIds(guestCookie), product.id);
@@ -83,6 +97,7 @@ export async function POST(request: Request) {
         const count = await addToCart(user, {
           lineType: body.lineType,
           courseId: body.courseId,
+          productId: body.productId,
           quantity: body.quantity,
           months: body.months,
           enrolmentIds: body.enrolmentIds,

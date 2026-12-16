@@ -201,8 +201,9 @@ export async function reloadOrder(id: string): Promise<Order> {
 export type CheckoutLine = {
   organisation_id: string | null;
   bill_to_organisation_id: string | null;
-  course_id: string;
-  /** Defaults to the course's product. */
+  /** Null for a download purchase. */
+  course_id: string | null;
+  /** Defaults to the course's product; a download purchase names its product. */
   product_id?: string;
   type: DbEnum<"order_type">;
   quantity: number;

@@ -200,7 +200,7 @@ function CartLineItem({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="grid gap-1">
           <p className="font-semibold text-navy">
-            {line.courseSlug ? <Link href={`/courses/${line.courseSlug}`}>{line.title}</Link> : line.title}
+            {line.href ? <Link href={line.href}>{line.title}</Link> : line.title}
           </p>
           {line.detail ? <p className="text-sm text-ink/80">{line.detail}</p> : null}
           {line.lapsedFeeCents ? <p className="text-sm text-ink/80">Includes {rands(line.lapsedFeeCents)} admin fee for access that has ended.</p> : null}
