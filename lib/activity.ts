@@ -11,6 +11,17 @@ export const IDLE_MS = 15 * 60 * 1000;
  */
 export const ACTIVITY_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
+/**
+ * The requests that start a new session. When the old one has gone idle they go ahead signed
+ * out (its cookies dropped) instead of being refused: a login page left open past the idle
+ * window must still log in.
+ */
+const SIGN_IN_PATHS = ["/api/auth/login", "/api/auth/register", "/api/auth/forgot", "/api/auth/password"];
+
+export function startsSession(pathname: string): boolean {
+  return SIGN_IN_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
+}
+
 export function activityCookie(now = Date.now()) {
   return {
     name: ACTIVITY_COOKIE,

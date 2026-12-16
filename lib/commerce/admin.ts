@@ -120,8 +120,10 @@ export type AdminOrderView = {
   reference: string | null;
   note: string | null;
   refundedCents: number;
-  /** A student's own course or extension, so a refund can end their access. */
+  /** A student's own course or extension, or a download, so a refund can end their access. */
   canEndAccess: boolean;
+  /** For a download: whether the buyer has downloaded it (then it isn't refundable), and whether access has ended. */
+  download: { downloaded: boolean; revoked: boolean } | null;
   /** Admin-recorded refunds on this order, with their Xero state. */
   recordedRefunds: { id: string; amountCents: number; date: string; method: string; creditStatus: string; creditError: string | null }[];
 };
@@ -141,6 +143,16 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
     orderIds.length ? admin().from("enrolments").select("id, order_id").in("order_id", orderIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
     invoicesForOrders(orders),
   ]);
+  const downloadOrders = orders.filter((order) => order.type === "download_purchase");
+  const productIds = [...new Set(downloadOrders.map((order) => order.product_id).filter((id): id is string => Boolean(id)))];
+  const [{ data: products }, { data: entitlements }] = await Promise.all([
+    productIds.length ? admin().from("products").select("id, title").in("id", productIds) : Promise.resolve({ data: [] as { id: string; title: string }[] }),
+    downloadOrders.length
+      ? admin().from("entitlements").select("order_id, first_downloaded_at, revoked_at").in("order_id", downloadOrders.map((order) => order.id))
+      : Promise.resolve({ data: [] as { order_id: string; first_downloaded_at: string | null; revoked_at: string | null }[] }),
+  ]);
+  const productTitles = new Map((products ?? []).map((row) => [row.id, row.title]));
+  const entitlementOf = new Map((entitlements ?? []).map((row) => [row.order_id, row]));
   const orderOfEnrolment = new Map((orderEnrolments ?? []).map((row) => [row.id as string, row.order_id as string]));
   const { data: requested } = orderEnrolments?.length
     ? await admin().from("refund_requests").select("enrolment_id, amount_cents").in("enrolment_id", [...orderOfEnrolment.keys()]).in("status", ["processed", "processing"])
@@ -177,7 +189,7 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
     return {
       id: order.id,
       kind: order.type === "manual_payment" ? `Payment: ${order.metadata?.description ?? ""}` : (ORDER_KINDS[order.type] ?? order.type),
-      courseTitle: titles.get(order.course_id) ?? "Course",
+      courseTitle: order.type === "download_purchase" ? (productTitles.get(order.product_id ?? "") ?? "Download") : (titles.get(order.course_id ?? "") ?? "Course"),
       quantity,
       organisation: isOrg ? (orgNames.get(order.organisation_id ?? "") ?? "Not recorded") : null,
       orderNumber: order.checkout_id ? orderNumber(order.checkout_id) : null,
@@ -197,7 +209,13 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
       reference: order.payment_reference ?? null,
       note: order.note ?? null,
       refundedCents: refundedOf.get(order.id) ?? 0,
-      canEndAccess: !order.organisation_id && (order.type === "individual_enrolment" || order.type === "individual_extension"),
+      canEndAccess:
+        (!order.organisation_id && (order.type === "individual_enrolment" || order.type === "individual_extension")) ||
+        (order.type === "download_purchase" && !entitlementOf.get(order.id)?.revoked_at),
+      download:
+        order.type === "download_purchase"
+          ? { downloaded: Boolean(entitlementOf.get(order.id)?.first_downloaded_at), revoked: Boolean(entitlementOf.get(order.id)?.revoked_at) }
+          : null,
       recordedRefunds: (recorded ?? [])
         .filter((row) => row.order_id === order.id)
         .map((row) => ({

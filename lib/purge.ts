@@ -2,6 +2,7 @@
 // step is safe to repeat, and one failing step doesn't stop the others.
 
 import { decryptString, emailHash, encryptString } from "./crypto";
+import { deleteRevokedCopies } from "./commerce/library";
 import { admin, logIfFailed } from "./db";
 import { forLog } from "./errors";
 import { retentionCutoffs, SIGN_IN_AUDIT_ACTIONS } from "./retention";
@@ -31,6 +32,11 @@ export async function purgeExpiredData(now = new Date()): Promise<PurgeCounts> {
   await step("resolvedDrift", async () => count(await admin().from("lms_drift").delete().not("resolved_at", "is", null).lt("resolved_at", cut.resolvedDriftDays).select("id")));
   await step("syncItems", async () => count(await admin().from("crud_run_items").delete().lt("created_at", cut.syncItemDays).select("id")));
   await step("syncRuns", async () => count(await admin().from("crud_runs").delete().lt("started_at", cut.syncRunDays).select("id")));
+  await step("downloadIps", async () =>
+    count(await admin().from("download_events").update({ ip_hash: null }).not("ip_hash", "is", null).lt("at", cut.downloadIpDays).select("id")),
+  );
+  // Copies a refund or account deletion couldn't delete at the time.
+  await step("revokedCopies", () => deleteRevokedCopies());
   await step("signInAudit", async () =>
     count(await admin().from("audit_log").delete().in("action", [...SIGN_IN_AUDIT_ACTIONS]).lt("created_at", cut.signInAuditDays).select("id")),
   );

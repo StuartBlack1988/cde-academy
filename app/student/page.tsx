@@ -6,7 +6,8 @@ import { ActionForm, AddToCartButton } from "@/components/pay-form";
 import { RefundRequest } from "@/components/refund-request";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, seatDate } from "@/components/seats";
-import { assertRole, billingHistory, cartCount, studentPortal } from "@/lib/commerce";
+import { assertRole, billingHistory, cartCount, libraryFor, ownsDownloads, studentPortal } from "@/lib/commerce";
+import { LibraryPanel } from "@/components/library";
 import { BillingTable } from "@/components/billing";
 import { rands } from "@/lib/format";
 import { viewer } from "@/lib/http";
@@ -24,11 +25,34 @@ export default async function StudentPage({ searchParams }: { searchParams: Prom
   if (!user.roles.includes("student")) redirect(user.mfaHeld.includes("student") ? "/mfa?next=/student" : "/choose-portal");
   assertRole(user, "student");
   const query = await searchParams;
+  // The Library tab shows once they own a download.
+  const hasLibrary = await ownsDownloads(user.id);
+  const hiddenTabs = hasLibrary ? [] : ["library"];
+  if (query.tab === "library" && hasLibrary) {
+    const items = await libraryFor(user);
+    return (
+      <>
+        <PortalHeader title="Student portal" name={user.name} roles={user.roles} portal="student" active="library" cartCount={await cartCount(user, undefined)} />
+        <ReferralGate />
+        <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
+          <LibraryPanel items={items} />
+        </main>
+      </>
+    );
+  }
   const tab = query.tab === "courses" ? "courses" : query.tab === "billing" ? "billing" : "my-courses";
   const data = await studentPortal(user);
   return (
     <>
-      <PortalHeader title="Student portal" name={data.name} roles={data.roles} portal="student" active={tab} cartCount={await cartCount(user, undefined)} />
+      <PortalHeader
+        title="Student portal"
+        name={data.name}
+        roles={data.roles}
+        portal="student"
+        active={tab}
+        hiddenTabs={hiddenTabs}
+        cartCount={await cartCount(user, undefined)}
+      />
       <ReferralGate />
       <main id="main" className="mx-auto grid max-w-6xl gap-4 px-4 py-8">
         {query.notice ? <Notice>{query.notice}</Notice> : null}

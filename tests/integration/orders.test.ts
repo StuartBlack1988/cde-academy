@@ -932,7 +932,7 @@ describe("order pipeline", { skip }, () => {
     const [old, fresh] = [await makeCourse(), await makeCourse()];
     await cart.addToCart(person, { lineType: "enrolment", courseId: old });
     await cart.addToCart(person, { lineType: "enrolment", courseId: fresh });
-    const oldLine = (await cart.cartView(person, undefined)).lines.find((line) => line.courseSlug?.endsWith(String(made.courses.indexOf(old))))!;
+    const oldLine = (await cart.cartView(person, undefined)).lines.find((line) => line.href?.endsWith(String(made.courses.indexOf(old))))!;
     await check(admin().from("cart_items").update({ updated_at: new Date(Date.now() - 91 * 86_400_000).toISOString() }).eq("id", oldLine.id));
     assert.ok((await purgeStaleCartItems()) >= 1);
     const left = (await cart.cartView(person, undefined)).lines;

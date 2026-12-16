@@ -181,13 +181,25 @@ export async function upsertXeroContact(name: string, email: string, taxNumber?:
   return id;
 }
 
+/** The sales account invoice lines go to. */
+export function salesAccountCode(): string {
+  return process.env.XERO_SALES_ACCOUNT_CODE?.trim() || "200";
+}
+
+/** Downloads' own sales account, so Xero can report them apart from courses; the usual one when unset. */
+export function downloadsAccountCode(): string {
+  return process.env.XERO_DOWNLOADS_ACCOUNT_CODE?.trim() || salesAccountCode();
+}
+
 export async function createPaidInvoice(input: {
   contactId: string;
   description: string;
   quantity: number;
   unitAmount: number;
+  /** The first line's sales account, when not the usual one (salesAccountCode). */
+  accountCode?: string;
   /** More lines after the first, e.g. the lapsed extension admin fee. */
-  extraLines?: { description: string; quantity: number; unitAmount: number }[];
+  extraLines?: { description: string; quantity: number; unitAmount: number; accountCode?: string }[];
   reference: string;
   /** Where the money arrived. Defaults to the Payfast clearing account, today, with no reference. */
   payment?: { via: "payfast" | "bank"; date?: string; reference?: string };
@@ -243,11 +255,14 @@ export async function createPaidInvoice(input: {
               Reference: input.reference,
               Status: "AUTHORISED",
               LineItems: [
-                ...[{ description: input.description, quantity: input.quantity, unitAmount: input.unitAmount }, ...(input.extraLines ?? [])].map((line) => ({
+                ...[
+                  { description: input.description, quantity: input.quantity, unitAmount: input.unitAmount, accountCode: input.accountCode },
+                  ...(input.extraLines ?? []),
+                ].map((line) => ({
                   Description: line.description,
                   Quantity: line.quantity,
                   UnitAmount: line.unitAmount,
-                  AccountCode: process.env.XERO_SALES_ACCOUNT_CODE ?? "200",
+                  AccountCode: line.accountCode ?? salesAccountCode(),
                   TaxType: taxType,
                 })),
               ],

@@ -15,10 +15,11 @@ import { type CheckoutLine, type Course, type Enrolment, enrolmentFor, type Orde
 
 export { isOrganisationLine, MAX_SEATS_PER_ORDER };
 
-/** One thing to buy, as a cart holds it. */
+/** One thing to buy, as a cart holds it: a course line names its course, a download its product. */
 export type LineRequest = {
   lineType: LineType;
-  courseId: string;
+  courseId?: string;
+  productId?: string;
   /** Seats to buy. */
   quantity?: number;
   /** Months of extension (course access). A seat hold's months come from the settings. */
@@ -31,7 +32,11 @@ export type LineRequest = {
 
 export type PricedLine = {
   line: CheckoutLine;
-  course: Course;
+  /** Null for a download. */
+  course: Course | null;
+  /** The course's or download's title, and where its page is. */
+  title: string;
+  href: string | null;
   /** What the line is, for the cart, Payfast and the invoice. */
   description: string;
 };
@@ -42,6 +47,7 @@ const ORDER_TYPE: Record<LineType, DbEnum<"order_type">> = {
   individual_extension: "individual_extension",
   org_extension: "org_extension",
   hold_extension: "hold_extension",
+  download: "download_purchase",
 };
 
 /** Refuses a course the person (or the invited email) is already on. */
@@ -83,6 +89,8 @@ function billTo(user: AppUser, request: LineRequest, organisationId: string | nu
  * written for the buyer.
  */
 export async function priceLine(user: AppUser, request: LineRequest): Promise<PricedLine> {
+  if (request.lineType === "download") return priceDownload(user, request);
+  if (!request.courseId) throw new Error("Choose a course.");
   const { data: courseRow, error } = await admin().from("courses").select("*").eq("id", request.courseId).maybeSingle();
   if (error) throw internal(error);
   // An unpublished course is closed to new buyers, but people already on it can still extend.
@@ -175,6 +183,8 @@ export async function priceLine(user: AppUser, request: LineRequest): Promise<Pr
   const type = ORDER_TYPE[request.lineType];
   return {
     course,
+    title: course.title,
+    href: `/courses/${course.slug}`,
     description,
     line: {
       organisation_id: organisationId,
@@ -187,6 +197,50 @@ export async function priceLine(user: AppUser, request: LineRequest): Promise<Pr
       refund_percent: course.refund_percent,
       access_months: type === "seat_purchase" || type === "individual_enrolment" ? course.access_months : null,
       metadata,
+    },
+  };
+}
+
+/**
+ * A download, bought by and licensed to one person (who may have it invoiced to their
+ * organisation, like a course enrolment). Refused while they own a copy; one that was refunded
+ * can be bought again.
+ */
+async function priceDownload(user: AppUser, request: LineRequest): Promise<PricedLine> {
+  if (!request.productId) throw new Error("Choose a download.");
+  const { data: product, error } = await admin().from("products").select("id, kind, active, title, slug, price_cents").eq("id", request.productId).maybeSingle();
+  if (error) throw internal(error);
+  if (!product || product.kind !== "download" || !product.active || product.price_cents === null || !product.title) {
+    throw new Error("This download isn't available to buy.");
+  }
+  const { data: owned, error: ownedError } = await admin()
+    .from("entitlements")
+    .select("id")
+    .eq("user_id", user.id)
+    .eq("product_id", product.id)
+    .is("revoked_at", null)
+    .maybeSingle();
+  if (ownedError) throw internal(ownedError);
+  if (owned) throw new Error("You already have this download. It's in your Library.");
+  const unit = product.price_cents;
+  return {
+    course: null,
+    title: product.title,
+    href: product.slug ? `/resources/${product.slug}` : null,
+    description: `${product.title} (PDF)`,
+    line: {
+      organisation_id: null,
+      bill_to_organisation_id: billTo(user, request, null),
+      course_id: null,
+      product_id: product.id,
+      type: ORDER_TYPE.download,
+      quantity: 1,
+      unit_amount_cents: unit,
+      amount_cents: unit,
+      // Refundable in full until first downloaded (refundableDownload in lib/download-rules.ts).
+      refund_percent: 100,
+      access_months: null,
+      metadata: {},
     },
   };
 }

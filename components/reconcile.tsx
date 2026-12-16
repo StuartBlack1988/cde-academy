@@ -197,7 +197,20 @@ export function RecordPayment({ options, bankCodeSet }: { options: Options; bank
 }
 
 /** Billing → per order: record money paid back outside the refund request flow. */
-export function RecordRefund({ orderId, leftCents, canEndAccess, label }: { orderId: string; leftCents: number; canEndAccess: boolean; label: string }) {
+export function RecordRefund({
+  orderId,
+  leftCents,
+  canEndAccess,
+  download = null,
+  label,
+}: {
+  orderId: string;
+  leftCents: number;
+  canEndAccess: boolean;
+  /** For a download order: whether the buyer has downloaded it. */
+  download?: { downloaded: boolean } | null;
+  label: string;
+}) {
   const id = useId();
   const post = useAdminPost();
   const { confirm, dialog } = useConfirm();
@@ -215,7 +228,15 @@ export function RecordRefund({ orderId, leftCents, canEndAccess, label }: { orde
             const data = new FormData(event.currentTarget);
             const amountCents = toCents(data.get("amount"));
             const endAccess = data.get("endAccess") === "on";
-            if (endAccess && !(await confirm({ title: "End their course access now?", body: "This can't be undone.", confirmLabel: "Record refund and end access", destructive: true }))) return;
+            const ending = download
+              ? {
+                  title: "End their access to this download?",
+                  body: download.downloaded
+                    ? "They have already downloaded it, so the Terms don't require a refund. Their copy is deleted and the download leaves their Library. This can't be undone."
+                    : "Their copy is deleted and the download leaves their Library. This can't be undone.",
+                }
+              : { title: "End their course access now?", body: "This can't be undone." };
+            if (endAccess && !(await confirm({ ...ending, confirmLabel: "Record refund and end access", destructive: true }))) return;
             await post.send({
               action: "manual-refund",
               orderId,
@@ -257,7 +278,8 @@ export function RecordRefund({ orderId, leftCents, canEndAccess, label }: { orde
           </div>
           {canEndAccess ? (
             <label className="inline-flex items-center gap-2 font-normal">
-              <input type="checkbox" name="endAccess" /> End the student&apos;s access to this course
+              <input type="checkbox" name="endAccess" />{" "}
+              {download ? "End their access to this download and delete their copy" : "End the student\u2019s access to this course"}
             </label>
           ) : null}
           <Result result={post.result} />

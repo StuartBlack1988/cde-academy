@@ -6,9 +6,9 @@ import { paymentReceivedEmail } from "../emails";
 import { internal } from "../errors";
 import { sendMail } from "../mailer";
 import { gaveUp } from "../retry";
-import { createPaidInvoice, invoicePdf, upsertXeroContact } from "../xero";
+import { createPaidInvoice, downloadsAccountCode, invoicePdf, upsertXeroContact } from "../xero";
 import { orderNumber } from "./checkout";
-import { type CheckoutInvoice, type Course, coursesById, type Order, orgVatNumber, plural } from "./shared";
+import { type CheckoutInvoice, type Course, coursesById, type Order, orderTitles, orgVatNumber, plural } from "./shared";
 
 /** Reloads an invoice row so a step that already finished is never repeated. */
 async function reloadInvoice(id: string): Promise<CheckoutInvoice> {
@@ -26,10 +26,10 @@ export async function ordersOnInvoice(invoice: Pick<CheckoutInvoice, "checkout_i
   return (data ?? []) as Order[];
 }
 
-function lineDescription(order: Order, course: Course | undefined): string {
+function lineDescription(order: Order, title: string, course: Course | undefined): string {
   const manual = (order.payment_method ?? "payfast") !== "payfast";
-  const title = course?.title ?? "Course";
   if (order.type === "manual_payment") return `${order.metadata.description ?? "Payment"}${course ? ` (${title})` : ""}`;
+  if (order.type === "download_purchase") return `${title} (PDF download)`;
   if (order.type === "hold_extension") {
     return `Seat hold ${order.metadata.reinstatement ? "reinstatement" : "extension"}, ${order.metadata.months ?? 1} months: ${title}`;
   }
@@ -37,14 +37,15 @@ function lineDescription(order: Order, course: Course | undefined): string {
 }
 
 /** Invoice lines for one order: the order itself, then its lapsed extension admin fee if any. */
-function linesFor(order: Order, course: Course | undefined) {
+function linesFor(order: Order, title: string, course: Course | undefined) {
   const manual = (order.payment_method ?? "payfast") !== "payfast";
   // An admin-recorded payment is invoiced as one line for the amount actually agreed and received.
-  const lines = [
+  const lines: { description: string; quantity: number; unitAmount: number; accountCode?: string }[] = [
     {
-      description: lineDescription(order, course),
+      description: lineDescription(order, title, course),
       quantity: manual ? 1 : order.quantity,
       unitAmount: (manual ? order.amount_cents : order.unit_amount_cents) / 100,
+      ...(order.type === "download_purchase" ? { accountCode: downloadsAccountCode() } : {}),
     },
   ];
   if (!manual && order.metadata.lapsedFeeCents && order.metadata.lapsedEnrolmentIds?.length) {
@@ -62,7 +63,7 @@ export async function invoiceCheckoutInvoice(invoice: CheckoutInvoice): Promise<
   if (orders.length === 0) throw new Error("This invoice has no orders");
   const payer = await loadUser(checkout.payer_user_id);
   if (!payer) throw new Error("Payer not found");
-  const courses = await coursesById(orders.map((order) => order.course_id));
+  const [courses, titles] = await Promise.all([coursesById(orders.map((order) => order.course_id)), orderTitles(orders)]);
 
   let to = payer.email;
   let contactName = payer.name;
@@ -80,7 +81,7 @@ export async function invoiceCheckoutInvoice(invoice: CheckoutInvoice): Promise<
     await logIfFailed(admin().from("organisations").update({ xero_contact_id: contactId }).eq("id", fresh.bill_to_organisation_id), "Saving the Xero contact");
   }
 
-  const [first, ...rest] = orders.flatMap((order) => linesFor(order, courses.get(order.course_id)));
+  const [first, ...rest] = orders.flatMap((order) => linesFor(order, titles.get(order.id) ?? "Course", courses.get(order.course_id ?? "")));
   // An admin-recorded payment is a checkout of one order; Payfast checkouts are paid through the clearing account.
   const manualOrder = orders.find((order) => (order.payment_method ?? "payfast") !== "payfast");
   const result = await createPaidInvoice({
@@ -88,6 +89,7 @@ export async function invoiceCheckoutInvoice(invoice: CheckoutInvoice): Promise<
     description: first.description,
     quantity: first.quantity,
     unitAmount: first.unitAmount,
+    accountCode: first.accountCode,
     extraLines: rest.length ? rest : undefined,
     // Unique per invoice: a retry finds this invoice in Xero instead of making another.
     reference: fresh.id,
@@ -135,7 +137,7 @@ export async function sendCheckoutReceipt(checkoutId: string): Promise<boolean> 
     if (!payer) return true;
     const { data: orderRows } = await admin().from("orders").select("*").eq("checkout_id", checkoutId).order("created_at").order("id");
     const orders = (orderRows ?? []) as Order[];
-    const courses = await coursesById(orders.map((order) => order.course_id));
+    const [courses, titles] = await Promise.all([coursesById(orders.map((order) => order.course_id)), orderTitles(orders)]);
     const orgIds = [...new Set((invoices as CheckoutInvoice[]).map((invoice) => invoice.bill_to_organisation_id).filter((id): id is string => Boolean(id)))];
     const { data: orgs } = orgIds.length ? await admin().from("organisations").select("id, name").in("id", orgIds) : { data: [] };
     const parties = (invoices as CheckoutInvoice[])
@@ -147,7 +149,7 @@ export async function sendCheckoutReceipt(checkoutId: string): Promise<boolean> 
         invoiced: Boolean(invoice.xero_invoice_id) || invoice.amount_cents === 0,
         lines: orders
           .filter((order) => (order.bill_to_organisation_id ?? null) === (invoice.bill_to_organisation_id ?? null))
-          .map((order) => ({ description: receiptLine(order, courses.get(order.course_id)), amountCents: order.amount_cents })),
+          .map((order) => ({ description: receiptLine(order, titles.get(order.id) ?? "Course", courses.get(order.course_id ?? "")), amountCents: order.amount_cents })),
         xeroInvoiceId: invoice.xero_invoice_id,
       }));
     const attachments: { filename: string; content: string }[] = [];
@@ -164,7 +166,12 @@ export async function sendCheckoutReceipt(checkoutId: string): Promise<boolean> 
         totalCents: checkout.amount_cents,
         parties,
         attachedCount: attachments.length,
-        portals: [...new Set(orders.map((order) => (order.organisation_id ? "client" : "student") as "client" | "student"))],
+        portals: [
+          ...new Set(
+            orders.filter((order) => order.type !== "download_purchase").map((order) => (order.organisation_id ? "client" : "student") as "client" | "student"),
+          ),
+        ],
+        library: orders.some((order) => order.type === "download_purchase"),
       }),
       attachments: attachments.length ? attachments : undefined,
     });
@@ -177,8 +184,7 @@ export async function sendCheckoutReceipt(checkoutId: string): Promise<boolean> 
 }
 
 /** A receipt line in the buyer's words, e.g. "Diabetes Care: 5 seats". */
-function receiptLine(order: Order, course: Course | undefined): string {
-  const title = course?.title ?? "Course";
+function receiptLine(order: Order, title: string, course: Course | undefined): string {
   const months = order.metadata.months ?? 1;
   switch (order.type) {
     case "seat_purchase":
@@ -191,6 +197,8 @@ function receiptLine(order: Order, course: Course | undefined): string {
       return `${title}: seat hold ${order.metadata.reinstatement ? "reinstated" : "extended"}`;
     case "manual_payment":
       return order.metadata.description ?? "Payment";
+    case "download_purchase":
+      return `${title} (PDF download)`;
     default:
       return `${title} (${plural(order.access_months ?? course?.access_months ?? 0, "month")} access)`;
   }

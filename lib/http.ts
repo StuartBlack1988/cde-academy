@@ -57,8 +57,12 @@ export function jsonError(error: unknown, status = 400) {
  * only where APP_URL isn't set (e.g. a preview deployment).
  */
 export function appOrigin(request: Request): string {
-  const configured = process.env.APP_URL?.trim().replace(/\/$/, "");
-  return configured || new URL(request.url).origin;
+  return configuredOrigin() || new URL(request.url).origin;
+}
+
+/** APP_URL without a trailing slash, or "" when it isn't set: for pages, which have no request to fall back on. */
+export function configuredOrigin(): string {
+  return process.env.APP_URL?.trim().replace(/\/$/, "") ?? "";
 }
 
 /** Vercel cron's `Authorization: Bearer $CRON_SECRET`, compared in constant time. */
@@ -73,7 +77,8 @@ export function cronAuthorized(request: Request): boolean {
 
 const WINDOW_MS = 15 * 60 * 1000;
 
-function clientIp(request: Request): string {
+/** The caller's IP as Vercel reports it; "local" in development. Hash it before storing it. */
+export function clientIp(request: Request): string {
   return (
     request.headers.get("x-real-ip")?.trim() ||
     request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||

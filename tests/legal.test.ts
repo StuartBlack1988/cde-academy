@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { acceptanceColumns, legalAccepted, PRIVACY_VERSION, TERMS_VERSION } from "../lib/legal.ts";
+import { acceptanceColumns, legalAccepted, PRIVACY_VERSION, TERMS_VERSION, versionDate } from "../lib/legal.ts";
 
 describe("legal acceptance", () => {
   it("needs both current versions", () => {
@@ -9,6 +9,15 @@ describe("legal acceptance", () => {
     assert.equal(legalAccepted({ termsVersion: null, privacyVersion: PRIVACY_VERSION }), false);
     assert.equal(legalAccepted({ termsVersion: "2000-01-01", privacyVersion: PRIVACY_VERSION }), false);
     assert.equal(legalAccepted({ termsVersion: undefined, privacyVersion: undefined }), false);
+  });
+
+  it("shows a version's date, a second change on the same day included", () => {
+    assert.equal(versionDate("2026-12-16"), "2026-12-16");
+    assert.equal(versionDate("2026-12-16.2"), "2026-12-16");
+    for (const version of [TERMS_VERSION, PRIVACY_VERSION]) {
+      assert.match(version, /^\d{4}-\d{2}-\d{2}(\.\d+)?$/);
+      assert.ok(!Number.isNaN(Date.parse(`${versionDate(version)}T12:00:00Z`)), `${version} has a real date`);
+    }
   });
 
   it("records the current versions at one time", () => {

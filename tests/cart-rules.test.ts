@@ -219,3 +219,30 @@ describe("cart: signed-out visitors", () => {
     assert.deepEqual(guestLinesToAdd(nearlyFull, [COURSE_A, COURSE_B]), [COURSE_A]);
   });
 });
+
+describe("cart: downloads", () => {
+  const PDF_A = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const PDF_B = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const download = (productId: string, id?: string) => line({ id, lineType: "download", productId });
+
+  it("holds a download once", () => {
+    const cart = [download(PDF_A, "line-1")];
+    assert.throws(() => combineLine(cart, download(PDF_A)), /already in your cart/);
+    assert.equal(combineLine(cart, download(PDF_B)).id, undefined, "A different download is a new line");
+    assert.equal(combineLine([line({ lineType: "enrolment", productId: PDF_A })], download(PDF_A)).id, undefined);
+  });
+
+  it("is a personal line: the buyer's own, or their organisation's when they buy for it", () => {
+    assert.equal(defaultBillTo(learner, download(PDF_A)), null);
+    assert.equal(defaultBillTo(orgAdmin, download(PDF_A)), ORG);
+    assert.equal(canChangeBillTo(orgAdmin, download(PDF_A)), true);
+    assert.equal(canChangeBillTo(memberWithoutBuying, download(PDF_A)), false);
+    assert.equal(mayBillTo(learner, download(PDF_A), "personal"), true);
+    assert.equal(mayBillTo(learner, download(PDF_A), "organisation"), false);
+  });
+
+  it("joins a signed-out visitor's downloads to the cart, skipping ones already there", () => {
+    const stored = [download(PDF_A), line({ lineType: "enrolment", productId: COURSE_A })];
+    assert.deepEqual(guestLinesToAdd(stored, [PDF_A, PDF_B, COURSE_A, COURSE_B]), [PDF_B, COURSE_B]);
+  });
+});

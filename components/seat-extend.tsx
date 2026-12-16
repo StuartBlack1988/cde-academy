@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { AddToCartButton, type CartLineRequest } from "./pay-form";
+import { AddToCartButton, type CourseLineRequest } from "./pay-form";
 import { nextEndDate } from "@/lib/access";
 import { formatDate, rands } from "@/lib/format";
 
@@ -25,7 +25,7 @@ export function ExtendPay({
   id: string;
   learner: string;
   /** The extension to add; the months chosen here replace its `months`. */
-  line: CartLineRequest;
+  line: CourseLineRequest;
   monthPriceCents: number;
   /** Added once when access has already ended (the lapsed extension admin fee). */
   lapsedFeeCents: number;

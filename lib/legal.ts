@@ -4,9 +4,10 @@
 /**
  * Bump a version when the page's substance changes. Everyone who accepted an older version is
  * asked to accept again (the acceptance dialog in the portals), and the new date shows on the page.
+ * A version is the date, with ".2", ".3"… for a second change on the same day.
  */
-export const TERMS_VERSION = "2026-12-16";
-export const PRIVACY_VERSION = "2026-12-15";
+export const TERMS_VERSION = "2026-12-16.2";
+export const PRIVACY_VERSION = "2026-12-16";
 
 /** The one address people write to. Show it with <ContactEmail /> (components/ui.tsx) on pages. */
 export const CONTACT_EMAIL = "Academy@CDEDiabetes.co.za";
@@ -37,6 +38,11 @@ export const INFORMATION_REGULATOR = {
   complaintsEmail: "POPIAComplaints@inforegulator.org.za",
   enquiriesEmail: "enquiries@inforegulator.org.za",
 } as const;
+
+/** The date part of a version, as YYYY-MM-DD: what the page shows as "Last updated". */
+export function versionDate(version: string): string {
+  return version.slice(0, 10);
+}
 
 /** True when a person's stored acceptance covers the current Terms and Privacy notice. */
 export function legalAccepted(accepted: { termsVersion: string | null | undefined; privacyVersion: string | null | undefined }): boolean {

@@ -85,14 +85,14 @@ isOneToOne: false
                   ]
                 },"checkouts": {
                   Row: {
-                    "amount_cents": number,"cart_item_ids": (string)[],"cart_released_at": string | null,"created_at": string,"id": string,"payer_user_id": string,"pf_payment_id": string | null,"receipt_check_at": string | null,"receipt_sent_at": string | null,"status": Database["public"]['Enums']["order_status"]
+                    "amount_cents": number,"cart_item_ids": (string)[],"cart_released_at": string | null,"created_at": string,"id": string,"licence_accepted_at": string | null,"licence_version": string | null,"payer_user_id": string,"pf_payment_id": string | null,"receipt_check_at": string | null,"receipt_sent_at": string | null,"status": Database["public"]['Enums']["order_status"]
                   }
                   ComputedFields: never
                   Insert: {
-                    "amount_cents": number,"cart_item_ids"?: (string)[],"cart_released_at"?: string | null,"created_at"?: string,"id"?: string,"payer_user_id": string,"pf_payment_id"?: string | null,"receipt_check_at"?: string | null,"receipt_sent_at"?: string | null,"status"?: Database["public"]['Enums']["order_status"]
+                    "amount_cents": number,"cart_item_ids"?: (string)[],"cart_released_at"?: string | null,"created_at"?: string,"id"?: string,"licence_accepted_at"?: string | null,"licence_version"?: string | null,"payer_user_id": string,"pf_payment_id"?: string | null,"receipt_check_at"?: string | null,"receipt_sent_at"?: string | null,"status"?: Database["public"]['Enums']["order_status"]
                   }
                   Update: {
-                    "amount_cents"?: number,"cart_item_ids"?: (string)[],"cart_released_at"?: string | null,"created_at"?: string,"id"?: string,"payer_user_id"?: string,"pf_payment_id"?: string | null,"receipt_check_at"?: string | null,"receipt_sent_at"?: string | null,"status"?: Database["public"]['Enums']["order_status"]
+                    "amount_cents"?: number,"cart_item_ids"?: (string)[],"cart_released_at"?: string | null,"created_at"?: string,"id"?: string,"licence_accepted_at"?: string | null,"licence_version"?: string | null,"payer_user_id"?: string,"pf_payment_id"?: string | null,"receipt_check_at"?: string | null,"receipt_sent_at"?: string | null,"status"?: Database["public"]['Enums']["order_status"]
                   }
                   Relationships: [
                     {
@@ -189,6 +189,26 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"download_events": {
+                  Row: {
+                    "at": string,"entitlement_id": string,"id": number,"ip_hash": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "at"?: string,"entitlement_id": string,"id"?: never,"ip_hash"?: string | null
+                  }
+                  Update: {
+                    "at"?: string,"entitlement_id"?: string,"id"?: never,"ip_hash"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "download_events_entitlement_id_fkey"
+      columns: ["entitlement_id"]
+isOneToOne: false
+      referencedRelation: "entitlements"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"enrolment_extensions": {
                   Row: {
                     "actor_id": string | null,"created_at": string,"enrolment_id": string,"id": string,"months": number,"order_id": string | null,"source": Database["public"]['Enums']["extension_source"]
@@ -259,6 +279,38 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"entitlements": {
+                  Row: {
+                    "download_count": number,"first_downloaded_at": string | null,"granted_at": string,"id": string,"licensed_at": string | null,"licensed_path": string | null,"limit_notified_at": string | null,"order_id": string,"product_id": string,"revoke_reason": string | null,"revoked_at": string | null,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "download_count"?: number,"first_downloaded_at"?: string | null,"granted_at"?: string,"id"?: string,"licensed_at"?: string | null,"licensed_path"?: string | null,"limit_notified_at"?: string | null,"order_id": string,"product_id": string,"revoke_reason"?: string | null,"revoked_at"?: string | null,"user_id": string
+                  }
+                  Update: {
+                    "download_count"?: number,"first_downloaded_at"?: string | null,"granted_at"?: string,"id"?: string,"licensed_at"?: string | null,"licensed_path"?: string | null,"limit_notified_at"?: string | null,"order_id"?: string,"product_id"?: string,"revoke_reason"?: string | null,"revoked_at"?: string | null,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "entitlements_order_id_fkey"
+      columns: ["order_id"]
+isOneToOne: true
+      referencedRelation: "orders"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "entitlements_product_id_fkey"
+      columns: ["product_id"]
+isOneToOne: false
+      referencedRelation: "products"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "entitlements_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"lms_drift": {
                   Row: {
                     "course_id": string,"first_seen_at": string,"id": string,"last_seen_at": string,"name_ciphertext": string | null,"resolved_at": string | null,"talentlms_user_id": string
@@ -307,14 +359,14 @@ isOneToOne: false
                   ]
                 },"orders": {
                   Row: {
-                    "access_months": number | null,"amount_cents": number,"bill_to_organisation_id": string | null,"checkout_id": string,"course_id": string,"created_at": string,"duplicate_of_enrolment": string | null,"id": string,"metadata": NonNullable<Json>,"note": string | null,"organisation_id": string | null,"paid_at": string | null,"payer_user_id": string,"payment_method": string,"payment_reference": string | null,"pf_payment_id": string | null,"product_id": string | null,"provision_error": string | null,"provision_failures": number,"provision_retry_at": string | null,"provision_status": Database["public"]['Enums']["job_status"],"quantity": number,"recorded_by": string | null,"refund_percent": number,"status": Database["public"]['Enums']["order_status"],"type": Database["public"]['Enums']["order_type"],"unit_amount_cents": number
+                    "access_months": number | null,"amount_cents": number,"bill_to_organisation_id": string | null,"checkout_id": string,"course_id": string | null,"created_at": string,"duplicate_of_enrolment": string | null,"id": string,"metadata": NonNullable<Json>,"note": string | null,"organisation_id": string | null,"paid_at": string | null,"payer_user_id": string,"payment_method": string,"payment_reference": string | null,"pf_payment_id": string | null,"product_id": string | null,"provision_error": string | null,"provision_failures": number,"provision_retry_at": string | null,"provision_status": Database["public"]['Enums']["job_status"],"quantity": number,"recorded_by": string | null,"refund_percent": number,"status": Database["public"]['Enums']["order_status"],"type": Database["public"]['Enums']["order_type"],"unit_amount_cents": number
                   }
                   ComputedFields: never
                   Insert: {
-                    "access_months"?: number | null,"amount_cents": number,"bill_to_organisation_id"?: string | null,"checkout_id": string,"course_id": string,"created_at"?: string,"duplicate_of_enrolment"?: string | null,"id"?: string,"metadata"?: NonNullable<Json>,"note"?: string | null,"organisation_id"?: string | null,"paid_at"?: string | null,"payer_user_id": string,"payment_method"?: string,"payment_reference"?: string | null,"pf_payment_id"?: string | null,"product_id"?: string | null,"provision_error"?: string | null,"provision_failures"?: number,"provision_retry_at"?: string | null,"provision_status"?: Database["public"]['Enums']["job_status"],"quantity": number,"recorded_by"?: string | null,"refund_percent": number,"status"?: Database["public"]['Enums']["order_status"],"type": Database["public"]['Enums']["order_type"],"unit_amount_cents": number
+                    "access_months"?: number | null,"amount_cents": number,"bill_to_organisation_id"?: string | null,"checkout_id": string,"course_id"?: string | null,"created_at"?: string,"duplicate_of_enrolment"?: string | null,"id"?: string,"metadata"?: NonNullable<Json>,"note"?: string | null,"organisation_id"?: string | null,"paid_at"?: string | null,"payer_user_id": string,"payment_method"?: string,"payment_reference"?: string | null,"pf_payment_id"?: string | null,"product_id"?: string | null,"provision_error"?: string | null,"provision_failures"?: number,"provision_retry_at"?: string | null,"provision_status"?: Database["public"]['Enums']["job_status"],"quantity": number,"recorded_by"?: string | null,"refund_percent": number,"status"?: Database["public"]['Enums']["order_status"],"type": Database["public"]['Enums']["order_type"],"unit_amount_cents": number
                   }
                   Update: {
-                    "access_months"?: number | null,"amount_cents"?: number,"bill_to_organisation_id"?: string | null,"checkout_id"?: string,"course_id"?: string,"created_at"?: string,"duplicate_of_enrolment"?: string | null,"id"?: string,"metadata"?: NonNullable<Json>,"note"?: string | null,"organisation_id"?: string | null,"paid_at"?: string | null,"payer_user_id"?: string,"payment_method"?: string,"payment_reference"?: string | null,"pf_payment_id"?: string | null,"product_id"?: string | null,"provision_error"?: string | null,"provision_failures"?: number,"provision_retry_at"?: string | null,"provision_status"?: Database["public"]['Enums']["job_status"],"quantity"?: number,"recorded_by"?: string | null,"refund_percent"?: number,"status"?: Database["public"]['Enums']["order_status"],"type"?: Database["public"]['Enums']["order_type"],"unit_amount_cents"?: number
+                    "access_months"?: number | null,"amount_cents"?: number,"bill_to_organisation_id"?: string | null,"checkout_id"?: string,"course_id"?: string | null,"created_at"?: string,"duplicate_of_enrolment"?: string | null,"id"?: string,"metadata"?: NonNullable<Json>,"note"?: string | null,"organisation_id"?: string | null,"paid_at"?: string | null,"payer_user_id"?: string,"payment_method"?: string,"payment_reference"?: string | null,"pf_payment_id"?: string | null,"product_id"?: string | null,"provision_error"?: string | null,"provision_failures"?: number,"provision_retry_at"?: string | null,"provision_status"?: Database["public"]['Enums']["job_status"],"quantity"?: number,"recorded_by"?: string | null,"refund_percent"?: number,"status"?: Database["public"]['Enums']["order_status"],"type"?: Database["public"]['Enums']["order_type"],"unit_amount_cents"?: number
                   }
                   Relationships: [
                     {
@@ -437,14 +489,14 @@ isOneToOne: true
                   ]
                 },"products": {
                   Row: {
-                    "active": boolean,"category_id": string | null,"course_id": string | null,"created_at": string,"id": string,"kind": Database["public"]['Enums']["product_kind"],"price_cents": number | null,"sort": number
+                    "active": boolean,"category_id": string | null,"course_id": string | null,"cover_path": string | null,"created_at": string,"description": string | null,"file_bytes": number | null,"file_path": string | null,"id": string,"kind": Database["public"]['Enums']["product_kind"],"page_count": number | null,"preview_count": number,"price_cents": number | null,"slug": string | null,"sort": number,"summary": string | null,"title": string | null,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "active"?: boolean,"category_id"?: string | null,"course_id"?: string | null,"created_at"?: string,"id"?: string,"kind": Database["public"]['Enums']["product_kind"],"price_cents"?: number | null,"sort"?: number
+                    "active"?: boolean,"category_id"?: string | null,"course_id"?: string | null,"cover_path"?: string | null,"created_at"?: string,"description"?: string | null,"file_bytes"?: number | null,"file_path"?: string | null,"id"?: string,"kind": Database["public"]['Enums']["product_kind"],"page_count"?: number | null,"preview_count"?: number,"price_cents"?: number | null,"slug"?: string | null,"sort"?: number,"summary"?: string | null,"title"?: string | null,"updated_at"?: string
                   }
                   Update: {
-                    "active"?: boolean,"category_id"?: string | null,"course_id"?: string | null,"created_at"?: string,"id"?: string,"kind"?: Database["public"]['Enums']["product_kind"],"price_cents"?: number | null,"sort"?: number
+                    "active"?: boolean,"category_id"?: string | null,"course_id"?: string | null,"cover_path"?: string | null,"created_at"?: string,"description"?: string | null,"file_bytes"?: number | null,"file_path"?: string | null,"id"?: string,"kind"?: Database["public"]['Enums']["product_kind"],"page_count"?: number | null,"preview_count"?: number,"price_cents"?: number | null,"slug"?: string | null,"sort"?: number,"summary"?: string | null,"title"?: string | null,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -690,7 +742,7 @@ isOneToOne: false
                            }
           }
           Enums: {
-            "cart_line_type": "enrolment"|"seats"|"individual_extension"|"org_extension"|"hold_extension","extension_source": "payfast"|"admin","job_status": "pending"|"complete"|"failed","lms_access": "open"|"revoked","order_status": "pending"|"paid"|"failed","order_type": "individual_enrolment"|"seat_purchase"|"individual_extension"|"org_extension"|"hold_extension"|"manual_payment","product_kind": "course"|"download"|"video","refund_status": "requested"|"processing"|"processed"|"declined","revoke_reason": "time_ended"|"completed"|"refunded"|"account_deleted","seat_status": "invited"|"accepted"|"cancelled"|"lapsed","user_role": "admin"|"client"|"student"
+            "cart_line_type": "enrolment"|"seats"|"individual_extension"|"org_extension"|"hold_extension"|"download","extension_source": "payfast"|"admin","job_status": "pending"|"complete"|"failed","lms_access": "open"|"revoked","order_status": "pending"|"paid"|"failed","order_type": "individual_enrolment"|"seat_purchase"|"individual_extension"|"org_extension"|"hold_extension"|"manual_payment"|"download_purchase","product_kind": "course"|"download"|"video","refund_status": "requested"|"processing"|"processed"|"declined","revoke_reason": "time_ended"|"completed"|"refunded"|"account_deleted","seat_status": "invited"|"accepted"|"cancelled"|"lapsed","user_role": "admin"|"client"|"student"
           }
           CompositeTypes: {
             [_ in never]: never
@@ -806,7 +858,7 @@ export type CompositeTypes<
 export const Constants = {
   "public": {
           Enums: {
-            "cart_line_type": ["enrolment", "seats", "individual_extension", "org_extension", "hold_extension"],"extension_source": ["payfast", "admin"],"job_status": ["pending", "complete", "failed"],"lms_access": ["open", "revoked"],"order_status": ["pending", "paid", "failed"],"order_type": ["individual_enrolment", "seat_purchase", "individual_extension", "org_extension", "hold_extension", "manual_payment"],"product_kind": ["course", "download", "video"],"refund_status": ["requested", "processing", "processed", "declined"],"revoke_reason": ["time_ended", "completed", "refunded", "account_deleted"],"seat_status": ["invited", "accepted", "cancelled", "lapsed"],"user_role": ["admin", "client", "student"]
+            "cart_line_type": ["enrolment", "seats", "individual_extension", "org_extension", "hold_extension", "download"],"extension_source": ["payfast", "admin"],"job_status": ["pending", "complete", "failed"],"lms_access": ["open", "revoked"],"order_status": ["pending", "paid", "failed"],"order_type": ["individual_enrolment", "seat_purchase", "individual_extension", "org_extension", "hold_extension", "manual_payment", "download_purchase"],"product_kind": ["course", "download", "video"],"refund_status": ["requested", "processing", "processed", "declined"],"revoke_reason": ["time_ended", "completed", "refunded", "account_deleted"],"seat_status": ["invited", "accepted", "cancelled", "lapsed"],"user_role": ["admin", "client", "student"]
           }
         }
 } as const

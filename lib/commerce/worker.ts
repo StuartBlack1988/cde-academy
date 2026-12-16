@@ -6,7 +6,7 @@ import { noticeEmail } from "../emails";
 import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
 import { zar } from "../payfast";
-import { gaveUp, nextRetryAt, retryDue } from "../retry";
+import { gaveUp, MAX_ATTEMPTS, nextRetryAt, retryDue } from "../retry";
 import { after } from "next/server";
 import { invoiceCheckoutInvoice, ordersOnInvoice, sendCheckoutReceipt } from "./invoicing";
 import { revokeEnrolment } from "./learners";
@@ -14,7 +14,7 @@ import { DuplicatePurchase, ensureLms, notifyDuplicatePurchase, provisionOrder }
 import { recordOrderRefundCredits } from "./reconcile";
 import { attachCredit } from "./refunds";
 import { releaseSeats } from "./seats";
-import { assertRole, type CheckoutInvoice, courseById, eachLimited, type Enrolment, extensionOpen, invoiceForOrder, messageOf, type Order, reloadOrder, snapshot } from "./shared";
+import { assertRole, type CheckoutInvoice, eachLimited, type Enrolment, extensionOpen, invoiceForOrder, messageOf, type Order, orderTitle, reloadOrder, snapshot } from "./shared";
 
 // No longer than a function may run (maxDuration 300 on every route that runs the worker), so a
 // run that was cut off frees the lock in time for the next scheduled run.
@@ -135,8 +135,10 @@ export async function processOrder(order: Order, now: Date): Promise<boolean> {
     );
   } catch (error) {
     const duplicate = error instanceof DuplicatePurchase;
-    // A duplicate isn't retried at all, so it doesn't count towards giving up.
-    const failures = duplicate ? order.provision_failures : order.provision_failures + 1;
+    // A duplicate isn't retried at all. A course's is held by duplicate_of_enrolment and doesn't
+    // count towards giving up; a download's has no enrolment to point to, so it's given up on at
+    // once and waits for an admin's Retry.
+    const failures = !duplicate ? order.provision_failures + 1 : error.enrolmentId ? order.provision_failures : Math.max(order.provision_failures, MAX_ATTEMPTS);
     // Only this step's own columns are written, so nothing else on the order is undone.
     await logIfFailed(
       admin()
@@ -144,7 +146,7 @@ export async function processOrder(order: Order, now: Date): Promise<boolean> {
         .update({
           provision_status: "failed",
           provision_error: messageOf(error),
-          ...(duplicate ? { duplicate_of_enrolment: error.enrolmentId } : {}),
+          ...(duplicate && error.enrolmentId ? { duplicate_of_enrolment: error.enrolmentId } : {}),
           provision_failures: failures,
           provision_retry_at: nextRetryAt(failures, new Date())?.toISOString() ?? null,
         })
@@ -241,10 +243,10 @@ async function retryPendingLms(): Promise<void> {
 /** Tells the admins once, when the worker stops retrying an order step. */
 async function notifyGaveUp(order: Order, step: string, problem: string, failures: number): Promise<void> {
   try {
-    const course = await courseById(order.course_id);
+    const title = await orderTitle(order);
     const { systemNotificationRecipients } = await import("../profile");
     const base = process.env.APP_URL?.trim().replace(/\/$/, "");
-    const detail = `${step} for order ${order.id} (${course.title}, R${zar(order.amount_cents)}) failed ${failures} times, so it is no longer retried automatically. Last error: ${problem}. Fix the cause, then use Retry on the order.`;
+    const detail = `${step} for order ${order.id} (${title}, R${zar(order.amount_cents)}) failed ${failures} times, so it is no longer retried automatically. Last error: ${problem}. Fix the cause, then use Retry on the order.`;
     for (const to of await systemNotificationRecipients()) {
       await sendMail({
         to,

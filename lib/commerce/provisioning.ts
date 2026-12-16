@@ -7,8 +7,13 @@ import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
 import { zar } from "../payfast";
 import { enrolTalent, ensureTalentUser, setTalentUserActive } from "../talent";
+import { paths, PRIVATE_BUCKET, watermarkText } from "../download-rules";
+import { formatDate } from "../format";
+import { readFile, removeFiles, writeFile } from "../storage";
+import { watermarkPdf } from "../watermark";
+import { orderNumber } from "./checkout";
 import { applyHoldExtension } from "./holds";
-import { courseById, type Enrolment, enrolmentFor, type Order, reloadOrder, settings, snapshot } from "./shared";
+import { courseById, courseIdOf, type Enrolment, enrolmentFor, type Order, orderTitle, reloadOrder, settings, snapshot } from "./shared";
 
 export async function provisionOrder(order: Order): Promise<void> {
   const fresh = await reloadOrder(order.id);
@@ -20,7 +25,7 @@ export async function provisionOrder(order: Order): Promise<void> {
       const config = await settings();
       const { error } = await admin().from("seat_pools").insert({
         organisation_id: fresh.organisation_id,
-        course_id: fresh.course_id,
+        course_id: courseIdOf(fresh),
         order_id: fresh.id,
         seats_purchased: fresh.quantity,
         seats_left: fresh.quantity,
@@ -35,7 +40,7 @@ export async function provisionOrder(order: Order): Promise<void> {
   if (fresh.type === "individual_enrolment") {
     const payer = await loadUser(fresh.payer_user_id);
     if (!payer) throw new Error("Payer not found");
-    let enrolment = await enrolmentFor(payer.id, fresh.course_id);
+    let enrolment = await enrolmentFor(payer.id, courseIdOf(fresh));
     // Enrolled before this payment (two checkouts opened at once, or a seat taken meanwhile):
     // the money bought nothing, so it goes to an admin instead of being silently absorbed.
     if (enrolment && enrolment.order_id !== fresh.id) throw new DuplicatePurchase(enrolment.id, payer.name);
@@ -45,7 +50,7 @@ export async function provisionOrder(order: Order): Promise<void> {
         .from("enrolments")
         .insert({
           user_id: payer.id,
-          course_id: fresh.course_id,
+          course_id: courseIdOf(fresh),
           order_id: fresh.id,
           source: "individual",
           access_starts_at: now.toISOString(),
@@ -63,6 +68,10 @@ export async function provisionOrder(order: Order): Promise<void> {
     await applyHoldExtension(fresh);
     return;
   }
+  if (fresh.type === "download_purchase") {
+    await provisionDownload(fresh);
+    return;
+  }
   // A payment recorded by an admin for something custom: nothing to set up.
   if (fresh.type === "manual_payment") return;
   const ids = fresh.metadata.enrolmentIds ?? [];
@@ -72,30 +81,97 @@ export async function provisionOrder(order: Order): Promise<void> {
   }
 }
 
-/** An individual enrolment paid for by someone already enrolled on the course. */
+/**
+ * A payment that bought nothing: an individual enrolment for someone already on the course
+ * (enrolmentId is theirs), or a download for someone who already has a copy (enrolmentId null).
+ */
 export class DuplicatePurchase extends Error {
   constructor(
-    readonly enrolmentId: string,
+    readonly enrolmentId: string | null,
     payerName: string,
   ) {
-    super(`${payerName} was already enrolled on this course when this payment arrived, so it gave them nothing. Refund it (Record refund) or arrange it with them.`);
+    super(
+      enrolmentId
+        ? `${payerName} was already enrolled on this course when this payment arrived, so it gave them nothing. Refund it (Record refund) or arrange it with them.`
+        : `${payerName} already had this download when this payment arrived, so it gave them nothing. Refund it (Record refund) or arrange it with them.`,
+    );
     this.name = "DuplicatePurchase";
   }
+}
+
+/**
+ * A bought download: the buyer's entitlement (one per order), then their own copy, watermarked
+ * with their name, email and order number, in the private bucket. Each part is skipped once
+ * done, so a retry after a Storage failure carries on where it stopped.
+ */
+async function provisionDownload(order: Order): Promise<void> {
+  if (!order.product_id) throw new Error("This download order has no product");
+  const payer = await loadUser(order.payer_user_id);
+  if (!payer) throw new Error("Payer not found");
+  const byOrder = () => admin().from("entitlements").select("*").eq("order_id", order.id).maybeSingle();
+  let { data: entitlement } = await byOrder();
+  if (!entitlement) {
+    const { error } = await admin().from("entitlements").insert({ user_id: payer.id, product_id: order.product_id, order_id: order.id });
+    if (error && error.code !== "23505") throw internal(error, "Could not record the download");
+    ({ data: entitlement } = await byOrder());
+    // Not this order's (a parallel run would have made it): the person already has a live copy
+    // from another payment (entitlements_live_once).
+    if (!entitlement) throw new DuplicatePurchase(null, payer.name);
+  }
+  // Done, or refunded before it was set up: nothing to make.
+  if (entitlement.licensed_at || entitlement.revoked_at) return;
+  await makeLicensedCopy(entitlement, order, payer);
+}
+
+/**
+ * Stamps the buyer's own copy from the download's current PDF and records where it is. Run when
+ * the order is set up, and again by the Library if the copy has gone missing; it overwrites.
+ */
+export async function makeLicensedCopy(
+  entitlement: { id: string; product_id: string },
+  order: { checkout_id: string },
+  payer: { id: string; name: string; email: string },
+): Promise<string> {
+  const { data: product, error } = await admin().from("products").select("file_path").eq("id", entitlement.product_id).single();
+  if (error || !product) throw internal(error, "Download not found");
+  if (!product.file_path) throw new Error("This download has no file to send. Upload its PDF.");
+  const number = orderNumber(order.checkout_id);
+  const name = payer.name.trim() || payer.email;
+  const stamped = await watermarkPdf(
+    await readFile(PRIVATE_BUCKET, product.file_path),
+    watermarkText({ name, email: payer.email, orderNumber: number, date: formatDate(new Date()) }),
+    [`Order ${number}`, `Licensed to ${name}`],
+  );
+  const path = paths.licensed(payer.id, entitlement.id);
+  await writeFile(PRIVATE_BUCKET, path, stamped, "application/pdf");
+  const { data: kept, error: keepError } = await admin()
+    .from("entitlements")
+    .update({ licensed_path: path, licensed_at: new Date().toISOString() })
+    .eq("id", entitlement.id)
+    .is("revoked_at", null)
+    .select("id");
+  if (keepError) throw internal(keepError, "Could not record the download copy");
+  if (!kept?.length) {
+    // Refunded or deleted while it was being stamped: the copy mustn't stay.
+    await removeFiles(PRIVATE_BUCKET, [path]);
+    throw new Error("This download was refunded, so it's no longer in your Library.");
+  }
+  return path;
 }
 
 /** Tells the admins once, when the worker first finds a duplicate purchase. */
 export async function notifyDuplicatePurchase(order: Order, message: string): Promise<void> {
   try {
-    const course = await courseById(order.course_id);
+    const title = await orderTitle(order);
     const { systemNotificationRecipients } = await import("../profile");
     const base = process.env.APP_URL?.trim().replace(/\/$/, "");
-    const detail = `Order ${order.id} for ${course.title} (R${zar(order.amount_cents)}): ${message}`;
+    const detail = `Order ${order.id} for ${title} (R${zar(order.amount_cents)}): ${message}`;
     for (const to of await systemNotificationRecipients()) {
       await sendMail({
         to,
         ...noticeEmail({
-          subject: "Payment for a course the person already has",
-          heading: "Duplicate course payment",
+          subject: "Payment for something the person already has",
+          heading: "Duplicate payment",
           message: base ? `${detail} See ${base}/admin?tab=billing.` : detail,
           origin: base,
         }),

@@ -372,6 +372,8 @@ export function paymentReceivedEmail(input: {
   parties: ReceiptParty[];
   attachedCount: number;
   portals: ("client" | "student")[];
+  /** Downloads were bought: they're in the Library. */
+  library?: boolean;
   origin?: string;
 }): Email {
   const base = siteUrl(input.origin);
@@ -388,7 +390,9 @@ export function paymentReceivedEmail(input: {
   if (base) {
     if (input.portals.includes("client")) blocks.push(button("Open the organisation portal", `${base}/client`));
     if (input.portals.includes("student")) blocks.push(button("Open the student portal", `${base}/student`));
+    if (input.library) blocks.push(button("Open your Library", `${base}/library`));
   }
+  if (input.library) blocks.push(note("Your downloads are in your Library, each a copy licensed to you. A download can't be refunded once you've downloaded it."));
   if (input.attachedCount) blocks.push(note(input.attachedCount === 1 ? "Your invoice is attached to this email." : `Your ${input.attachedCount} invoices are attached to this email.`));
   if (late.length) blocks.push(note(`The invoice for ${late.map((party) => party.name).join(" and ")} is taking longer and will follow by email.`));
   return layout({
@@ -455,7 +459,9 @@ export function refundDeclinedEmail(origin?: string): Email {
   });
 }
 
-export function refundProcessedEmail(input: { amountCents: number; forSomeoneElse: boolean; origin?: string }): Email {
+/** `ended`: what the refund ended (course access unless given); "nothing" when access stays. */
+export function refundProcessedEmail(input: { amountCents: number; forSomeoneElse: boolean; ended?: "course" | "download" | "nothing"; origin?: string }): Email {
+  const ended = input.ended ?? "course";
   return layout({
     subject: "Your refund was processed",
     preview: `${formatRands(input.amountCents)} is on its way back to you.`,
@@ -465,7 +471,11 @@ export function refundProcessedEmail(input: { amountCents: number; forSomeoneEls
       p(
         `A refund of ${formatRands(input.amountCents)} was sent to the card or account you paid with. It can take a few working days to show.`,
       ),
-      p(input.forSomeoneElse ? "That learner's course access has ended." : "Your course access for this enrolment has ended."),
+      ...(ended === "download"
+        ? [p("The download has left your Library, and your copy has been deleted.")]
+        : ended === "course"
+          ? [p(input.forSomeoneElse ? "That learner's course access has ended." : "Your course access for this enrolment has ended.")]
+          : []),
       facts(["Refund amount", formatRands(input.amountCents)]),
     ],
   });

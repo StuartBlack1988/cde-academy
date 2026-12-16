@@ -1,12 +1,13 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { ACTIVITY_COOKIE, activityCookie, IDLE_MS } from "@/lib/activity";
+import { ACTIVITY_COOKIE, activityCookie, IDLE_MS, startsSession } from "@/lib/activity";
 import { contentSecurityPolicy, createNonce } from "@/lib/csp";
 
 const TOUCH_MS = 60 * 1000;
 
 const PUBLIC_PREFIXES = [
   "/courses",
+  "/resources",
   "/cart",
   "/api/cart",
   "/login",
@@ -61,13 +62,13 @@ async function gate(request: NextRequest): Promise<NextResponse> {
   const last = Number(request.cookies.get(ACTIVITY_COOKIE)?.value ?? "0");
   const idle = last > 0 && now - last > IDLE_MS;
   if (idle && !pathname.startsWith("/api/payfast") && !pathname.startsWith("/api/cron")) {
-    if (pathname.startsWith("/api/")) {
+    if (pathname.startsWith("/api/") && !startsSession(pathname)) {
       const denied = NextResponse.json({ error: "Your session ended after 15 minutes of inactivity." }, { status: 401 });
       clearSession(request, denied);
       return denied;
     }
     if (isPublic(pathname)) {
-      // A public page still opens, signed out.
+      // A public page still opens, signed out, and logging in starts afresh.
       const names = request.cookies.getAll().map((cookie) => cookie.name).filter(isSessionCookie);
       names.forEach((name) => request.cookies.delete(name));
       const signedOut = NextResponse.next({ request });

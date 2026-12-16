@@ -10,7 +10,8 @@ import { createCreditNote, upsertXeroContact } from "../xero";
 import { assertCanEnrol } from "./pricing";
 import { extendablePools } from "./holds";
 import { revokeEnrolment } from "./learners";
-import { assertRole, courseById, type Enrolment, enrolmentFor, invoiceForOrder, messageOf, type Order, orgVatNumber, reloadOrder, settings, snapshot, startCheckout } from "./shared";
+import { revokeEntitlements } from "./library";
+import { assertRole, courseById, type Enrolment, enrolmentFor, invoiceForOrder, messageOf, type Order, orderTitle, orgVatNumber, reloadOrder, settings, snapshot, startCheckout } from "./shared";
 
 // ---- Manual reconciliation (admin Billing tab) ----
 
@@ -161,7 +162,7 @@ export type ManualRefundInput = {
   refundedAt: string;
   reference?: string;
   note?: string;
-  /** End the student's access (enrolments and extensions bought for themselves only). */
+  /** End the access bought: a student's own enrolment or extension, or a download (its copy is deleted). */
   endAccess: boolean;
 };
 
@@ -180,8 +181,11 @@ export async function recordManualRefund(actor: AppUser, input: ManualRefundInpu
   const refundedAt = new Date(input.refundedAt);
   if (Number.isNaN(refundedAt.getTime()) || refundedAt.getTime() > Date.now() + 86_400_000) throw new Error("Enter the date the refund was paid.");
   const individual = !order.organisation_id && (order.type === "individual_enrolment" || order.type === "individual_extension");
+  const download = order.type === "download_purchase";
   const invoice = await invoiceForOrder(order);
-  if (input.endAccess && !individual) throw new Error("Ending access applies to a student's own course. For organisation seats, cancel or remove seats separately.");
+  if (input.endAccess && !individual && !download) {
+    throw new Error("Ending access applies to a student's own course or a download. For organisation seats, cancel or remove seats separately.");
+  }
   const { data: row, error } = await admin()
     .from("order_refunds")
     .insert({
@@ -199,7 +203,17 @@ export async function recordManualRefund(actor: AppUser, input: ManualRefundInpu
     .select("id")
     .single();
   if (error || !row) throw internal(error, "Could not record the refund");
-  if (input.endAccess) {
+  if (input.endAccess && download) {
+    const { data: entitlement } = await admin().from("entitlements").select("id").eq("order_id", order.id).maybeSingle();
+    if (entitlement) await revokeEntitlements([entitlement.id], "refunded");
+    else if (order.product_id) {
+      // Not set up yet: a revoked entitlement stops the worker making a copy later.
+      await must(
+        admin().from("entitlements").insert({ user_id: order.payer_user_id, product_id: order.product_id, order_id: order.id, revoked_at: new Date().toISOString(), revoke_reason: "refunded" }),
+        "Could not end access to the download.",
+      );
+    }
+  } else if (input.endAccess) {
     const enrolmentId = order.metadata.enrolmentIds?.[0];
     const { data: enrolment } = enrolmentId
       ? await admin().from("enrolments").select("*").eq("id", enrolmentId).maybeSingle()
@@ -212,7 +226,7 @@ export async function recordManualRefund(actor: AppUser, input: ManualRefundInpu
   );
   const payer = await loadUser(order.payer_user_id);
   if (payer && !order.organisation_id) {
-    await sendMail({ to: payer.email, ...refundProcessedEmail({ amountCents: input.amountCents, forSomeoneElse: false }) }).catch((mailError) =>
+    await sendMail({ to: payer.email, ...refundProcessedEmail({ amountCents: input.amountCents, forSomeoneElse: false, ended: input.endAccess ? (download ? "download" : "course") : "nothing" }) }).catch((mailError) =>
       console.error("Manual refund email failed", forLog(mailError)),
     );
   }
@@ -241,12 +255,12 @@ export async function recordOrderRefundCredits(): Promise<void> {
         }
         taxNumber = orgVatNumber(org);
       }
-      const course = await courseById(order.course_id);
+      const title = await orderTitle(order);
       const contactId = await upsertXeroContact(contactName, contactEmail, taxNumber);
       const creditId = await createCreditNote({
         contactId,
         invoiceId: invoice.xero_invoice_id,
-        description: `Refund — ${course.title}`,
+        description: `Refund — ${title}`,
         amount: (refund.amount_cents as number) / 100,
         reference: `refund-${refund.id}`,
         refund: { via: refund.method === "payfast" ? "payfast" : "bank", date: refund.refunded_at as string, reference: (refund.reference as string | null) ?? undefined },

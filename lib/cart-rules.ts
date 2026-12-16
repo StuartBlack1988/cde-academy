@@ -5,7 +5,7 @@
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-export type LineType = "enrolment" | "seats" | "individual_extension" | "org_extension" | "hold_extension";
+export type LineType = "enrolment" | "seats" | "individual_extension" | "org_extension" | "hold_extension" | "download";
 export type HoldAction = "extend" | "reinstate";
 /** Whose payment a line is in: the organisation's or the person's own. */
 export type Capacity = "organisation" | "personal";
@@ -99,7 +99,7 @@ const sameSet = (a: string[], b: string[]) => a.length === b.length && [...a].so
  *   the same set of learners on the same course.
  * - A seat hold line replaces the course's existing one for the same action; extending and
  *   reinstating are separate lines, as they're for different pools.
- * - A course can be in the cart once to enrol on.
+ * - A course can be in the cart once to enrol on, and a download once.
  */
 export function combineLine(cart: CartLine[], line: CartLine): CartLine {
   const sameOrg = (other: CartLine) => other.lineType === line.lineType && other.productId === line.productId && other.organisationId === line.organisationId;
@@ -107,6 +107,9 @@ export function combineLine(cart: CartLine[], line: CartLine): CartLine {
   switch (line.lineType) {
     case "enrolment":
       if (cart.some((other) => other.lineType === "enrolment" && other.productId === line.productId)) throw new Error("This course is already in your cart.");
+      break;
+    case "download":
+      if (cart.some((other) => other.lineType === "download" && other.productId === line.productId)) throw new Error("This is already in your cart.");
       break;
     case "seats": {
       existing = cart.find(sameOrg);
@@ -187,15 +190,15 @@ export function invoiceGroups<T extends Pick<CartLine, "billToOrganisationId"> &
     .sort((a, b) => Number(b.billToOrganisationId !== null) - Number(a.billToOrganisationId !== null));
 }
 
-/** The guest cart's courses to add to a signed-in cart: not already in it to enrol on, within the line limit. */
+/** The guest cart's products (courses, downloads) to add to a signed-in cart: not already in it, within the line limit. */
 export function guestLinesToAdd(stored: Pick<CartLine, "lineType" | "productId">[], guestProductIds: string[]): string[] {
-  const have = new Set(stored.filter((line) => line.lineType === "enrolment").map((line) => line.productId));
+  const have = new Set(stored.filter((line) => line.lineType === "enrolment" || line.lineType === "download").map((line) => line.productId));
   const room = Math.max(0, MAX_CART_LINES - stored.length);
   return [...new Set(guestProductIds)].filter((id) => !have.has(id)).slice(0, room);
 }
 
-// A signed-out visitor's cart is a cookie: the product ids they want to enrol on, signed so it
-// can't be edited into something else. Prices are never in it.
+// A signed-out visitor's cart is a cookie: the product ids they want (courses to enrol on,
+// downloads), signed so it can't be edited into something else. Prices are never in it.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function signature(payload: string, key: string): string {

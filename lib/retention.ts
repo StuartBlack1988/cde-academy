@@ -18,6 +18,8 @@ export const RETENTION = {
   syncItemDays: 90,
   /** The nightly sync's run history (counts only). */
   syncRunDays: 730,
+  /** The keyed hash of the network address each download came from (the download itself stays counted). */
+  downloadIpDays: 730,
   /** Sign-in records in the audit log. */
   signInAuditDays: 365,
   /** Everything else in the audit log, which records payments and refunds: five years, as for tax records. */

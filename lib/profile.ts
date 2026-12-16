@@ -1,6 +1,6 @@
 import { holdFeeProblem } from "./access";
 import { assertOrgPermission, attachOrganisation, loadMfaRoles, loadUser, loadUsers, ROLES, type AppUser, type Role } from "./accounts";
-import { orgMembers, permissionsOnlyHeldBy, revokeEnrolment, userCourses, type Enrolment, type UserCourse } from "./commerce";
+import { orgMembers, ownsDownloads, permissionsOnlyHeldBy, revokeEnrolment, revokeEntitlements, userCourses, type Enrolment, type UserCourse } from "./commerce";
 import { DEFAULT_NEW_ADMIN_PERMISSIONS, coverageProblem, orgPermissionInfo, type OrgPermission } from "./org-permissions";
 import { decryptString, emailHash, encryptString, hashToken, normaliseEmail, randomToken } from "./crypto";
 import { admin, logIfFailed, must, type TableUpdate } from "./db";
@@ -461,6 +461,7 @@ export async function deletionCheck(viewerUser: AppUser): Promise<DeletionCheck>
   ];
   let blocked: string | null = null;
   let handoff: DeletionCheck["handoff"] = null;
+  if (await ownsDownloads(user.id)) warnings.push("Your downloads are deleted from your Library, and can't be downloaded again.");
 
   if (user.roles.includes("admin")) {
     const { count } = await admin().from("user_roles").select("user_id", { count: "exact", head: true }).eq("role", "admin");
@@ -523,6 +524,9 @@ export async function deleteAccount(user: AppUser, confirmation: string, origin:
 
   const { data: open } = await admin().from("enrolments").select("*").eq("user_id", user.id).eq("lms_access", "open");
   for (const enrolment of (open ?? []) as Enrolment[]) await revokeEnrolment(enrolment, "account_deleted");
+  // Their downloads: each stamped copy carries their name and email.
+  const { data: owned } = await admin().from("entitlements").select("id").eq("user_id", user.id);
+  await revokeEntitlements((owned ?? []).map((row) => row.id), "account_deleted");
 
   const placeholder = `deleted-${user.id}@deleted.invalid`;
   await must(admin().from("organisation_members").delete().eq("user_id", user.id), "Could not delete the account");

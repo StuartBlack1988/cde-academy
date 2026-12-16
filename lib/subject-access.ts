@@ -32,12 +32,22 @@ export async function personalDataExport(userId: string) {
     admin().from("organisation_members").select("organisation_id, permissions").eq("user_id", userId).maybeSingle(),
     admin().from("enrolments").select("*").eq("user_id", userId),
     admin().from("seat_assignments").select("*").or(`user_id.eq.${userId},email_hash.eq.${emailHash(user.email)}`),
-    admin().from("orders").select("id, type, course_id, quantity, amount_cents, status, pf_payment_id, created_at").eq("payer_user_id", userId),
+    admin().from("orders").select("id, type, course_id, product_id, quantity, amount_cents, status, pf_payment_id, created_at").eq("payer_user_id", userId),
     admin().from("refund_requests").select("id, enrolment_id, amount_cents, status, created_at, resolved_at").eq("payer_user_id", userId),
     admin().from("audit_log").select("action, detail, created_at").eq("actor_id", userId).order("created_at", { ascending: true }),
     admin().from("course_feedback").select("*").eq("user_id", userId),
-    admin().from("cart_items").select("line_type, quantity, months, bill_to_organisation_id, added_at, updated_at, products(course_id)").eq("user_id", userId),
+    admin().from("cart_items").select("line_type, quantity, months, bill_to_organisation_id, added_at, updated_at, products(course_id, title)").eq("user_id", userId),
   ]);
+  const [{ data: owned }, { data: licences }] = await Promise.all([
+    admin()
+      .from("entitlements")
+      .select("id, product_id, order_id, granted_at, licensed_at, licensed_path, first_downloaded_at, download_count, revoked_at, revoke_reason, download_events(at)")
+      .eq("user_id", userId),
+    admin().from("checkouts").select("id, licence_version, licence_accepted_at").eq("payer_user_id", userId).not("licence_accepted_at", "is", null),
+  ]);
+  const productIds = [...new Set([...(orders ?? []).map((row) => row.product_id), ...(owned ?? []).map((row) => row.product_id)].filter((id): id is string => Boolean(id)))];
+  const { data: productRows } = productIds.length ? await admin().from("products").select("id, title").in("id", productIds) : { data: [] };
+  const product = (id: unknown) => (productRows ?? []).find((row) => row.id === id)?.title ?? null;
   const enrolmentIds = (enrolments ?? []).map((row) => row.id as string);
   const courseIds = [
     ...new Set([
@@ -47,7 +57,8 @@ export async function personalDataExport(userId: string) {
       ...(feedback ?? []).map((row) => row.course_id),
       ...(cart ?? []).map((row) => (row.products as { course_id: string | null } | null)?.course_id),
     ]),
-  ] as string[];
+    // Download purchases and download cart lines have no course.
+  ].filter((id): id is string => typeof id === "string");
   const poolIds = [...new Set((seats ?? []).map((row) => row.seat_pool_id as string))];
   const [{ data: extensions }, { data: courses }, { data: pools }] = await Promise.all([
     enrolmentIds.length ? admin().from("enrolment_extensions").select("enrolment_id, months, source, created_at").in("enrolment_id", enrolmentIds) : Promise.resolve({ data: [] }),
@@ -113,6 +124,7 @@ export async function personalDataExport(userId: string) {
       id: row.id,
       type: row.type,
       course: course(row.course_id),
+      download: product(row.product_id),
       quantity: row.quantity,
       amountRands: row.amount_cents / 100,
       status: row.status,
@@ -122,12 +134,27 @@ export async function personalDataExport(userId: string) {
     cart: (cart ?? []).map((row) => ({
       item: row.line_type,
       course: course((row.products as { course_id: string | null } | null)?.course_id),
+      download: row.line_type === "download" ? ((row.products as { title: string | null } | null)?.title ?? null) : null,
       quantity: row.quantity,
       months: row.months,
       invoicedToOrganisation: row.bill_to_organisation_id !== null,
       addedAt: row.added_at,
       changedAt: row.updated_at,
     })),
+    downloads: (owned ?? []).map((row) => ({
+      download: product(row.product_id),
+      orderId: row.order_id,
+      boughtAt: row.granted_at,
+      yourCopyMadeAt: row.licensed_at,
+      yourCopyStored: Boolean(row.licensed_path),
+      firstDownloadedAt: row.first_downloaded_at,
+      timesDownloaded: row.download_count,
+      // The IP address is kept only as a one-way hash, so it isn't listed.
+      downloadedAt: ((row.download_events ?? []) as { at: string }[]).map((event) => event.at).sort(),
+      accessEnded: row.revoked_at,
+      accessEndedBecause: row.revoke_reason,
+    })),
+    digitalContentLicence: (licences ?? []).map((row) => ({ version: row.licence_version, acceptedAt: row.licence_accepted_at })),
     refunds: (refunds ?? []).map((row) => ({ amountRands: row.amount_cents / 100, status: row.status, requestedAt: row.created_at, resolvedAt: row.resolved_at })),
     courseFeedback: (feedback ?? []).map((row) => ({
       course: course(row.course_id),
