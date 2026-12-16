@@ -190,7 +190,7 @@ export async function createPaidInvoice(input: {
   reference: string;
   /** Where the money arrived. Defaults to the Payfast clearing account, today, with no reference. */
   payment?: { via: "payfast" | "bank"; date?: string; reference?: string };
-}): Promise<{ invoiceId: string; pdfBase64: string | null }> {
+}): Promise<{ invoiceId: string }> {
   const auth = await token();
   const accountCode = await paymentAccount(input.payment?.via ?? "payfast");
   const taxType = auth.paysTax ? auth.taxType || "OUTPUT" : "NONE";
@@ -226,19 +226,7 @@ export async function createPaidInvoice(input: {
   if (!existing) {
     await xeroFetch(`/Invoices/${invoice.InvoiceID}/Email`, { method: "POST" }, auth, `email-${input.reference}`);
   }
-  let pdfBase64: string | null = null;
-  const pdf = await fetch(`https://api.xero.com/api.xro/2.0/Invoices/${invoice.InvoiceID}`, {
-    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
-    headers: {
-      Authorization: `Bearer ${auth.accessToken}`,
-      "Xero-Tenant-Id": auth.tenantId,
-      Accept: "application/pdf",
-    },
-  });
-  if (pdf.ok) {
-    pdfBase64 = Buffer.from(await pdf.arrayBuffer()).toString("base64");
-  }
-  return { invoiceId: invoice.InvoiceID, pdfBase64 };
+  return { invoiceId: invoice.InvoiceID };
 
   async function createInvoice(): Promise<{ InvoiceID: string; Total: number; AmountDue?: number }> {
     const created = await xeroFetch(
@@ -452,6 +440,20 @@ export async function exchangeXeroCode(code: string, redirectUri: string): Promi
 
 
 /** A link to Xero's online copy of an invoice, which the customer can view, download as PDF or print. */
+/** An invoice as a PDF (base64), for attaching to the receipt; null if Xero doesn't give it. */
+export async function invoicePdf(invoiceId: string): Promise<string | null> {
+  const auth = await token();
+  const pdf = await fetch(`https://api.xero.com/api.xro/2.0/Invoices/${invoiceId}`, {
+    signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
+    headers: {
+      Authorization: `Bearer ${auth.accessToken}`,
+      "Xero-Tenant-Id": auth.tenantId,
+      Accept: "application/pdf",
+    },
+  });
+  return pdf.ok ? Buffer.from(await pdf.arrayBuffer()).toString("base64") : null;
+}
+
 export async function xeroOnlineInvoiceUrl(invoiceId: string): Promise<string> {
   const auth = await token();
   const response = await xeroFetch(`/Invoices/${encodeURIComponent(invoiceId)}/OnlineInvoice`, { method: "GET" }, auth);

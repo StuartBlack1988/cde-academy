@@ -6,8 +6,6 @@ import { forLog, internal } from "../errors";
 import { noticeEmail } from "../emails";
 import { formatDate } from "../format";
 import { sendMail } from "../mailer";
-import { type PayfastFields, payfastProcessUrl } from "../payfast";
-import { checkoutFields } from "./checkout";
 import { priceLine } from "./pricing";
 import { courseById, type Order, settings, startCheckout } from "./shared";
 
@@ -89,37 +87,19 @@ async function extendPools(poolIds: string[], months: number, actorId: string, o
 }
 
 /**
- * An organisation extends the hold on one course's seats nobody has taken up yet ("extend", in
- * the last month before the hold date), or reinstates holds that have lapsed ("reinstate"). One
- * flat admin fee covers all of them either way. With a fee this starts a Payfast checkout (the holds
- * move once the payment is confirmed); with no fee it happens straight away. The admins are emailed
- * about each reinstatement.
+ * Extends or reinstates an organisation's seat hold when there's no fee: done at once, recorded as
+ * a paid R0 checkout. One with a fee goes in the cart instead, and this refuses it.
  */
-export async function holdExtensionCheckout(
-  user: AppUser,
-  courseId: string,
-  origin: string,
-  action: "extend" | "reinstate" = "extend",
-): Promise<{ free: true } | { free: false; url: string; fields: PayfastFields; orderId: string }> {
-  if (!user.emailConfirmed) throw new Error("Confirm your email before paying. Use the link we sent you.");
+export async function freeHoldAction(user: AppUser, courseId: string, action: "extend" | "reinstate" = "extend"): Promise<void> {
   const priced = await priceLine(user, { lineType: "hold_extension", courseId, holdAction: action });
-  // A free extension needs no payment or invoice (a R0 invoice is complete from the start).
-  const free = priced.line.amount_cents === 0;
+  if (priced.line.amount_cents !== 0) throw new Error("This has a fee now. Refresh the page and add it to your cart.");
   const checkout = await startCheckout(user.id, [priced.line], {
-    paid: free,
-    failureMessage: action === "reinstate" ? "Could not start the reinstatement" : "Could not start the extension",
+    paid: true,
+    failureMessage: action === "reinstate" ? "Could not reinstate the hold" : "Could not extend the hold",
   });
   const order = checkout.orders[0];
-  if (free) {
-    await applyHoldExtension(order);
-    await must(admin().from("orders").update({ provision_status: "complete", provision_error: null }).eq("id", order.id));
-    return { free: true };
-  }
-  const fields = checkoutFields(checkout, [priced.description], user, origin, {
-    returnPath: "/client?tab=seats&paid=1",
-    cancelPath: `/courses/${priced.course.slug}?cancelled=1`,
-  });
-  return { free: false, url: payfastProcessUrl(), fields, orderId: order.id };
+  await applyHoldExtension(order);
+  await must(admin().from("orders").update({ provision_status: "complete", provision_error: null }).eq("id", order.id));
 }
 
 export async function applyHoldExtension(order: Order): Promise<void> {

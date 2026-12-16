@@ -125,7 +125,8 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
           <section className="card">
             <h2 className="mb-1 text-xl font-semibold text-navy">Orders</h2>
             <p className="mb-4 text-sm text-ink/75">
-              Payfast payments and payments recorded by an admin. Use Record refund on a row for money paid back outside the refund requests below.
+              One row per thing bought. Lines paid together share an order number; each party in a payment gets its own invoice, so lines with the same
+              order number and the same &ldquo;Invoiced to&rdquo; share one. Use Record refund on a row for money paid back outside the refund requests below.
             </p>
             <TableWrap label="Orders">
             <table>
@@ -150,6 +151,9 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                       </span>
                       <span className="block">{order.courseTitle}</span>
                       {order.organisation ? <span className="block text-sm text-ink/75">Organisation: {order.organisation}</span> : null}
+                      <span className="block text-sm text-ink/75">
+                        {order.orderNumber ? `Order ${order.orderNumber} · ` : ""}Invoiced to {order.invoicedTo}
+                      </span>
                       {order.people.length ? (
                         <span className="block text-sm text-ink/75 [overflow-wrap:anywhere]">
                           {order.kind.startsWith("Organisational") ? "Learners: " : "Student: "}

@@ -3,14 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useSubmit } from "@/lib/use-submit";
 import { Modal } from "./modal";
-import { PayButton } from "./pay-form";
+import { AddToCartButton } from "./pay-form";
 import { FormStatus } from "./ui";
 import { formatDate, rands } from "@/lib/format";
 
 
 type BuyCourse = { slug: string; title: string; seatPriceCents: number };
 
-/** "Buy seats": choose a course and how many seats, see the total worked out, then pay with Payfast. */
+/** "Buy seats": choose a course and how many seats, see the total worked out, then add them to the cart. */
 export function BuySeats({ courses, openFor }: { courses: BuyCourse[]; /** A course slug to open the dialog for, e.g. from a course page link. */ openFor?: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [slug, setSlug] = useState(courses.find((item) => item.slug === openFor)?.slug ?? courses[0]?.slug ?? "");
@@ -82,18 +82,14 @@ export function BuySeats({ courses, openFor }: { courses: BuyCourse[]; /** A cou
               </dd>
             </dl>
             <p className="text-sm text-ink/75">
-              You&apos;ll pay on Payfast. The seats show here once the payment comes through, ready to invite students.
+              You pay from your cart. The seats show here once the payment comes through, ready to invite students.
             </p>
             <div className="flex justify-end gap-2">
               <button type="button" className="secondary" onClick={() => dialog.current?.close()}>
                 Cancel
               </button>
               {valid ? (
-                <PayButton
-                  label={`Pay ${rands(course.seatPriceCents * count)}`}
-                  endpoint="/api/client"
-                  body={{ action: "buy-seats", courseSlug: course.slug, quantity: count }}
-                />
+                <AddToCartButton label={`Add to cart · ${rands(course.seatPriceCents * count)}`} line={{ lineType: "seats", courseSlug: course.slug, quantity: count }} />
               ) : null}
             </div>
           </div>

@@ -1,13 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { assertRole, createCheckout, refundQuoteFor, requestRefund, requestSeatExtension } from "@/lib/commerce";
+import { assertRole, refundQuoteFor, requestRefund, requestSeatExtension } from "@/lib/commerce";
 import { appOrigin, jsonError, limit, viewer } from "@/lib/http";
 
 const bodySchema = z.object({
-  action: z.enum(["extend", "refund", "refund-quote", "request-extension"]),
+  action: z.enum(["refund", "refund-quote", "request-extension"]),
   enrolmentId: z.string().uuid(),
-  months: z.number().int().positive().max(24).optional(),
-  courseSlug: z.string().optional(),
 });
 
 export async function POST(request: Request) {
@@ -33,19 +31,7 @@ export async function POST(request: Request) {
       await requestSeatExtension(user, body.enrolmentId, appOrigin(request));
       return NextResponse.json({ ok: true, message: "Request sent to your organisation" });
     }
-    if (!body.courseSlug) throw new Error("Course is missing");
-    const checkout = await createCheckout(
-      user,
-      {
-        courseSlug: body.courseSlug,
-        kind: "individual_extension",
-        quantity: body.months ?? 1,
-        months: body.months ?? 1,
-        enrolmentIds: [body.enrolmentId],
-      },
-      appOrigin(request),
-    );
-    return NextResponse.json(checkout);
+    throw new Error("That action is not available");
   } catch (error) {
     return jsonError(error);
   }

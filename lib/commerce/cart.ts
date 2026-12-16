@@ -244,6 +244,15 @@ export type AddRequest = {
   holdAction?: HoldAction;
 };
 
+/** The id of the course with this slug, for buttons that know the course by its slug. */
+export async function courseIdForSlug(slug: string | undefined): Promise<string> {
+  if (!slug) throw new Error("Choose a course.");
+  const { data, error } = await admin().from("courses").select("id").eq("slug", slug).maybeSingle();
+  if (error) throw internal(error);
+  if (!data) throw new Error("This course isn't available to buy.");
+  return data.id;
+}
+
 async function productForCourse(courseId: string): Promise<string> {
   const { data, error } = await admin().from("products").select("id").eq("course_id", courseId).maybeSingle();
   if (error) throw internal(error);
@@ -275,7 +284,7 @@ export async function addToCart(user: AppUser, request: AddRequest): Promise<num
   // Checked as the line will be stored, e.g. the seats added together.
   const priced = await priceLine(user, requestFor({ ...line, courseId: request.courseId }));
   if (lineType === "hold_extension" && priced.line.amount_cents === 0) {
-    throw new Error("There's no fee for this, so it needs no payment. Use the button on the Seats tab instead.");
+    throw new Error("There's no fee for this, so it needs no payment. Refresh the Seats tab and use its button.");
   }
   const row = {
     organisation_id: line.organisationId,

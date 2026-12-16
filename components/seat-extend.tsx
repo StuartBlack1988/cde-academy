@@ -1,22 +1,21 @@
 "use client";
 
 import { useState } from "react";
-import { PayButton } from "./pay-form";
+import { AddToCartButton, type CartLineRequest } from "./pay-form";
 import { nextEndDate } from "@/lib/access";
 import { formatDate, rands } from "@/lib/format";
 
 const choices = [1, 2, 3, 6, 12];
 
 /**
- * Inline "choose months, pay with PayFast" control for a seat row. Running access moves on from its
+ * Inline "choose months, add to cart" control for a seat row. Running access moves on from its
  * end date; lapsed access restarts from today and adds the lapsed extension admin fee. The new end
  * date (and any fee) is shown before paying.
  */
 export function ExtendPay({
   id,
   learner,
-  endpoint,
-  body,
+  line,
   monthPriceCents,
   lapsedFeeCents,
   defaultMonths = 1,
@@ -25,9 +24,8 @@ export function ExtendPay({
 }: {
   id: string;
   learner: string;
-  endpoint: string;
-  /** Everything the endpoint needs except `months`. */
-  body: Record<string, unknown>;
+  /** The extension to add; the months chosen here replace its `months`. */
+  line: CartLineRequest;
   monthPriceCents: number;
   /** Added once when access has already ended (the lapsed extension admin fee). */
   lapsedFeeCents: number;
@@ -57,7 +55,12 @@ export function ExtendPay({
           </option>
         ))}
       </select>
-      <PayButton label={`Extend · ${total}`} accessibleLabel={`Extend access for ${learner} by ${months} ${months === 1 ? "month" : "months"}, to ${newEnd}, ${total}`} endpoint={endpoint} body={{ ...body, months }} variant="secondary" />
+      <AddToCartButton
+        label={`Add extension · ${total}`}
+        accessibleLabel={`Add to cart: extend access for ${learner} by ${months} ${months === 1 ? "month" : "months"}, to ${newEnd}, ${total}`}
+        line={{ ...line, months }}
+        variant="secondary"
+      />
       <p className={`basis-full text-xs text-ink/70 ${align === "end" ? "text-right" : ""}`}>
         New end date {newEnd}
         {fee ? ` · includes a ${rands(fee)} admin fee because access has ended` : ""}

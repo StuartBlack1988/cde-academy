@@ -5,8 +5,10 @@ import { admin, logIfFailed, must } from "../db";
 import { paymentReceivedEmail } from "../emails";
 import { internal } from "../errors";
 import { sendMail } from "../mailer";
-import { createPaidInvoice, upsertXeroContact } from "../xero";
-import { type CheckoutInvoice, type Course, coursesById, type Order, orgVatNumber } from "./shared";
+import { gaveUp } from "../retry";
+import { createPaidInvoice, invoicePdf, upsertXeroContact } from "../xero";
+import { orderNumber } from "./checkout";
+import { type CheckoutInvoice, type Course, coursesById, type Order, orgVatNumber, plural } from "./shared";
 
 /** Reloads an invoice row so a step that already finished is never repeated. */
 async function reloadInvoice(id: string): Promise<CheckoutInvoice> {
@@ -99,17 +101,99 @@ export async function invoiceCheckoutInvoice(invoice: CheckoutInvoice): Promise<
       .update({ invoice_status: "complete", xero_invoice_id: result.invoiceId, invoice_error: null, invoice_failures: 0, invoice_retry_at: null })
       .eq("id", fresh.id),
   );
-  const lead = orders[0];
-  await sendMail({
-    to,
-    ...paymentReceivedEmail({
-      courseTitle: courses.get(lead.course_id)?.title ?? "Course",
-      orderType: lead.type,
-      quantity: lead.quantity,
-      amountCents: fresh.amount_cents,
-      invoiceAttached: Boolean(result.pdfBase64),
-      forOrganisation: Boolean(fresh.bill_to_organisation_id),
-    }),
-    attachments: result.pdfBase64 ? [{ filename: "invoice.pdf", content: result.pdfBase64 }] : undefined,
-  });
+  // Xero emails the invoice to its contact; the payer's receipt (sendCheckoutReceipt) follows
+  // once every invoice of the checkout is done.
+}
+
+/** Settled: in Xero, R0 (complete from the start), or no longer retried. */
+function settled(invoice: CheckoutInvoice): boolean {
+  return invoice.invoice_status === "complete" || gaveUp(invoice.invoice_failures);
+}
+
+/**
+ * Emails the payer one receipt for a paid checkout: every line, grouped by who it's invoiced to,
+ * with every invoice attached. Sent once, when all its invoices are settled; one that stopped
+ * retrying is named as to follow. Nothing for a free checkout.
+ */
+export async function sendCheckoutReceipt(checkoutId: string): Promise<void> {
+  const { data: checkout, error } = await admin().from("checkouts").select("*").eq("id", checkoutId).single();
+  if (error || !checkout) throw internal(error ?? new Error("missing"), "Checkout not found");
+  if (checkout.status !== "paid" || checkout.receipt_sent_at || checkout.amount_cents === 0) return;
+  const invoices = await must(admin().from("checkout_invoices").select("*").eq("checkout_id", checkoutId));
+  if (!(invoices as CheckoutInvoice[]).every(settled)) return;
+  // Claimed first, so a parallel worker run can't send it as well.
+  const { data: claimed } = await admin()
+    .from("checkouts")
+    .update({ receipt_sent_at: new Date().toISOString() })
+    .eq("id", checkoutId)
+    .is("receipt_sent_at", null)
+    .select("id");
+  if (!claimed?.length) return;
+  try {
+    const payer = await loadUser(checkout.payer_user_id);
+    if (!payer) return;
+    const { data: orderRows } = await admin().from("orders").select("*").eq("checkout_id", checkoutId).order("created_at").order("id");
+    const orders = (orderRows ?? []) as Order[];
+    const courses = await coursesById(orders.map((order) => order.course_id));
+    const orgIds = [...new Set((invoices as CheckoutInvoice[]).map((invoice) => invoice.bill_to_organisation_id).filter((id): id is string => Boolean(id)))];
+    const { data: orgs } = orgIds.length ? await admin().from("organisations").select("id, name").in("id", orgIds) : { data: [] };
+    const parties = (invoices as CheckoutInvoice[])
+      .sort((a, b) => Number(Boolean(b.bill_to_organisation_id)) - Number(Boolean(a.bill_to_organisation_id)))
+      .map((invoice) => ({
+        name: invoice.bill_to_organisation_id ? ((orgs ?? []).find((org) => org.id === invoice.bill_to_organisation_id)?.name ?? "Your organisation") : payer.name,
+        organisation: Boolean(invoice.bill_to_organisation_id),
+        totalCents: invoice.amount_cents,
+        invoiced: Boolean(invoice.xero_invoice_id) || invoice.amount_cents === 0,
+        lines: orders
+          .filter((order) => (order.bill_to_organisation_id ?? null) === (invoice.bill_to_organisation_id ?? null))
+          .map((order) => ({ description: receiptLine(order, courses.get(order.course_id)), amountCents: order.amount_cents })),
+        xeroInvoiceId: invoice.xero_invoice_id,
+      }));
+    const attachments: { filename: string; content: string }[] = [];
+    for (const [index, party] of parties.entries()) {
+      if (!party.xeroInvoiceId) continue;
+      // The receipt still goes without a PDF Xero won't give; Xero emails the invoice itself too.
+      const pdf = await invoicePdf(party.xeroInvoiceId).catch(() => null);
+      if (pdf) attachments.push({ filename: parties.length > 1 ? `invoice-${index + 1}-${slugOf(party.name)}.pdf` : "invoice.pdf", content: pdf });
+    }
+    await sendMail({
+      to: payer.email,
+      ...paymentReceivedEmail({
+        orderNumber: orderNumber(checkoutId),
+        totalCents: checkout.amount_cents,
+        parties,
+        attachedCount: attachments.length,
+        portals: [...new Set(orders.map((order) => (order.organisation_id ? "client" : "student") as "client" | "student"))],
+      }),
+      attachments: attachments.length ? attachments : undefined,
+    });
+  } catch (sendError) {
+    // Unclaimed again, so the next worker run tries once more.
+    await logIfFailed(admin().from("checkouts").update({ receipt_sent_at: null }).eq("id", checkoutId), "Releasing a receipt claim");
+    throw sendError;
+  }
+}
+
+/** A receipt line in the buyer's words, e.g. "Diabetes Care: 5 seats". */
+function receiptLine(order: Order, course: Course | undefined): string {
+  const title = course?.title ?? "Course";
+  const months = order.metadata.months ?? 1;
+  switch (order.type) {
+    case "seat_purchase":
+      return `${title}: ${plural(order.quantity, "seat")}`;
+    case "individual_extension":
+      return `${title}: access extended by ${plural(months, "month")}`;
+    case "org_extension":
+      return `${title}: ${plural(order.metadata.enrolmentIds?.length ?? 1, "learner")} extended by ${plural(months, "month")}`;
+    case "hold_extension":
+      return `${title}: seat hold ${order.metadata.reinstatement ? "reinstated" : "extended"}`;
+    case "manual_payment":
+      return order.metadata.description ?? "Payment";
+    default:
+      return `${title} (${plural(order.access_months ?? course?.access_months ?? 0, "month")} access)`;
+  }
+}
+
+function slugOf(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "invoice";
 }

@@ -355,52 +355,48 @@ export function accountDeletedEmail(input: { name: string; origin?: string }): E
 
 // ---- Payments and refunds ----
 
-const orderTypeLabels: Record<string, string> = {
-  individual_enrolment: "Course enrolment",
-  seat_purchase: "Course seats",
-  individual_extension: "Access extension",
-  org_extension: "Access extension for learners",
-  hold_extension: "Seat hold extension",
+export type ReceiptParty = {
+  /** The organisation, or the person. */
+  name: string;
+  organisation: boolean;
+  totalCents: number;
+  /** False when its invoice stopped retrying: it follows later. */
+  invoiced: boolean;
+  lines: { description: string; amountCents: number }[];
 };
 
+/** One receipt per payment: every line, grouped by who it's invoiced to, with the invoices attached. */
 export function paymentReceivedEmail(input: {
-  courseTitle: string;
-  orderType: string;
-  quantity: number;
-  amountCents: number;
-  invoiceAttached: boolean;
-  forOrganisation: boolean;
+  orderNumber: string;
+  totalCents: number;
+  parties: ReceiptParty[];
+  attachedCount: number;
+  portals: ("client" | "student")[];
   origin?: string;
 }): Email {
-  const next =
-    input.orderType === "seat_purchase"
-      ? "Your seats are ready. Open the organisation portal to invite learners."
-      : input.orderType === "org_extension"
-        ? "The extra time has been added to your learners' access."
-        : input.orderType === "individual_extension"
-          ? "The extra time has been added to your access."
-          : input.orderType === "hold_extension"
-            ? "Your unused seats are held for longer. The new date is on the Seats tab of the organisation portal."
-          : "Your course is ready. Open the student portal to start.";
   const base = siteUrl(input.origin);
+  const several = input.parties.length > 1;
+  const late = input.parties.filter((party) => !party.invoiced && party.totalCents > 0);
+  const blocks: Block[] = [p("We received your payment. What you bought is being set up and is usually ready within a minute.")];
+  for (const party of input.parties) {
+    blocks.push(
+      ...(several ? [p(`Invoiced to ${party.name}${party.organisation ? "" : " (you)"}`)] : []),
+      facts(...party.lines.map((line) => [line.description, formatRands(line.amountCents)] as [string, string]), ...(several ? [["Subtotal", formatRands(party.totalCents)] as [string, string]] : [])),
+    );
+  }
+  blocks.push(facts(["Order", input.orderNumber], ["Amount paid", formatRands(input.totalCents)]));
+  if (base) {
+    if (input.portals.includes("client")) blocks.push(button("Open the organisation portal", `${base}/client`));
+    if (input.portals.includes("student")) blocks.push(button("Open the student portal", `${base}/student`));
+  }
+  if (input.attachedCount) blocks.push(note(input.attachedCount === 1 ? "Your invoice is attached to this email." : `Your ${input.attachedCount} invoices are attached to this email.`));
+  if (late.length) blocks.push(note(`The invoice for ${late.map((party) => party.name).join(" and ")} is taking longer and will follow by email.`));
   return layout({
-    subject: `Payment received: ${input.courseTitle}`,
-    preview: `Thank you. ${formatRands(input.amountCents)} received.`,
+    subject: `Payment received: CDE Academy order ${input.orderNumber}`,
+    preview: `Thank you. ${formatRands(input.totalCents)} received.`,
     heading: "Thank you for your payment",
     origin: input.origin,
-    blocks: [
-      p(next),
-      facts(
-        ["Course", input.courseTitle],
-        ["Item", orderTypeLabels[input.orderType] ?? input.orderType.replaceAll("_", " ")],
-        ...(input.quantity > 1 ? [["Quantity", String(input.quantity)] as [string, string]] : []),
-        ["Amount paid", formatRands(input.amountCents)],
-      ),
-      ...(base
-        ? [button(input.forOrganisation ? "Open the organisation portal" : "Open the student portal", `${base}/${input.forOrganisation ? "client" : "student"}`)]
-        : []),
-      ...(input.invoiceAttached ? [note("Your invoice is attached to this email.")] : []),
-    ],
+    blocks,
   });
 }
 

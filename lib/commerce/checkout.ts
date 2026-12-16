@@ -1,49 +1,8 @@
-/** Starting a Payfast checkout and accepting Payfast's payment notification (ITN). */
+/** The signed Payfast form for a checkout, and accepting Payfast's payment notification (ITN). */
 import { type AppUser } from "../accounts";
 import { admin } from "../db";
 import { internal } from "../errors";
-import { type PayfastFields, payfastProcessUrl, payfastSignature, validateItnWithPayfast, zar } from "../payfast";
-import { priceLine } from "./pricing";
-import { settings, startCheckout } from "./shared";
-
-const LINE_TYPE = {
-  individual: "enrolment",
-  seats: "seats",
-  individual_extension: "individual_extension",
-  org_extension: "org_extension",
-} as const;
-
-/** Pays for one thing straight away (the buttons on course and portal pages), through priceLine. */
-export async function createCheckout(
-  user: AppUser,
-  input: {
-    courseSlug: string;
-    kind: keyof typeof LINE_TYPE;
-    quantity: number;
-    enrolmentIds?: string[];
-    months?: number;
-  },
-  origin: string,
-) {
-  if (!user.emailConfirmed) throw new Error("Confirm your email before paying. Use the link we sent you.");
-  const { data: course, error } = await admin().from("courses").select("id").eq("slug", input.courseSlug).maybeSingle();
-  if (error) throw internal(error);
-  if (!course) throw new Error("Course not found");
-  const priced = await priceLine(user, {
-    lineType: LINE_TYPE[input.kind],
-    courseId: course.id,
-    quantity: input.quantity,
-    months: input.months,
-    enrolmentIds: input.enrolmentIds,
-  });
-  const checkout = await startCheckout(user.id, [priced.line]);
-  const fields = checkoutFields(checkout, [priced.description], user, origin, {
-    returnPath: "/student?paid=1",
-    cancelPath: `/courses/${priced.course.slug}?cancelled=1`,
-  });
-  const hold = await settings();
-  return { url: payfastProcessUrl(), fields, orderId: checkout.orders[0].id, holdMonths: hold.seat_hold_months };
-}
+import { type PayfastFields, payfastSignature, validateItnWithPayfast, zar } from "../payfast";
 
 /**
  * The signed Payfast form for paying a checkout. One line is named by its description; several by

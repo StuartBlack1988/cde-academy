@@ -69,8 +69,8 @@ const { processInvoice, processOrder, retryOrder } = await import("../../lib/com
 const { invoiceForOrder, startCheckout } = await import("../../lib/commerce/shared.ts");
 const { upsertXeroContact } = await import("../../lib/xero.ts");
 const { priceLine } = await import("../../lib/commerce/pricing.ts");
-const { createCheckout } = await import("../../lib/commerce/checkout.ts");
 const cart = await import("../../lib/commerce/cart.ts");
+const { sendCheckoutReceipt } = await import("../../lib/commerce/invoicing.ts");
 const { MAX_ATTEMPTS } = await import("../../lib/retry.ts");
 type Order = import("../../lib/commerce/shared.ts").Order;
 type CheckoutLine = import("../../lib/commerce/shared.ts").CheckoutLine;
@@ -455,19 +455,24 @@ describe("order pipeline", { skip }, () => {
     assert.equal(stillExtends.line.type, "individual_extension", "An unpublished course can still be extended");
   });
 
-  test("a pay button starts a one-line checkout and Payfast is sent its id and total", async () => {
+  test("a one-line cart starts a pending checkout and Payfast is sent its id, total and name", async () => {
     const payerId = await makePerson();
     const course = await makeCourse();
-    const { slug } = await check(admin().from("courses").select("slug").eq("id", course).single());
+    const { slug, title } = await check(admin().from("courses").select("slug, title").eq("id", course).single());
     const person = (await loadUser(payerId))!;
-    const result = await createCheckout(person, { courseSlug: slug, kind: "individual", quantity: 1 }, "http://localhost:3000");
-    made.orders.push(result.orderId);
-    const order = await reload(result.orderId);
-    made.checkouts.push(order.checkout_id);
-    assert.equal(order.status, "pending");
-    assert.equal(result.fields.m_payment_id, order.checkout_id, "Payfast is given the checkout's id");
-    assert.equal(result.fields.amount, "100.00");
-    const checkoutRow = await check(admin().from("checkouts").select("amount_cents, status").eq("id", order.checkout_id).single());
+    await cart.addToCart(person, { lineType: "enrolment", courseId: await cart.courseIdForSlug(slug) });
+    const result = await cart.checkoutCart(person, { separate: true, capacity: "personal" }, "http://localhost:3000");
+    assert.equal(result.free, false);
+    const fields = (result as { fields: Record<string, string> }).fields;
+    const checkoutId = fields.m_payment_id;
+    made.checkouts.push(checkoutId);
+    const orders = await check(admin().from("orders").select("id, status, type").eq("checkout_id", checkoutId));
+    made.orders.push(...orders.map((order) => order.id));
+    assert.deepEqual(orders.map((order) => [order.type, order.status]), [["individual_enrolment", "pending"]]);
+    assert.equal(fields.amount, "100.00");
+    assert.ok(fields.item_name.startsWith(title), "One line is named by its description");
+    assert.match(fields.return_url, /\/cart\?paid=1$/);
+    const checkoutRow = await check(admin().from("checkouts").select("amount_cents, status").eq("id", checkoutId).single());
     assert.deepEqual(checkoutRow, { amount_cents: 10000, status: "pending" });
   });
 
@@ -545,6 +550,34 @@ describe("order pipeline", { skip }, () => {
       paid.invoices.map((invoice) => [invoice.bill_to_organisation_id, invoice.amount_cents]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
       [[org, 18000], [null, 10000]].sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
     );
+  });
+
+  test("receipt: one email to the payer per payment, once every invoice is done, with all of them attached", async () => {
+    const { orgAdmin } = await cartBuyer();
+    const [ownCourse, seatCourse] = [await makeCourse(), await makeCourse()];
+    await cart.addToCart(orgAdmin, { lineType: "seats", courseId: seatCourse, quantity: 2 });
+    await cart.addToCart(orgAdmin, { lineType: "enrolment", courseId: ownCourse });
+    const own = (await cart.cartView(orgAdmin, undefined)).lines.find((line) => line.lineType === "enrolment")!;
+    await cart.updateCartLine(orgAdmin, own.id, { billTo: "personal" });
+    const paid = await payCart(orgAdmin, { separate: false, capacity: "organisation" });
+    await check(admin().rpc("mark_checkout_paid", { p_checkout: paid.checkoutId, p_pf_payment_id: `pf-r-${run}` }));
+    mails.length = 0;
+    const receipts = () => mails.filter((mail) => mail.includes(`To ${orgAdmin.email}`) && mail.includes("Payment received: CDE Academy order"));
+
+    const [first, second] = paid.invoices;
+    await processInvoice(first, new Date());
+    await sendCheckoutReceipt(paid.checkoutId);
+    assert.equal(receipts().length, 0, "Not while an invoice is still to be made");
+
+    await processInvoice(second, new Date());
+    await sendCheckoutReceipt(paid.checkoutId);
+    await sendCheckoutReceipt(paid.checkoutId);
+    assert.equal(receipts().length, 1, "Sent once");
+    assert.match(receipts()[0], /Your 2 invoices are attached/);
+    assert.match(receipts()[0], /Invoiced to Test Learner \(you\)/);
+    assert.match(receipts()[0], /2 seats/);
+    const row = await check(admin().from("checkouts").select("receipt_sent_at").eq("id", paid.checkoutId).single());
+    assert.ok(row.receipt_sent_at);
   });
 
   test("cart: a signed-out visitor's courses join their cart when they log in, once", async () => {

@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { PublicFooter, months } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
 import { ArrowRightIcon, BookIcon, CheckIcon, ClockIcon, QuoteIcon, ShieldIcon, UsersIcon } from "@/components/icons";
-import { PayButton } from "@/components/pay-form";
+import { AddToCartButton } from "@/components/pay-form";
 import { Notice, SectionIntro, initials } from "@/components/ui";
 import { getPublishedCourse, refundAdminFeeCents } from "@/lib/commerce";
 import { isSupabaseConfigured } from "@/lib/db";
@@ -227,8 +227,9 @@ export default async function CoursePage({
 }
 
 function PrimaryAction({ course, user }: { course: Course; user: Viewer }) {
-  if (user?.roles.includes("student")) {
-    return <PayButton label="Pay and start" endpoint="/api/checkout" body={{ courseSlug: course.slug, kind: "individual", quantity: 1 }} />;
+  // Signed out too: the cart keeps the course until they log in or register.
+  if (!user || user.roles.includes("student")) {
+    return <AddToCartButton line={{ lineType: "enrolment", courseSlug: course.slug }} accessibleLabel={`Add ${course.title} to your cart`} />;
   }
   return (
     <Link className="btn w-full gap-2 no-underline" href="/register">

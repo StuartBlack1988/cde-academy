@@ -34,6 +34,7 @@ export function BillingTable({ rows, emptyText }: { rows: BillingRow[]; emptyTex
                 <td className="min-w-56 !whitespace-normal">
                   <span className="block font-semibold text-navy">{row.title}</span>
                   <span className="block text-sm text-ink/75">{row.courseTitle}</span>
+                  {row.orderNumber ? <span className="block text-xs text-ink/70">Order {row.orderNumber}</span> : null}
                 </td>
                 <td className={`num whitespace-nowrap ${row.amountCents < 0 ? "text-emerald-800" : ""}`}>
                   {row.amountCents < 0 ? `−${rands(-row.amountCents)}` : rands(row.amountCents)}

@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { useState } from "react";
 import { useSubmit } from "@/lib/use-submit";
 import { type ConfirmOptions, useConfirm } from "./confirm-dialog";
 import { FormStatus } from "./ui";
@@ -22,24 +24,34 @@ export function goToPayfast(checkout: Checkout): void {
   form.submit();
 }
 
-export function PayButton({
-  label,
-  body,
-  endpoint,
+/** What to put in the cart: the course (by slug or id), and the line's own details. */
+export type CartLineRequest = ({ courseSlug: string } | { courseId: string }) & {
+  lineType: "enrolment" | "seats" | "individual_extension" | "org_extension" | "hold_extension";
+  quantity?: number;
+  months?: number;
+  enrolmentIds?: string[];
+  holdAction?: "extend" | "reinstate";
+};
+
+/** Puts a line in the cart, then offers the way there. Paying happens on /cart. */
+export function AddToCartButton({
+  line,
+  label = "Add to cart",
   variant = "primary",
   accessibleLabel,
+  className,
 }: {
-  label: string;
-  body: Record<string, unknown>;
-  endpoint: string;
+  line: CartLineRequest;
+  label?: string;
   variant?: "primary" | "secondary";
   /** A fuller name for screen readers, where the visible label repeats (one per table row). */
   accessibleLabel?: string;
+  className?: string;
 }) {
   const { post, busy, error } = useSubmit();
-
+  const [added, setAdded] = useState(false);
   return (
-    <div>
+    <div className={`grid gap-1 ${className ?? ""}`}>
       <button
         type="button"
         className={variant === "secondary" ? "secondary" : ""}
@@ -47,14 +59,18 @@ export function PayButton({
         aria-busy={busy}
         aria-label={busy ? undefined : accessibleLabel}
         onClick={async () => {
-          // Stays busy on success: the browser is about to leave for Payfast.
-          const checkout = await post<Checkout>(endpoint, body, { leaving: true });
-          if (checkout) goToPayfast(checkout);
+          // Refreshes the page so the header's cart count moves on.
+          if (await post("/api/cart", { action: "add", ...line }, { refresh: true })) setAdded(true);
         }}
       >
-        {busy ? "Opening Payfast…" : label}
+        {busy ? "Adding…" : label}
       </button>
-      <FormStatus error={error} />
+      {added ? (
+        <p role="status" className="text-sm">
+          Added to your cart. <Link href="/cart">Go to cart</Link>
+        </p>
+      ) : null}
+      <FormStatus error={error} className="text-sm" />
     </div>
   );
 }

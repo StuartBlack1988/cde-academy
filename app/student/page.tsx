@@ -2,7 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ReferralGate } from "@/components/referral-gate";
 import { PortalHeader, months } from "@/components/chrome";
-import { ActionForm, PayButton } from "@/components/pay-form";
+import { ActionForm, AddToCartButton } from "@/components/pay-form";
 import { RefundRequest } from "@/components/refund-request";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, seatDate } from "@/components/seats";
@@ -118,8 +118,7 @@ function MyCourses({ data }: { data: Data }) {
                 <ExtendPay
                   id={enrolment.id}
                   learner={data.name}
-                  endpoint="/api/student"
-                  body={{ action: "extend", enrolmentId: enrolment.id, courseSlug: enrolment.courseSlug }}
+                  line={{ lineType: "individual_extension", courseSlug: enrolment.courseSlug, enrolmentIds: [enrolment.id] }}
                   monthPriceCents={enrolment.extensionPriceCents}
                   lapsedFeeCents={enrolment.lapsedExtensionFeeCents}
                   defaultMonths={enrolment.additionalMonths}
@@ -186,11 +185,7 @@ function AvailableCourses({ data }: { data: Data }) {
               </div>
               <p className="text-2xl font-semibold text-navy">{rands(course.individualPriceCents)}</p>
               <div className="flex flex-wrap items-start gap-3 border-t border-line pt-4">
-                <PayButton
-                  label="Sign up and pay"
-                  endpoint="/api/checkout"
-                  body={{ courseSlug: course.slug, kind: "individual", quantity: 1 }}
-                />
+                <AddToCartButton line={{ lineType: "enrolment", courseSlug: course.slug }} accessibleLabel={`Add ${course.title} to your cart`} />
                 <Link className="btn secondary no-underline" href={`/courses/${course.slug}`}>
                   Course details
                 </Link>

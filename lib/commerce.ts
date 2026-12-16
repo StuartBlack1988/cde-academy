@@ -4,7 +4,7 @@
  */
 export { type Landing, type Enrolment, snapshot, extensionOpen, assertRole } from "./commerce/shared";
 export { listPublishedCourses, getPublishedCourse, refundAdminFeeCents, saveRefundAdminFee, type CourseInput, createCourse, saveCourse, saveSettings } from "./commerce/catalog";
-export { createCheckout, handleItn, orderNumber } from "./commerce/checkout";
+export { handleItn, orderNumber } from "./commerce/checkout";
 export {
   type AddRequest,
   addToCart,
@@ -14,6 +14,7 @@ export {
   type CartView,
   cartView,
   checkoutCart,
+  courseIdForSlug,
   GUEST_CART_COOKIE,
   guestCartCookie,
   guestCartIds,
@@ -28,7 +29,7 @@ export { openCourse, revokeEnrolment, studentPortal, requestSeatExtension, type 
 export { type RefundOffer, refundQuoteFor, requestRefund, type PayfastCheck, type PayfastOutcome, decideRefund, type AdminRefund, adminRefunds } from "./commerce/refunds";
 export { clientPortal, clientReport } from "./commerce/organisation";
 export { inviteLearner, cancelInvite, acceptSeat, resendSeatInvite } from "./commerce/seats";
-export { holdExtensionCheckout, type AdminHoldRequest, type AdminHoldPool, adminHolds, seatHoldTerms, extendHold } from "./commerce/holds";
+export { freeHoldAction, type AdminHoldRequest, type AdminHoldPool, adminHolds, seatHoldTerms, extendHold } from "./commerce/holds";
 export { inviteOrgAdmin, removeOrgAdmin, orgMembers, setOrgAdminPermissions, handOverPermissions, saveBillingEmail } from "./commerce/org-admins";
 export { adminHome, type AdminOrderView, adminUserDetail, type AdminSeat, adminSeats, type LmsStatus } from "./commerce/admin";
 export { type BillingRow, billingHistory, invoiceForViewer } from "./commerce/billing";

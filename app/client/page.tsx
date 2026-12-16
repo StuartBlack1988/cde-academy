@@ -2,7 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ReferralGate } from "@/components/referral-gate";
 import { PortalHeader } from "@/components/chrome";
-import { ActionForm, PayButton } from "@/components/pay-form";
+import { ActionForm, AddToCartButton } from "@/components/pay-form";
 import { ExtendPay } from "@/components/seat-extend";
 import { LmsBadge, ProgressCell, seatDate } from "@/components/seats";
 import { BuySeats, InviteStudents } from "@/components/client-seats";
@@ -153,6 +153,8 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
                             {hold.extendSeats > 0 ? (
                               <HoldButton
                                 feeCents={data.holdExtension.feeCents}
+                                courseId={hold.courseId}
+                                holdAction="extend"
                                 body={{ action: "extend-hold", courseId: hold.courseId }}
                                 label={`Extend hold on ${seatsLabel(hold.extendSeats)}${priced(data.holdExtension.feeCents)}`}
                                 pendingLabel="Extending…"
@@ -161,6 +163,8 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
                             {hold.reinstateSeats > 0 ? (
                               <HoldButton
                                 feeCents={data.holdExtension.reinstatementFeeCents}
+                                courseId={hold.courseId}
+                                holdAction="reinstate"
                                 body={{ action: "reinstate-hold", courseId: hold.courseId }}
                                 label={`Reinstate hold on ${seatsLabel(hold.reinstateSeats)}${priced(data.holdExtension.reinstatementFeeCents)}`}
                                 pendingLabel="Reinstating…"
@@ -236,8 +240,7 @@ export default async function ClientPage({ searchParams }: { searchParams: Promi
                             <ExtendPay
                               id={person.enrolmentId}
                               learner={person.name}
-                              endpoint="/api/client"
-                              body={{ action: "extend", courseSlug: person.courseSlug, enrolmentIds: [person.enrolmentId] }}
+                              line={{ lineType: "org_extension", courseSlug: person.courseSlug, enrolmentIds: [person.enrolmentId] }}
                               monthPriceCents={person.extensionPriceCents}
                               lapsedFeeCents={person.lapsedExtensionFeeCents}
                               defaultMonths={person.additionalMonths}
@@ -296,10 +299,24 @@ function SeatStat({ label, value, hint }: { label: string; value: number; hint?:
   );
 }
 
-/** Extend or reinstate a seat hold: through Payfast when there is a fee, straight away when there isn't. */
-function HoldButton({ feeCents, body, label, pendingLabel }: { feeCents: number; body: Record<string, unknown>; label: string; pendingLabel: string }) {
+/** Extend or reinstate a seat hold: into the cart when there is a fee, straight away when there isn't. */
+function HoldButton({
+  feeCents,
+  courseId,
+  holdAction,
+  body,
+  label,
+  pendingLabel,
+}: {
+  feeCents: number;
+  courseId: string;
+  holdAction: "extend" | "reinstate";
+  body: Record<string, unknown>;
+  label: string;
+  pendingLabel: string;
+}) {
   return feeCents ? (
-    <PayButton label={label} endpoint="/api/client" body={body} variant="secondary" />
+    <AddToCartButton label={`Add to cart: ${label.charAt(0).toLowerCase()}${label.slice(1)}`} line={{ lineType: "hold_extension", courseId, holdAction }} variant="secondary" className="justify-items-end" />
   ) : (
     <ActionForm endpoint="/api/client" body={body} label={label} pendingLabel={pendingLabel} variant="secondary" compact />
   );

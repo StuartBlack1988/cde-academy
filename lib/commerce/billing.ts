@@ -1,6 +1,7 @@
 /** Billing history and invoice links for students and organisations. */
 import { type AppUser } from "../accounts";
 import { admin } from "../db";
+import { orderNumber } from "./checkout";
 import { coursesById, humaniseType, invoiceForOrder, invoicesForOrders, type Order, plural, reloadOrder } from "./shared";
 
 // ---- Billing history (organisation and student portals) ----
@@ -11,6 +12,8 @@ export type BillingRow = {
   date: string;
   /** e.g. "Organisational seat purchase · 5 seats". */
   title: string;
+  /** The payment it was part of, e.g. "3F2A9C1B"; lines of one payment share it. Null for refunds. */
+  orderNumber: string | null;
   courseTitle: string;
   /** Negative for money paid back. */
   amountCents: number;
@@ -35,15 +38,17 @@ const BILLING_KINDS: Record<string, string> = {
 const PENDING_SHOWN_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Everything billed to an organisation or to a student who paid for themselves, newest first:
- * payments with their status, invoice and what they set up, and refunds paid back.
+ * Everything invoiced to an organisation, or to a person (what they paid for and kept on their own
+ * invoice), newest first: each line with its payment status, invoice and what it set up, and
+ * refunds paid back. An organisation admin's own course invoiced to the organisation is the
+ * organisation's.
  */
 export async function billingHistory(scope: { organisationId: string } | { userId: string }): Promise<BillingRow[]> {
   const ordersQuery = admin().from("orders").select("*").order("created_at", { ascending: false }).limit(300);
   const { data: orderRows } =
     "organisationId" in scope
-      ? await ordersQuery.eq("organisation_id", scope.organisationId)
-      : await ordersQuery.eq("payer_user_id", scope.userId).is("organisation_id", null);
+      ? await ordersQuery.eq("bill_to_organisation_id", scope.organisationId)
+      : await ordersQuery.eq("payer_user_id", scope.userId).is("bill_to_organisation_id", null);
   const orders = ((orderRows ?? []) as (Order & { created_at: string })[]).filter(
     (order) => order.status !== "pending" || Date.now() - new Date(order.created_at).getTime() < PENDING_SHOWN_MS,
   );
@@ -94,6 +99,7 @@ export async function billingHistory(scope: { organisationId: string } | { userI
       kind: "order",
       date: order.paid_at ?? order.created_at,
       title: `${label}${count ? ` · ${count}` : ""}${manual ? ` · paid by ${order.payment_method === "eft" ? "EFT" : order.payment_method}` : ""}`,
+      orderNumber: order.checkout_id ? orderNumber(order.checkout_id) : null,
       courseTitle: title(order.course_id),
       amountCents: order.amount_cents,
       status: order.status,
@@ -107,6 +113,7 @@ export async function billingHistory(scope: { organisationId: string } | { userI
     kind: "refund",
     date: (refund.resolved_at as string | null) ?? (refund.created_at as string),
     title: "Refund",
+    orderNumber: null,
     courseTitle: title(courseOfEnrolment.get(refund.enrolment_id as string)),
     amountCents: -(refund.amount_cents as number),
     status: refund.status as string,
@@ -126,6 +133,7 @@ export async function billingHistory(scope: { organisationId: string } | { userI
     kind: "refund",
     date: refund.refunded_at as string,
     title: refund.method === "bank_transfer" ? "Refund · paid to your bank account" : "Refund",
+    orderNumber: null,
     courseTitle: title(courseOfOrder.get(refund.order_id as string)),
     amountCents: -(refund.amount_cents as number),
     status: "processed",
@@ -136,12 +144,17 @@ export async function billingHistory(scope: { organisationId: string } | { userI
   return [...orderRowsOut, ...refundRowsOut, ...recordedRowsOut].sort((a, b) => b.date.localeCompare(a.date));
 }
 
-/** Whether this person may open the invoice for this order: its payer, an admin of its organisation, or a site admin. */
+/**
+ * Whether this person may open the invoice an order is on: an admin of the organisation it's
+ * invoiced to, the payer when it's invoiced to them, or a site admin.
+ */
 export async function invoiceForViewer(user: AppUser, orderId: string): Promise<string> {
   const order = await reloadOrder(orderId);
   const allowed =
     user.roles.includes("admin") ||
-    (order.organisation_id ? user.organisationId === order.organisation_id && user.roles.includes("client") : order.payer_user_id === user.id);
+    (order.bill_to_organisation_id
+      ? user.organisationId === order.bill_to_organisation_id && user.roles.includes("client")
+      : order.payer_user_id === user.id);
   if (!allowed) throw new Error("Order not found");
   const invoice = await invoiceForOrder(order);
   if (!invoice?.xero_invoice_id) throw new Error("The invoice for this payment isn't ready yet.");

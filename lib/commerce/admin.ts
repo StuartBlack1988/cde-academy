@@ -5,6 +5,7 @@ import { decryptString, emailHash, normaliseEmail } from "../crypto";
 import { admin } from "../db";
 import { gaveUp } from "../retry";
 import { talentConfigured, type TalentSeatState, talentUserState } from "../talent";
+import { orderNumber } from "./checkout";
 import { userCourses } from "./learners";
 import { type CheckoutInvoice, type Course, coursesById, eachLimited, type Enrolment, invoicesForOrders, type Order, ORDER_KINDS, organisationName, plural, snapshot, withTimeout } from "./shared";
 
@@ -94,6 +95,10 @@ export type AdminOrderView = {
   quantity: string;
   /** The organisation, for organisation orders. */
   organisation: string | null;
+  /** The payment this line was part of; lines of one payment share it. */
+  orderNumber: string | null;
+  /** Who the line's invoice is addressed to: the organisation, or the payer. */
+  invoicedTo: string;
   /** The student it was for (individual orders), or the learners extended (organisation extensions). */
   people: { name: string; email: string }[];
   createdAt: string;
@@ -124,7 +129,7 @@ export type AdminOrderView = {
 /** Turns orders into rows that say what each was for: the course, the organisation or student, and how many. */
 async function describeOrders(orders: Order[], courses: Course[]): Promise<AdminOrderView[]> {
   const titles = new Map(courses.map((course) => [course.id, course.title]));
-  const orgIds = [...new Set(orders.map((order) => order.organisation_id).filter((id): id is string => Boolean(id)))];
+  const orgIds = [...new Set(orders.flatMap((order) => [order.organisation_id, order.bill_to_organisation_id]).filter((id): id is string => Boolean(id)))];
   const extensionEnrolments = [...new Set(orders.filter((order) => order.type === "org_extension").flatMap((order) => order.metadata?.enrolmentIds ?? []))];
   const orderIds = orders.map((order) => order.id);
   const [{ data: orgs }, { data: enrolments }, { data: recorded }, { data: orderEnrolments }, invoices] = await Promise.all([
@@ -175,6 +180,8 @@ async function describeOrders(orders: Order[], courses: Course[]): Promise<Admin
       courseTitle: titles.get(order.course_id) ?? "Course",
       quantity,
       organisation: isOrg ? (orgNames.get(order.organisation_id ?? "") ?? "Not recorded") : null,
+      orderNumber: order.checkout_id ? orderNumber(order.checkout_id) : null,
+      invoicedTo: order.bill_to_organisation_id ? (orgNames.get(order.bill_to_organisation_id) ?? "Organisation") : person(order.payer_user_id).name,
       people: order.type === "org_extension" ? learners.map(person) : isOrg ? [] : [person(order.payer_user_id)],
       createdAt: order.paid_at ?? (order as Order & { created_at: string }).created_at,
       amountCents: order.amount_cents,

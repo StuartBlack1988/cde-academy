@@ -5,6 +5,7 @@ import {
   addToCart,
   cartCount,
   checkoutCart,
+  courseIdForSlug,
   GUEST_CART_COOKIE,
   guestCartCookie,
   guestCartIds,
@@ -25,7 +26,8 @@ const bodySchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("add"),
     lineType,
-    courseId: z.string().uuid(),
+    courseId: z.string().uuid().optional(),
+    courseSlug: z.string().min(1).max(200).optional(),
     quantity: z.number().int().positive().max(1000).optional(),
     months: z.number().int().positive().max(24).optional(),
     enrolmentIds: z.array(z.string().uuid()).max(500).optional(),
@@ -48,7 +50,8 @@ export async function POST(request: Request) {
   const blocked = await limit(request, "cart", 60);
   if (blocked) return blocked;
   try {
-    const body = bodySchema.parse(await request.json());
+    const parsed = bodySchema.parse(await request.json());
+    const body = parsed.action === "add" ? { ...parsed, courseId: parsed.courseId ?? (await courseIdForSlug(parsed.courseSlug)) } : parsed;
     const user = await viewer();
     const jar = await cookies();
     const guestCookie = jar.get(GUEST_CART_COOKIE)?.value;

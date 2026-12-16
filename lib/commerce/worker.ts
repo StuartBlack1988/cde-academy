@@ -8,7 +8,7 @@ import { sendMail } from "../mailer";
 import { zar } from "../payfast";
 import { gaveUp, nextRetryAt, retryDue } from "../retry";
 import { after } from "next/server";
-import { invoiceCheckoutInvoice, ordersOnInvoice } from "./invoicing";
+import { invoiceCheckoutInvoice, ordersOnInvoice, sendCheckoutReceipt } from "./invoicing";
 import { revokeEnrolment } from "./learners";
 import { DuplicatePurchase, ensureLms, notifyDuplicatePurchase, provisionOrder } from "./provisioning";
 import { recordOrderRefundCredits } from "./reconcile";
@@ -93,6 +93,8 @@ async function runQueuePass(): Promise<void> {
     .neq("invoice_status", "complete");
   // Each invoice of a paid checkout that isn't in Xero yet (the joined checkout is only the filter).
   for (const invoice of (invoices ?? []) as unknown as CheckoutInvoice[]) await processInvoice(invoice, now);
+  await renewQueueLease();
+  await sendDueReceipts();
   await renewQueueLease();
   await retryPendingLms();
   await renewQueueLease();
@@ -184,6 +186,26 @@ export async function processInvoice(invoice: CheckoutInvoice, now: Date): Promi
     }
   }
   return true;
+}
+
+/** Receipts for paid checkouts whose invoices are all settled; sendCheckoutReceipt checks and claims each. */
+async function sendDueReceipts(): Promise<void> {
+  const { data } = await admin()
+    .from("checkouts")
+    .select("id")
+    .eq("status", "paid")
+    .is("receipt_sent_at", null)
+    .gt("amount_cents", 0)
+    .order("created_at")
+    .limit(50);
+  for (const row of data ?? []) {
+    try {
+      await sendCheckoutReceipt(row.id);
+    } catch (error) {
+      // Unclaimed, so the next run tries again.
+      console.error(`Receipt for checkout ${row.id} failed`, forLog(error));
+    }
+  }
 }
 
 /** Open enrolments that never got TalentLMS access, e.g. a seat accepted while TalentLMS was down. */
