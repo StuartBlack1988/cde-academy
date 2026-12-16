@@ -66,6 +66,7 @@ const cart = await import("../../lib/commerce/cart.ts");
 const { publishedResource, publishedResources } = await import("../../lib/commerce/resources.ts");
 const { deleteRevokedCopies, downloadLink, libraryFor } = await import("../../lib/commerce/library.ts");
 const { recordManualRefund } = await import("../../lib/commerce/reconcile.ts");
+const { finishUpload } = await import("../../lib/commerce/downloads.ts");
 const { adminHome } = await import("../../lib/commerce/admin.ts");
 const { deleteAccount } = await import("../../lib/profile.ts");
 const { personalDataExport } = await import("../../lib/subject-access.ts");
@@ -212,6 +213,8 @@ describe("downloads in the cart", { skip }, () => {
     if (ourOrders?.length) await admin().from("order_refunds").delete().in("order_id", ourOrders.map((row) => row.id));
     await admin().from("audit_log").delete().in("actor_id", made.users);
     await admin().from("entitlements").delete().in("user_id", made.users);
+    // A course bought alongside (its setup may have failed) leaves an enrolment on its order.
+    await admin().from("enrolments").delete().in("user_id", made.users);
     await admin().from("cart_items").delete().in("user_id", made.users);
     await admin().from("checkouts").delete().in("id", made.checkouts);
     await admin().from("products").delete().in("id", made.products);
@@ -604,5 +607,71 @@ describe("downloads in the cart", { skip }, () => {
     const { data: gone } = await admin().storage.from(PRIVATE_BUCKET).download(entitlement.licensed_path!);
     assert.equal(gone, null);
     assert.equal(await deleteRevokedCopies([entitlement.id]), 0, "Nothing left to do");
+  });
+  test("a free download goes through without Payfast, with the licence recorded", async () => {
+    const buyer = await makePerson();
+    const leaflet = await makeDownloadWithFile();
+    await check(admin().from("products").update({ price_cents: 0 }).eq("id", leaflet.id));
+    await cart.addToCart(buyer, { lineType: "download", productId: leaflet.id });
+    await assert.rejects(cart.checkoutCart(buyer, { separate: true, capacity: "personal" }, "http://localhost:3000"), /Digital content licence/, "Free still needs the licence");
+    const result = await cart.checkoutCart(buyer, { separate: true, capacity: "personal", licence: true }, "http://localhost:3000");
+    assert.equal(result.free, true);
+    const [order] = (await check(admin().from("orders").select("*").eq("payer_user_id", buyer.id))) as Order[];
+    made.checkouts.push(order.checkout_id);
+    assert.equal(order.status, "paid");
+    const started = await check(admin().from("checkouts").select("licence_version").eq("id", order.checkout_id).single());
+    assert.equal(started.licence_version, TERMS_VERSION);
+    assert.equal((await check(admin().from("cart_items").select("id").eq("user_id", buyer.id))).length, 0, "It left the cart");
+    await processOrder(order, new Date());
+    const [item] = await libraryFor(buyer);
+    assert.equal(item?.ready, true, "It's in their Library");
+  });
+
+  test("when the course in a payment can't be set up, the download in it still is", async () => {
+    const buyer = await makePerson();
+    const guide = await makeDownloadWithFile();
+    const course = await makeCourse();
+    const lines = [(await priceLine(buyer, { lineType: "download", productId: guide.id })).line, (await priceLine(buyer, { lineType: "enrolment", courseId: course })).line];
+    const result = await startCheckout(buyer.id, lines, { paid: true });
+    made.checkouts.push(result.checkoutId);
+    for (const order of result.orders as Order[]) await processOrder(order, new Date());
+    const orders = (await check(admin().from("orders").select("type, provision_status").eq("checkout_id", result.checkoutId))) as { type: string; provision_status: string }[];
+    assert.equal(orders.find((row) => row.type === "individual_enrolment")?.provision_status, "failed", "TalentLMS isn't there");
+    assert.equal(orders.find((row) => row.type === "download_purchase")?.provision_status, "complete");
+    assert.equal((await libraryFor(buyer))[0]?.ready, true);
+    for (const invoice of await check(admin().from("checkout_invoices").select("*").eq("checkout_id", result.checkoutId))) {
+      await processInvoice(invoice as never, new Date());
+    }
+    assert.ok(invoicesPosted.some((invoice) => invoice.LineItems.some((line) => line.Description.includes(guide.title))), "The download is invoiced all the same");
+  });
+
+  test("an upload that isn't a readable, unprotected PDF is refused and removed", async () => {
+    const staff = await makePerson();
+    await check(admin().from("user_roles").insert({ user_id: staff.id, role: "admin" }));
+    const actor = (await loadUser(staff.id))!;
+    const guide = await makeDownload();
+    const put = async (bytes: Uint8Array) => {
+      const path = paths.original(guide.id, crypto.randomUUID());
+      await check(admin().storage.from(PRIVATE_BUCKET).upload(path, bytes, { contentType: "application/pdf" }));
+      made.files.push(path);
+      return path;
+    };
+    const exists = async (path: string) => (await admin().storage.from(PRIVATE_BUCKET).download(path)).data !== null;
+
+    const notPdf = await put(new TextEncoder().encode("Just some text, not a PDF"));
+    await assert.rejects(finishUpload(actor, guide.id, notPdf), /PDF/);
+    assert.equal(await exists(notPdf), false, "The refused file is deleted");
+
+    const pdf = new PdfDocument();
+    pdf.text(72, 72, "Page one", { size: 14 });
+    const good = pdf.toBytes("Leaflet");
+    const locked = await put(Buffer.from(Buffer.from(good).toString("latin1").replace("trailer\n<< ", "trailer\n<< /Encrypt << /Filter /Standard >> "), "latin1"));
+    await assert.rejects(finishUpload(actor, guide.id, locked), /protected/);
+    assert.equal(await exists(locked), false);
+
+    const fine = await put(good);
+    assert.equal(await finishUpload(actor, guide.id, fine), 1);
+    const row = await check(admin().from("products").select("file_path, page_count").eq("id", guide.id).single());
+    assert.deepEqual(row, { file_path: fine, page_count: 1 });
   });
 });

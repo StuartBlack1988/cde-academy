@@ -157,7 +157,7 @@ As built: the two new enum values are in `037_download_enums.sql` on their own, 
 7. Library: `/library`, portal tabs, download endpoint, soft limit; Choose portal and new accounts. *Done.*
 8. Licence section, `TERMS_VERSION`, checkout tick and its record. *Done.*
 9. Refunds (End access for downloads), account deletion, subject access, retention, Privacy page, `PRIVACY_VERSION`, POPIA operators. *Done.*
-10. Integration tests, CLAUDE.md, manual checks.
+10. Integration tests, CLAUDE.md, manual checks. *Done*, apart from the manual checks on the deployed site (a Payfast sandbox purchase; the watermark in a real reader).
 
 ## Done when
 
