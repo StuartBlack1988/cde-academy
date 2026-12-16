@@ -44,7 +44,14 @@ export function PublicHeader({ user, cartCount }: { user?: { name: string; roles
     <>
       <header className="sticky top-0 z-20 border-b border-line bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <Logo />
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            <Logo />
+            <nav aria-label="Site" className="text-sm font-semibold">
+              <Link href="/resources" className="text-navy">
+                Resources
+              </Link>
+            </nav>
+          </div>
           {user ? (
             <div className="flex flex-wrap items-center gap-3 text-sm">
               <Link href="/profile" className="flex items-center gap-2 rounded-full pr-2 text-navy no-underline hover:bg-mist" title="Open your profile">

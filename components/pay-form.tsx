@@ -25,13 +25,16 @@ export function goToPayfast(checkout: Checkout): void {
 }
 
 /** What to put in the cart: the course (by slug or id), and the line's own details. */
-export type CartLineRequest = ({ courseSlug: string } | { courseId: string }) & {
+/** A line for a course: an enrolment, seats, or an extension of access or of a seat hold. */
+export type CourseLineRequest = ({ courseSlug: string } | { courseId: string }) & {
   lineType: "enrolment" | "seats" | "individual_extension" | "org_extension" | "hold_extension";
   quantity?: number;
   months?: number;
   enrolmentIds?: string[];
   holdAction?: "extend" | "reinstate";
 };
+
+export type CartLineRequest = CourseLineRequest | { lineType: "download"; productId: string };
 
 /** Puts a line in the cart, then offers the way there. Paying happens on /cart. */
 export function AddToCartButton({

@@ -63,6 +63,7 @@ const { createProfile, loadUser } = await import("../../lib/accounts.ts");
 const { priceLine } = await import("../../lib/commerce/pricing.ts");
 const { startCheckout } = await import("../../lib/commerce/shared.ts");
 const cart = await import("../../lib/commerce/cart.ts");
+const { publishedResource, publishedResources } = await import("../../lib/commerce/resources.ts");
 const { processInvoice, processOrder } = await import("../../lib/commerce/worker.ts");
 const { sendCheckoutReceipt } = await import("../../lib/commerce/invoicing.ts");
 const { orderNumber } = await import("../../lib/commerce/checkout.ts");
@@ -260,6 +261,41 @@ describe("downloads in the cart", { skip }, () => {
 
     await check(admin().from("entitlements").update({ revoked_at: new Date().toISOString(), revoke_reason: "refunded" }).eq("id", entitlement));
     assert.equal((await priceLine(buyer, { lineType: "download", productId: guide.id })).line.amount_cents, 25000);
+  });
+
+  test("the Resources pages show what's on sale; an owner sees it clear and in their Library", async () => {
+    const owner = await makePerson();
+    const stranger = await makePerson();
+    const guide = await makeDownload();
+    // The clear previews, in the private bucket; any bytes will do for signing links to them.
+    for (const page of [1, 2]) {
+      const path = paths.clearPreview(guide.id, page);
+      await check(admin().storage.from(PRIVATE_BUCKET).upload(path, new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), { contentType: "image/jpeg", upsert: true }));
+      made.files.push(path);
+    }
+    await check(admin().from("products").update({ preview_count: 2 }).eq("id", guide.id));
+    const hidden = await makeDownload({ active: false });
+    await own(owner, guide.id);
+
+    const listed = (await publishedResources(null)).flatMap((category) => category.downloads);
+    assert.ok(listed.some((each) => each.id === guide.id), "On sale, so listed");
+    assert.ok(!listed.some((each) => each.id === hidden.id), "Off sale, so not listed");
+    assert.equal(await publishedResource(hidden.slug, null), null);
+
+    const seen = (await publishedResource(guide.slug, stranger))!;
+    assert.equal(seen.owned, false);
+    assert.equal(seen.pages, 4);
+    assert.equal(seen.previews.length, 2);
+    for (const preview of seen.previews) assert.match(preview, /\/object\/public\/download-previews\//, "Strangers see the blurred, public previews");
+    assert.match(seen.image ?? "", new RegExp(`${guide.id}/1\\.jpg`), "No cover, so the first blurred page");
+
+    const mine = (await publishedResource(guide.slug, owner))!;
+    assert.equal(mine.owned, true);
+    for (const preview of mine.previews) assert.match(preview, /\/object\/sign\/downloads\/previews\//, "The owner sees the clear previews, signed");
+    assert.ok((await publishedResources(owner)).flatMap((category) => category.downloads).find((each) => each.id === guide.id)?.owned);
+
+    await check(admin().from("entitlements").update({ revoked_at: new Date().toISOString(), revoke_reason: "refunded" }).eq("user_id", owner.id));
+    assert.equal((await publishedResource(guide.slug, owner))!.owned, false, "A refunded copy is no longer theirs");
   });
 
   test("a download that's off sale, or a course product, isn't sold as a download", async () => {

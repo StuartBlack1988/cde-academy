@@ -11,6 +11,7 @@ import { looksLikePdf, MAX_PDF_BYTES, paths, PREVIEW_PAGES, PRIVATE_BUCKET, PUBL
 import { forLog, internal } from "../errors";
 import { fileSize, privateImageLinks, privateLink, publicUrl, readFile, removeFiles, uploadAddress } from "../storage";
 import { inspectPdf } from "../watermark";
+import { versioned } from "./resources";
 
 export type AdminDownloadCategory = { id: string; name: string; slug: string; sort: number; downloads: number };
 
@@ -35,8 +36,6 @@ export type AdminDownload = {
   updatedAt: string;
 };
 
-/** Public files are cached by address, so their address changes when the download does. */
-const fresh = (url: string, updatedAt: string) => `${url}?v=${encodeURIComponent(updatedAt)}`;
 
 export async function adminDownloads(): Promise<{ downloads: AdminDownload[]; categories: AdminDownloadCategory[] }> {
   const [{ data: products, error }, { data: categories, error: categoriesError }, { data: sold, error: soldError }] = await Promise.all([
@@ -66,9 +65,9 @@ export async function adminDownloads(): Promise<{ downloads: AdminDownload[]; ca
     previewCount: row.preview_count,
     previews: Array.from({ length: row.preview_count }, (_, index) => ({
       clear: clear.get(paths.clearPreview(row.id, index + 1)) ?? null,
-      blurred: fresh(publicUrl(paths.blurredPreview(row.id, index + 1)), row.updated_at),
+      blurred: versioned(publicUrl(paths.blurredPreview(row.id, index + 1)), row.updated_at),
     })),
-    cover: row.cover_path ? fresh(publicUrl(row.cover_path), row.updated_at) : null,
+    cover: row.cover_path ? versioned(publicUrl(row.cover_path), row.updated_at) : null,
     sales: sales.get(row.id) ?? 0,
     updatedAt: row.updated_at,
   }));

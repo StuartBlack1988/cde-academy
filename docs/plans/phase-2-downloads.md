@@ -153,7 +153,7 @@ As built: the two new enum values are in `037_download_enums.sql` on their own, 
 3. Products name the line (`productId` through `LineRequest`, `CartLine`, the guest cookie); the `download` line in pricing and cart rules. *Done.*
 4. Provisioning (`download_purchase`), entitlements, invoicing account code, receipt wording. *Done.*
 5. Admin Products → Downloads: upload, previews (pdfjs-dist), editor, categories; CSP. *Done.*
-6. Public Resources pages and header link; Add to cart for downloads.
+6. Public Resources pages and header link; Add to cart for downloads. *Done.*
 7. Library: `/library`, portal tabs, download endpoint, soft limit; Choose portal and new accounts.
 8. Licence section, `TERMS_VERSION`, checkout tick and its record.
 9. Refunds (End access for downloads), account deletion, subject access, retention, Privacy page, `PRIVACY_VERSION`, POPIA operators.
