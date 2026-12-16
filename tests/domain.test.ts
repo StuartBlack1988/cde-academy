@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { accessLapsed, addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, holdFeeProblem, holdStage, nextEndDate } from "../lib/access.ts";
 import { cleanPermissions, coverageProblem, permissionsOnlyHeldBy } from "../lib/org-permissions.ts";
 import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds } from "../lib/refund-math.ts";
-import { payfastSignature, refundDefinitelyRejected } from "../lib/payfast.ts";
+import { payfastApiSignature, payfastSignature, refundDefinitelyRejected } from "../lib/payfast.ts";
 
 describe("access windows", () => {
   it("adds months onto a running enrolment from its end date", () => {
@@ -164,6 +165,14 @@ describe("payfast signature", () => {
     assert.equal(first, second);
     assert.notEqual(first, other);
     assert.equal(first.length, 32);
+  });
+
+  it("signs API calls over every field and the passphrase, sorted by name", () => {
+    const headers = { "merchant-id": "10000100", version: "v1", timestamp: "2026-12-16T14:02:55+00:00" };
+    const expected = createHash("md5")
+      .update("merchant-id=10000100&passphrase=jt7NOE43FZPn&timestamp=2026-12-16T14%3A02%3A55%2B00%3A00&version=v1")
+      .digest("hex");
+    assert.equal(payfastApiSignature(headers, "jt7NOE43FZPn"), expected);
   });
 });
 

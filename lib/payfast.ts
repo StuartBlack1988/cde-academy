@@ -21,6 +21,27 @@ export function payfastSignature(fields: PayfastFields, passphrase: string): str
   return createHash("md5").update(payload).digest("hex");
 }
 
+/**
+ * The signature for Payfast's REST API (ping, refunds), which differs from the payment form's:
+ * the passphrase joins the other fields and they are all sorted by name (PHP ksort, then
+ * http_build_query), instead of keeping their order with the passphrase last.
+ */
+export function payfastApiSignature(fields: PayfastFields, passphrase: string): string {
+  const all: PayfastFields = { ...fields };
+  if (passphrase) all.passphrase = passphrase;
+  const payload = Object.keys(all)
+    .filter((key) => key !== "signature")
+    .sort()
+    .map((key) => `${key}=${encodeURIComponent(all[key]).replace(/%20/g, "+")}`)
+    .join("&");
+  return createHash("md5").update(payload).digest("hex");
+}
+
+/** Payfast's API serves sandbox merchants only when asked with ?testing=true. */
+function payfastApiEndpoint(path: string): string {
+  return `${payfastApiUrl()}${path}${payfastSandbox() ? "?testing=true" : ""}`;
+}
+
 export function payfastProcessUrl(): string {
   return process.env.PAYFAST_PROCESS_URL ?? "https://sandbox.payfast.co.za/eng/process";
 }
@@ -64,8 +85,8 @@ export async function payfastPing(): Promise<string> {
   const merchantId = requiredEnv("PAYFAST_MERCHANT_ID");
   const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, "+00:00");
   const headers: PayfastFields = { "merchant-id": merchantId, version: "v1", timestamp };
-  const signature = payfastSignature(headers, process.env.PAYFAST_PASSPHRASE ?? "");
-  const response = await fetch(`${payfastApiUrl()}/ping${payfastSandbox() ? "?testing=true" : ""}`, {
+  const signature = payfastApiSignature(headers, process.env.PAYFAST_PASSPHRASE ?? "");
+  const response = await fetch(payfastApiEndpoint("/ping"), {
     signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     headers: { ...headers, signature },
     cache: "no-store",
@@ -84,13 +105,13 @@ export async function refundPayfastPayment(pfPaymentId: string, amountCents: num
     version: "v1",
     timestamp,
   };
-  const signature = payfastSignature(
-    { ...headers, amount: String(amountCents) },
-    passphrase,
-  );
+  // Payfast requires a reason and notify_buyer; the reason is fixed so no one's details go to Payfast.
+  // The buyer hears from us (the credit note), not from Payfast. Every body field is signed too.
+  const body: PayfastFields = { amount: String(amountCents), notify_buyer: "0", reason: "Refund from CDE Academy" };
+  const signature = payfastApiSignature({ ...headers, ...body }, passphrase);
   let response: Response;
   try {
-    response = await fetch(`${payfastApiUrl()}/refunds/${encodeURIComponent(pfPaymentId)}`, {
+    response = await fetch(payfastApiEndpoint(`/refunds/${encodeURIComponent(pfPaymentId)}`), {
       signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
       method: "POST",
       headers: {
@@ -98,9 +119,9 @@ export async function refundPayfastPayment(pfPaymentId: string, amountCents: num
         version: "v1",
         timestamp,
         signature,
-        "Content-Type": "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
       },
-      body: JSON.stringify({ amount: amountCents }),
+      body: new URLSearchParams(body).toString(),
     });
   } catch (error) {
     // A timeout or dropped connection: the request may have reached Payfast and been paid.

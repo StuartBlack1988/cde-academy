@@ -653,7 +653,9 @@ describe("order pipeline", { skip }, () => {
     const refunds = callsTo("api.payfast.co.za", /^\/refunds\//);
     assert.equal(refunds.length, 1);
     assert.equal(refunds[0].path, `/refunds/pf-f-${run}`, "Refunded from the shared payment");
-    assert.equal(JSON.parse(refunds[0].body ?? "{}").amount, quote.refundableCents);
+    const refundBody = new URLSearchParams(refunds[0].body ?? "");
+    assert.equal(Number(refundBody.get("amount")), quote.refundableCents);
+    assert.ok(refundBody.get("reason") && refundBody.get("notify_buyer"), "Payfast requires a reason and notify_buyer");
     const contact = callsTo("api.xero.com", /^\/api.xro\/2.0\/Contacts$/).find((call) => call.method !== "GET");
     assert.match(contact?.body ?? "", /Test Learner/, "The credit note goes to the person, whose invoice the course was on");
     const personalInvoice = paid.invoices.find((invoice) => invoice.bill_to_organisation_id === null)!;
