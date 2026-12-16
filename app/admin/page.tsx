@@ -165,7 +165,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                       </span>
                       {order.people.length ? (
                         <span className="block text-sm text-ink/75 [overflow-wrap:anywhere]">
-                          {order.kind.startsWith("Organisational") ? "Learners: " : "Student: "}
+                          {order.kind.startsWith("Organisational") ? "Learners: " : order.download ? "Buyer: " : "Student: "}
                           {order.people.map((person) => (person.email ? `${person.name} (${person.email})` : person.name)).join(", ")}
                         </span>
                       ) : null}
@@ -183,6 +183,11 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                     <td className="!whitespace-normal">
                       <StatusBadge status={order.provisionStatus} prefix="Access" />
                       {order.provisionError ? <span className="mt-1 block max-w-xs text-sm text-amber-800">{order.provisionError}</span> : null}
+                      {order.download ? (
+                        <span className="mt-1 block text-sm text-ink/75">
+                          {order.download.revoked ? "Access ended" : order.download.downloaded ? "Downloaded" : "Not downloaded yet"}
+                        </span>
+                      ) : null}
                     </td>
                     <td className="!whitespace-normal">
                       {order.xeroInvoiceId ? <span className="font-mono text-sm">{order.xeroInvoiceId}</span> : <StatusBadge status={order.invoiceStatus} prefix="Invoice" />}
@@ -214,6 +219,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                           orderId={order.id}
                           leftCents={order.amountCents - order.refundedCents}
                           canEndAccess={order.canEndAccess}
+                          download={order.download}
                           label={`${order.kind}, ${order.courseTitle}`}
                         />
                       ) : null}

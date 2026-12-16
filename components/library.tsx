@@ -15,7 +15,7 @@ export function LibraryPanel({ items }: { items: LibraryItem[] }) {
       </h2>
       <p className="mt-1 text-sm text-ink/80">
         Your downloads, yours to keep. Each copy carries your name and order number: use it yourself and print it for your own patients, but please
-        don&rsquo;t share the file. A problem with a download? Email <ContactEmail />.
+        don&rsquo;t share the file. A problem with a download, or a question about a refund? Email <ContactEmail />.
       </p>
       {items.length ? (
         <ul className="mt-6 grid gap-4 sm:grid-cols-2">

@@ -16,8 +16,8 @@ const updated = formatDateLong(`${versionDate(PRIVACY_VERSION)}T12:00:00Z`);
 const RECIPIENTS: { name: string; what: string; why: string; where: string }[] = [
   {
     name: "Supabase",
-    what: "Everything listed above (names, emails and registration numbers are encrypted before they reach it)",
-    why: "Our database and login service",
+    what: "Everything listed above (names, emails and registration numbers are encrypted before they reach it), and the downloads with your own copies",
+    why: "Our database, login service and file storage",
     where: "Ireland (European Union)",
   },
   {
@@ -113,6 +113,12 @@ export default function PrivacyPage() {
                 <li>
                   <strong>Purchases and refunds:</strong> what was bought, for whom, the amount, and the Payfast payment reference. We keep these for
                   accounting and tax.
+                </li>
+                <li>
+                  <strong>Downloads:</strong> the PDFs you bought and your own copy of each, which carries your name, email address and order
+                  number on every page; when you accepted the Digital content licence; and each time you download a copy, with a one-way hash of
+                  the IP address it came from. We use these to give you your copies, decide refunds (a download can&apos;t be refunded once you have
+                  downloaded it) and notice a copy being shared.
                 </li>
                 <li>
                   <strong>&ldquo;How did you hear about us?&rdquo;:</strong> optional. Used only in totals, to see which channels work.
@@ -224,11 +230,12 @@ export default function PrivacyPage() {
                 How long we keep it
               </h2>
               <ul className="grid list-disc gap-2 pl-6">
-                <li>Account and course details: while your account is open.</li>
+                <li>Account and course details, and your downloads with your own copies: while your account is open.</li>
                 <li>An account whose password was never set (so it was never used) is removed after 30 days.</li>
                 <li>
                   When you delete your account (Profile, Delete account): your name, email address, registration numbers, referral answer and
-                  feedback comments and testimonial are removed straight away (star ratings stay in the course totals, with the link to you removed), and your TalentLMS record is anonymised.
+                  feedback comments and testimonial are removed straight away (star ratings stay in the course totals, with the link to you removed), your
+                  copies of downloads are deleted, and your TalentLMS record is anonymised.
                 </li>
                 <li>
                   Payments, invoices and refunds: five years after the transaction, as the Tax Administration Act requires. Invoices in Xero keep the
@@ -237,6 +244,10 @@ export default function PrivacyPage() {
                 <li>
                   A seat invitation that lapsed or was cancelled: your name and email address are removed from it after 90 days. Checkouts that were
                   never paid are deleted after 90 days, and items left in your cart 90 days after you last changed them.
+                </li>
+                <li>
+                  The IP address hash recorded with each download: two years. A refunded download&apos;s copy is deleted when the refund is
+                  recorded.
                 </li>
                 <li>Records of sign-ins: one year. Other records of actions on the site, which include payments and refunds: five years.</li>
                 <li>Hosting and email delivery logs: kept by Vercel and Resend for their own short retention periods.</li>

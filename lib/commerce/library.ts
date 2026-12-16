@@ -11,7 +11,7 @@ import { DOWNLOAD_SOFT_LIMIT, paths, PRIVATE_BUCKET, reachesSoftLimit } from "..
 import { noticeEmail } from "../emails";
 import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
-import { fileSize, privateImageLinks, privateLink, publicUrl } from "../storage";
+import { fileSize, privateImageLinks, privateLink, publicUrl, removeFiles } from "../storage";
 import { orderNumber } from "./checkout";
 import { makeLicensedCopy } from "./provisioning";
 import { versioned } from "./resources";
@@ -39,6 +39,34 @@ export async function ownsDownloads(userId: string): Promise<boolean> {
     return false;
   }
   return (count ?? 0) > 0;
+}
+
+/**
+ * Ends access to downloads, for a refund or a deleted account: the entitlements are revoked and
+ * the stamped copies, which carry the buyer's name and email, deleted. Copies of entitlements
+ * already revoked go too. If Storage fails the path is kept, and the daily clean-up
+ * (deleteRevokedCopies) tries again. Idempotent.
+ */
+export async function revokeEntitlements(ids: string[], reason: "refunded" | "account_deleted" | "admin"): Promise<void> {
+  if (ids.length === 0) return;
+  await must(
+    admin().from("entitlements").update({ revoked_at: new Date().toISOString(), revoke_reason: reason }).in("id", ids).is("revoked_at", null),
+    "Could not end access to the download.",
+  );
+  await deleteRevokedCopies(ids).catch((error) => console.error("Deleting revoked download copies failed; the daily clean-up retries", forLog(error)));
+}
+
+/** Deletes the stamped copies of revoked entitlements (these ids, or any): returns how many. */
+export async function deleteRevokedCopies(ids?: string[]): Promise<number> {
+  let query = admin().from("entitlements").select("id, licensed_path").not("revoked_at", "is", null).not("licensed_path", "is", null).limit(200);
+  if (ids) query = query.in("id", ids);
+  const { data, error } = await query;
+  if (error) throw internal(error, "Could not find the copies to delete.");
+  const rows = (data ?? []).filter((row): row is { id: string; licensed_path: string } => Boolean(row.licensed_path));
+  if (rows.length === 0) return 0;
+  await removeFiles(PRIVATE_BUCKET, rows.map((row) => row.licensed_path));
+  await must(admin().from("entitlements").update({ licensed_path: null }).in("id", rows.map((row) => row.id)), "Could not record the deleted copies.");
+  return rows.length;
 }
 
 /** The downloads this person owns, newest first. */

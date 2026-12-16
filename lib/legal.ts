@@ -7,7 +7,7 @@
  * A version is the date, with ".2", ".3"… for a second change on the same day.
  */
 export const TERMS_VERSION = "2026-12-16.2";
-export const PRIVACY_VERSION = "2026-12-15";
+export const PRIVACY_VERSION = "2026-12-16";
 
 /** The one address people write to. Show it with <ContactEmail /> (components/ui.tsx) on pages. */
 export const CONTACT_EMAIL = "Academy@CDEDiabetes.co.za";

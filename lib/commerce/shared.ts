@@ -334,6 +334,7 @@ export const ORDER_KINDS: Record<string, string> = {
   org_extension: "Organisational extension",
   hold_extension: "Seat hold extension",
   manual_payment: "Payment",
+  download_purchase: "Download",
 };
 
 export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;

@@ -459,7 +459,9 @@ export function refundDeclinedEmail(origin?: string): Email {
   });
 }
 
-export function refundProcessedEmail(input: { amountCents: number; forSomeoneElse: boolean; origin?: string }): Email {
+/** `ended`: what the refund ended (course access unless given); "nothing" when access stays. */
+export function refundProcessedEmail(input: { amountCents: number; forSomeoneElse: boolean; ended?: "course" | "download" | "nothing"; origin?: string }): Email {
+  const ended = input.ended ?? "course";
   return layout({
     subject: "Your refund was processed",
     preview: `${formatRands(input.amountCents)} is on its way back to you.`,
@@ -469,7 +471,11 @@ export function refundProcessedEmail(input: { amountCents: number; forSomeoneEls
       p(
         `A refund of ${formatRands(input.amountCents)} was sent to the card or account you paid with. It can take a few working days to show.`,
       ),
-      p(input.forSomeoneElse ? "That learner's course access has ended." : "Your course access for this enrolment has ended."),
+      ...(ended === "download"
+        ? [p("The download has left your Library, and your copy has been deleted.")]
+        : ended === "course"
+          ? [p(input.forSomeoneElse ? "That learner's course access has ended." : "Your course access for this enrolment has ended.")]
+          : []),
       facts(["Refund amount", formatRands(input.amountCents)]),
     ],
   });

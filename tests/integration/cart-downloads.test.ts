@@ -64,7 +64,11 @@ const { priceLine } = await import("../../lib/commerce/pricing.ts");
 const { startCheckout } = await import("../../lib/commerce/shared.ts");
 const cart = await import("../../lib/commerce/cart.ts");
 const { publishedResource, publishedResources } = await import("../../lib/commerce/resources.ts");
-const { downloadLink, libraryFor } = await import("../../lib/commerce/library.ts");
+const { deleteRevokedCopies, downloadLink, libraryFor } = await import("../../lib/commerce/library.ts");
+const { recordManualRefund } = await import("../../lib/commerce/reconcile.ts");
+const { adminHome } = await import("../../lib/commerce/admin.ts");
+const { deleteAccount } = await import("../../lib/profile.ts");
+const { personalDataExport } = await import("../../lib/subject-access.ts");
 const { DOWNLOAD_SOFT_LIMIT } = await import("../../lib/download-rules.ts");
 const { TERMS_VERSION } = await import("../../lib/legal.ts");
 const { processInvoice, processOrder } = await import("../../lib/commerce/worker.ts");
@@ -204,6 +208,9 @@ describe("downloads in the cart", { skip }, () => {
     const { data: copies } = await admin().from("entitlements").select("licensed_path").in("user_id", made.users);
     const files = [...made.files, ...(copies ?? []).map((row) => row.licensed_path).filter((path): path is string => Boolean(path))];
     if (files.length) await admin().storage.from(PRIVATE_BUCKET).remove(files);
+    const { data: ourOrders } = await admin().from("orders").select("id").in("checkout_id", made.checkouts.length ? made.checkouts : ["00000000-0000-0000-0000-000000000000"]);
+    if (ourOrders?.length) await admin().from("order_refunds").delete().in("order_id", ourOrders.map((row) => row.id));
+    await admin().from("audit_log").delete().in("actor_id", made.users);
     await admin().from("entitlements").delete().in("user_id", made.users);
     await admin().from("cart_items").delete().in("user_id", made.users);
     await admin().from("checkouts").delete().in("id", made.checkouts);
@@ -512,5 +519,90 @@ describe("downloads in the cart", { skip }, () => {
 
     assert.ok(await downloadLink(buyer, entitlement.id, "203.0.113.9"), "Past the limit still works");
     assert.equal(told(), afterFirst, "Told once");
+  });
+  test("an admin's refund with End access revokes the download and deletes the copy", async () => {
+    const buyer = await makePerson();
+    const staff = await makePerson();
+    await check(admin().from("user_roles").insert({ user_id: staff.id, role: "admin" }));
+    const actor = (await loadUser(staff.id))!;
+    const guide = await makeDownloadWithFile();
+    const order = await paidDownload(buyer, guide.id);
+    await processOrder(order, new Date());
+    const entitlement = await check(admin().from("entitlements").select("*").eq("order_id", order.id).single());
+    await downloadLink(buyer, entitlement.id, "203.0.113.9");
+
+    const { orders } = await adminHome({ orders: true });
+    const row = (orders as { id: string; courseTitle: string; canEndAccess: boolean; download: unknown }[]).find((each) => each.id === order.id)!;
+    assert.equal(row.courseTitle, guide.title, "Billing names the download");
+    assert.deepEqual(row.download, { downloaded: true, revoked: false });
+    assert.equal(row.canEndAccess, true);
+
+    await recordManualRefund(actor, { orderId: order.id, amountCents: 25000, method: "bank_transfer", refundedAt: new Date().toISOString(), endAccess: true });
+    const after = await check(admin().from("entitlements").select("revoked_at, revoke_reason, licensed_path").eq("id", entitlement.id).single());
+    assert.equal(after.revoke_reason, "refunded");
+    assert.ok(after.revoked_at);
+    assert.equal(after.licensed_path, null, "The copy is recorded as deleted");
+    const { data: gone } = await admin().storage.from(PRIVATE_BUCKET).download(entitlement.licensed_path!);
+    assert.equal(gone, null, "The copy is gone from Storage");
+    await assert.rejects(downloadLink(buyer, entitlement.id, "203.0.113.9"), /refunded/);
+    assert.equal((await check(admin().from("order_refunds").select("credit_status").eq("order_id", order.id))).length, 1, "The refund is recorded for its credit note");
+    const told = mails.find((mail) => mail.includes("Refund processed"));
+    assert.ok(told?.includes("left your Library") && !told.includes("course access"), "The buyer is told the download has gone, not a course");
+  });
+
+  test("a refund with End access before the copy is made stops the worker making one", async () => {
+    const buyer = await makePerson();
+    const staff = await makePerson();
+    await check(admin().from("user_roles").insert({ user_id: staff.id, role: "admin" }));
+    const guide = await makeDownloadWithFile();
+    const order = await paidDownload(buyer, guide.id);
+    await recordManualRefund((await loadUser(staff.id))!, { orderId: order.id, amountCents: 25000, method: "payfast", refundedAt: new Date().toISOString(), endAccess: true });
+    await processOrder(await reloadOrder(order.id), new Date());
+    const entitlement = await check(admin().from("entitlements").select("revoke_reason, licensed_path, licensed_at").eq("order_id", order.id).single());
+    assert.equal(entitlement.revoke_reason, "refunded");
+    assert.equal(entitlement.licensed_path, null);
+    assert.equal(entitlement.licensed_at, null, "No copy was made");
+    assert.equal((await reloadOrder(order.id)).provision_status, "complete");
+    assert.deepEqual(await libraryFor(buyer), []);
+  });
+
+  test("deleting an account deletes its copies; the export lists downloads first", async () => {
+    const buyer = await makePerson();
+    const guide = await makeDownloadWithFile();
+    const order = await paidDownload(buyer, guide.id);
+    await check(admin().from("checkouts").update({ licence_version: TERMS_VERSION, licence_accepted_at: new Date().toISOString() }).eq("id", order.checkout_id));
+    await processOrder(order, new Date());
+    const entitlement = await check(admin().from("entitlements").select("id, licensed_path").eq("order_id", order.id).single());
+    await downloadLink(buyer, entitlement.id, "203.0.113.9");
+
+    const exported = await personalDataExport(buyer.id);
+    assert.equal(exported.downloads.length, 1);
+    assert.equal(exported.downloads[0].download, guide.title);
+    assert.equal(exported.downloads[0].timesDownloaded, 1);
+    assert.equal(exported.downloads[0].downloadedAt.length, 1);
+    assert.deepEqual(exported.digitalContentLicence.map((row) => row.version), [TERMS_VERSION]);
+    assert.equal(exported.orders.find((row) => row.id === order.id)?.download, guide.title);
+    assert.ok(!JSON.stringify(exported).includes("203.0.113.9"), "No address in the export");
+
+    await deleteAccount(buyer, "DELETE", "http://localhost:3000");
+    const after = await check(admin().from("entitlements").select("revoke_reason, licensed_path").eq("id", entitlement.id).single());
+    assert.equal(after.revoke_reason, "account_deleted");
+    assert.equal(after.licensed_path, null);
+    const { data: gone } = await admin().storage.from(PRIVATE_BUCKET).download(entitlement.licensed_path!);
+    assert.equal(gone, null, "Their copy, with their name on it, is gone");
+  });
+
+  test("the daily clean-up deletes copies a revocation left behind", async () => {
+    const buyer = await makePerson();
+    const guide = await makeDownloadWithFile();
+    const order = await paidDownload(buyer, guide.id);
+    await processOrder(order, new Date());
+    const entitlement = await check(admin().from("entitlements").select("id, licensed_path").eq("order_id", order.id).single());
+    // As if Storage failed when it was revoked.
+    await check(admin().from("entitlements").update({ revoked_at: new Date().toISOString(), revoke_reason: "admin" }).eq("id", entitlement.id));
+    assert.ok((await deleteRevokedCopies([entitlement.id])) === 1);
+    const { data: gone } = await admin().storage.from(PRIVATE_BUCKET).download(entitlement.licensed_path!);
+    assert.equal(gone, null);
+    assert.equal(await deleteRevokedCopies([entitlement.id]), 0, "Nothing left to do");
   });
 });

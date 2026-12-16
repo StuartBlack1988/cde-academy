@@ -9,7 +9,7 @@ import { zar } from "../payfast";
 import { enrolTalent, ensureTalentUser, setTalentUserActive } from "../talent";
 import { paths, PRIVATE_BUCKET, watermarkText } from "../download-rules";
 import { formatDate } from "../format";
-import { readFile, writeFile } from "../storage";
+import { readFile, removeFiles, writeFile } from "../storage";
 import { watermarkPdf } from "../watermark";
 import { orderNumber } from "./checkout";
 import { applyHoldExtension } from "./holds";
@@ -144,7 +144,18 @@ export async function makeLicensedCopy(
   );
   const path = paths.licensed(payer.id, entitlement.id);
   await writeFile(PRIVATE_BUCKET, path, stamped, "application/pdf");
-  await must(admin().from("entitlements").update({ licensed_path: path, licensed_at: new Date().toISOString() }).eq("id", entitlement.id));
+  const { data: kept, error: keepError } = await admin()
+    .from("entitlements")
+    .update({ licensed_path: path, licensed_at: new Date().toISOString() })
+    .eq("id", entitlement.id)
+    .is("revoked_at", null)
+    .select("id");
+  if (keepError) throw internal(keepError, "Could not record the download copy");
+  if (!kept?.length) {
+    // Refunded or deleted while it was being stamped: the copy mustn't stay.
+    await removeFiles(PRIVATE_BUCKET, [path]);
+    throw new Error("This download was refunded, so it's no longer in your Library.");
+  }
   return path;
 }
 
