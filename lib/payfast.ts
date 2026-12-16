@@ -5,9 +5,18 @@ const OUTBOUND_TIMEOUT_MS = 20_000;
 
 export type PayfastFields = Record<string, string>;
 
-/** PHP urlencode: spaces as +, then Payfast's signature string. */
+/**
+ * PHP urlencode, which Payfast signs with: spaces as +, and ! ' ( ) * ~ escaped too, which
+ * encodeURIComponent leaves alone (a course called "Wound care (CPD)" would not match).
+ */
 export function payfastEncode(value: string): string {
-  return encodeURIComponent(value.trim()).replace(/%20/g, "+");
+  return phpUrlencode(value.trim());
+}
+
+function phpUrlencode(value: string): string {
+  return encodeURIComponent(value)
+    .replace(/[!'()*~]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
+    .replace(/%20/g, "+");
 }
 
 export function payfastSignature(fields: PayfastFields, passphrase: string): string {
@@ -32,7 +41,7 @@ export function payfastApiSignature(fields: PayfastFields, passphrase: string): 
   const payload = Object.keys(all)
     .filter((key) => key !== "signature")
     .sort()
-    .map((key) => `${key}=${encodeURIComponent(all[key]).replace(/%20/g, "+")}`)
+    .map((key) => `${key}=${phpUrlencode(all[key])}`)
     .join("&");
   return createHash("md5").update(payload).digest("hex");
 }

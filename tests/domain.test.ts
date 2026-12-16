@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { accessLapsed, addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, holdFeeProblem, holdStage, nextEndDate } from "../lib/access.ts";
 import { cleanPermissions, coverageProblem, permissionsOnlyHeldBy } from "../lib/org-permissions.ts";
 import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds } from "../lib/refund-math.ts";
-import { payfastApiSignature, payfastSignature, refundDefinitelyRejected } from "../lib/payfast.ts";
+import { payfastApiSignature, payfastEncode, payfastSignature, refundDefinitelyRejected } from "../lib/payfast.ts";
 
 describe("access windows", () => {
   it("adds months onto a running enrolment from its end date", () => {
@@ -165,6 +165,11 @@ describe("payfast signature", () => {
     assert.equal(first, second);
     assert.notEqual(first, other);
     assert.equal(first.length, 32);
+  });
+
+  it("encodes like PHP urlencode, which Payfast signs with", () => {
+    assert.equal(payfastEncode(" Course (CPD) - O'Brien's! * ~ & 50% "), "Course+%28CPD%29+-+O%27Brien%27s%21+%2A+%7E+%26+50%25");
+    assert.equal(payfastEncode("Café"), "Caf%C3%A9");
   });
 
   it("signs API calls over every field and the passphrase, sorted by name", () => {
