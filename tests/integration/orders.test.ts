@@ -68,6 +68,8 @@ const { createProfile, loadUser } = await import("../../lib/accounts.ts");
 const { processInvoice, processOrder, retryOrder } = await import("../../lib/commerce/worker.ts");
 const { invoiceForOrder, startCheckout } = await import("../../lib/commerce/shared.ts");
 const { upsertXeroContact } = await import("../../lib/xero.ts");
+const { priceLine } = await import("../../lib/commerce/pricing.ts");
+const { createCheckout } = await import("../../lib/commerce/checkout.ts");
 const { MAX_ATTEMPTS } = await import("../../lib/retry.ts");
 type Order = import("../../lib/commerce/shared.ts").Order;
 type CheckoutLine = import("../../lib/commerce/shared.ts").CheckoutLine;
@@ -105,6 +107,7 @@ async function makeCourse(): Promise<string> {
         extension_price_cents: 5000,
         access_months: 3,
         talentlms_course_id: "42",
+        published: true,
       })
       .select("id")
       .single(),
@@ -406,6 +409,65 @@ describe("order pipeline", { skip }, () => {
     const again = await admin().from("cart_items").insert({ user_id: payer, line_type: "enrolment", product_id: product.id });
     assert.equal(again.error?.code, "23505", "The same course is in the cart once");
     await admin().from("cart_items").delete().eq("user_id", payer);
+  });
+
+  test("priceLine prices each kind of line and decides who it's invoiced to", async () => {
+    const payerId = await makePerson();
+    const course = await makeCourse();
+    const org = await makeOrganisation();
+    const person = (await loadUser(payerId))!;
+    const orgAdmin = { ...person, roles: [...person.roles, "client" as const], organisationId: org, orgPermissions: ["buy_seats" as const] };
+    const noBuying = { ...orgAdmin, orgPermissions: [] };
+
+    const enrolment = await priceLine(person, { lineType: "enrolment", courseId: course });
+    assert.equal(enrolment.line.amount_cents, 10000);
+    assert.equal(enrolment.line.bill_to_organisation_id, null, "A personal line is invoiced to the person by default");
+    assert.equal(enrolment.line.access_months, 3);
+
+    const seats = await priceLine(orgAdmin, { lineType: "seats", courseId: course, quantity: 3, billToOrganisationId: null });
+    assert.equal(seats.line.amount_cents, 27000);
+    assert.equal(seats.line.organisation_id, org);
+    assert.equal(seats.line.bill_to_organisation_id, org, "Seats are always invoiced to the organisation");
+    await assert.rejects(priceLine(noBuying, { lineType: "seats", courseId: course, quantity: 1 }), /permission/);
+
+    const forOrg = await priceLine(orgAdmin, { lineType: "enrolment", courseId: course, billToOrganisationId: org });
+    assert.equal(forOrg.line.bill_to_organisation_id, org, "An admin who buys for the organisation can invoice their course to it");
+    assert.equal(forOrg.line.organisation_id, null, "It's still their own enrolment");
+    await assert.rejects(priceLine(noBuying, { lineType: "enrolment", courseId: course, billToOrganisationId: org }), /invoice this to that organisation/);
+    await assert.rejects(priceLine(person, { lineType: "enrolment", courseId: course, billToOrganisationId: org }), /invoice this to that organisation/);
+
+    // Once enrolled, the course can't be bought again, but access ended can be extended, with the lapsed fee.
+    const order = await paidOrder(payerId, course);
+    await work(order, new Date());
+    await assert.rejects(priceLine(person, { lineType: "enrolment", courseId: course }), /already/);
+    const enrolled = await check(admin().from("enrolments").select("id").eq("order_id", order.id).single());
+    await check(admin().from("enrolments").update({ access_ends_at: new Date(Date.now() - 86_400_000).toISOString() }).eq("id", enrolled.id));
+    const fee = (await check(admin().from("platform_settings").select("lapsed_extension_fee_cents").eq("id", 1).single())).lapsed_extension_fee_cents;
+    const extension = await priceLine(person, { lineType: "individual_extension", courseId: course, enrolmentIds: [enrolled.id], months: 2 });
+    assert.equal(extension.line.quantity, 2);
+    assert.equal(extension.line.amount_cents, 2 * 5000 + fee);
+    assert.deepEqual(extension.line.metadata.lapsedEnrolmentIds, fee ? [enrolled.id] : undefined);
+
+    await check(admin().from("courses").update({ published: false }).eq("id", course));
+    await assert.rejects(priceLine(orgAdmin, { lineType: "seats", courseId: course, quantity: 1 }), /isn't available/);
+    const stillExtends = await priceLine(person, { lineType: "individual_extension", courseId: course, enrolmentIds: [enrolled.id] });
+    assert.equal(stillExtends.line.type, "individual_extension", "An unpublished course can still be extended");
+  });
+
+  test("a pay button starts a one-line checkout and Payfast is sent its id and total", async () => {
+    const payerId = await makePerson();
+    const course = await makeCourse();
+    const { slug } = await check(admin().from("courses").select("slug").eq("id", course).single());
+    const person = (await loadUser(payerId))!;
+    const result = await createCheckout(person, { courseSlug: slug, kind: "individual", quantity: 1 }, "http://localhost:3000");
+    made.orders.push(result.orderId);
+    const order = await reload(result.orderId);
+    made.checkouts.push(order.checkout_id);
+    assert.equal(order.status, "pending");
+    assert.equal(result.fields.m_payment_id, order.checkout_id, "Payfast is given the checkout's id");
+    assert.equal(result.fields.amount, "100.00");
+    const checkoutRow = await check(admin().from("checkouts").select("amount_cents, status").eq("id", order.checkout_id).single());
+    assert.deepEqual(checkoutRow, { amount_cents: 10000, status: "pending" });
   });
 
   test("server instances share one Xero access token and only one refreshes it", async () => {

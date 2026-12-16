@@ -4,7 +4,8 @@
  */
 export { type Landing, type Enrolment, snapshot, extensionOpen, assertRole } from "./commerce/shared";
 export { listPublishedCourses, getPublishedCourse, refundAdminFeeCents, saveRefundAdminFee, type CourseInput, createCourse, saveCourse, saveSettings } from "./commerce/catalog";
-export { MAX_SEATS_PER_ORDER, createCheckout, handleItn } from "./commerce/checkout";
+export { createCheckout, handleItn } from "./commerce/checkout";
+export { MAX_SEATS_PER_ORDER, type LineRequest, type PricedLine, isOrganisationLine, priceLine } from "./commerce/pricing";
 export { processQueues, withQueueLock, retryOrder } from "./commerce/worker";
 export { grantFreeMonths } from "./commerce/provisioning";
 export { openCourse, revokeEnrolment, studentPortal, requestSeatExtension, type UserCourse, userCourses } from "./commerce/learners";

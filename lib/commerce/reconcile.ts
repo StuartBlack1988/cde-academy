@@ -7,7 +7,7 @@ import { refundProcessedEmail } from "../emails";
 import { forLog, internal } from "../errors";
 import { sendMail } from "../mailer";
 import { createCreditNote, upsertXeroContact } from "../xero";
-import { assertCanEnrol } from "./checkout";
+import { assertCanEnrol } from "./pricing";
 import { extendablePools } from "./holds";
 import { revokeEnrolment } from "./learners";
 import { assertRole, courseById, type Enrolment, enrolmentFor, invoiceForOrder, messageOf, type Order, orgVatNumber, reloadOrder, settings, snapshot, startCheckout } from "./shared";

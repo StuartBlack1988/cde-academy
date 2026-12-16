@@ -1,6 +1,6 @@
 /** Seat holds: how long unused seats are kept, and paid extensions and reinstatements of the hold. */
 import { holdExtendableFrom, holdStage, nextEndDate } from "../access";
-import { type AppUser, assertOrgPermission } from "../accounts";
+import { type AppUser } from "../accounts";
 import { admin, logIfFailed, must } from "../db";
 import { forLog, internal } from "../errors";
 import { noticeEmail } from "../emails";
@@ -8,6 +8,7 @@ import { formatDate } from "../format";
 import { sendMail } from "../mailer";
 import { type PayfastFields, payfastProcessUrl } from "../payfast";
 import { checkoutFields } from "./checkout";
+import { priceLine } from "./pricing";
 import { courseById, type Order, settings, startCheckout } from "./shared";
 
 /**
@@ -100,47 +101,21 @@ export async function holdExtensionCheckout(
   origin: string,
   action: "extend" | "reinstate" = "extend",
 ): Promise<{ free: true } | { free: false; url: string; fields: PayfastFields; orderId: string }> {
-  assertOrgPermission(user, "buy_seats");
-  if (!user.organisationId) throw new Error(`Only an organisation admin can ${action} a seat hold`);
   if (!user.emailConfirmed) throw new Error("Confirm your email before paying. Use the link we sent you.");
-  const config = await settings();
-  const months = config.hold_extension_months;
-  const pools = await extendablePools(user.organisationId, courseId, action);
-  const course = await courseById(courseId);
-  const fee = action === "reinstate" ? config.hold_reinstatement_fee_cents : config.hold_extension_fee_cents;
-  const free = fee === 0;
+  const priced = await priceLine(user, { lineType: "hold_extension", courseId, holdAction: action });
   // A free extension needs no payment or invoice (a R0 invoice is complete from the start).
-  const checkout = await startCheckout(
-    user.id,
-    [
-      {
-        organisation_id: user.organisationId,
-        bill_to_organisation_id: user.organisationId,
-        course_id: courseId,
-        type: "hold_extension",
-        quantity: 1,
-        unit_amount_cents: fee,
-        amount_cents: fee,
-        refund_percent: course.refund_percent,
-        access_months: null,
-        metadata: {
-          poolIds: pools.map((pool) => pool.id),
-          months,
-          unused: pools.reduce((sum, pool) => sum + pool.unused, 0),
-          waiting: pools.reduce((sum, pool) => sum + pool.waiting, 0),
-          ...(action === "reinstate" ? { reinstatement: true } : {}),
-        },
-      },
-    ],
-    { paid: free, failureMessage: action === "reinstate" ? "Could not start the reinstatement" : "Could not start the extension" },
-  );
+  const free = priced.line.amount_cents === 0;
+  const checkout = await startCheckout(user.id, [priced.line], {
+    paid: free,
+    failureMessage: action === "reinstate" ? "Could not start the reinstatement" : "Could not start the extension",
+  });
   const order = checkout.orders[0];
   if (free) {
     await applyHoldExtension(order);
     await must(admin().from("orders").update({ provision_status: "complete", provision_error: null }).eq("id", order.id));
     return { free: true };
   }
-  const fields = checkoutFields(checkout, order, course, user, origin, "/client?tab=seats&paid=1");
+  const fields = checkoutFields(checkout, order, priced.course, user, origin, "/client?tab=seats&paid=1");
   return { free: false, url: payfastProcessUrl(), fields, orderId: order.id };
 }
 
