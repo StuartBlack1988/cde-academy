@@ -31,6 +31,20 @@ export function payfastSignature(fields: PayfastFields, passphrase: string): str
 }
 
 /**
+ * The signature on Payfast's ITN: every field in the order received, empty ones included
+ * (Payfast sends custom_str2= and the like), then the passphrase. The payment form's
+ * signature skips empty fields, so the two must not share a signer.
+ */
+export function payfastItnSignature(fields: PayfastFields, passphrase: string): string {
+  let payload = Object.entries(fields)
+    .filter(([key]) => key !== "signature")
+    .map(([key, value]) => `${key}=${payfastEncode(value ?? "")}`)
+    .join("&");
+  if (passphrase) payload += `&passphrase=${payfastEncode(passphrase)}`;
+  return createHash("md5").update(payload).digest("hex");
+}
+
+/**
  * The signature for Payfast's REST API (ping, refunds), which differs from the payment form's:
  * the passphrase joins the other fields and they are all sorted by name (PHP ksort, then
  * http_build_query), instead of keeping their order with the passphrase last.

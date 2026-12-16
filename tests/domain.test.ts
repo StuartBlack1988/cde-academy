@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { accessLapsed, addMonths, canExtend, decideAccess, enrolmentBlock, enrolledMessage, holdFeeProblem, holdStage, nextEndDate } from "../lib/access.ts";
 import { cleanPermissions, coverageProblem, permissionsOnlyHeldBy } from "../lib/org-permissions.ts";
 import { allocateRefund, monthsUsed, readSentRefunds, refundQuote, remainingRefunds } from "../lib/refund-math.ts";
-import { payfastApiSignature, payfastEncode, payfastSignature, refundDefinitelyRejected } from "../lib/payfast.ts";
+import { payfastApiSignature, payfastEncode, payfastItnSignature, payfastSignature, refundDefinitelyRejected } from "../lib/payfast.ts";
 
 describe("access windows", () => {
   it("adds months onto a running enrolment from its end date", () => {
@@ -165,6 +165,15 @@ describe("payfast signature", () => {
     assert.equal(first, second);
     assert.notEqual(first, other);
     assert.equal(first.length, 32);
+  });
+
+  it("checks an ITN over every field Payfast sent, empty ones included", () => {
+    const fields = { m_payment_id: "abc", item_name: "Course (VLCD)", custom_str2: "", custom_int1: "", amount_fee: "-52.90" };
+    const expected = createHash("md5")
+      .update("m_payment_id=abc&item_name=Course+%28VLCD%29&custom_str2=&custom_int1=&amount_fee=-52.90&passphrase=secret")
+      .digest("hex");
+    assert.equal(payfastItnSignature(fields, "secret"), expected);
+    assert.notEqual(payfastSignature(fields, "secret"), expected, "The payment form's signer skips empty fields");
   });
 
   it("encodes like PHP urlencode, which Payfast signs with", () => {

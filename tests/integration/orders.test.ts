@@ -85,7 +85,7 @@ const { sendCheckoutReceipt } = await import("../../lib/commerce/invoicing.ts");
 const { handleItn } = await import("../../lib/commerce/checkout.ts");
 const { decideRefund, requestRefund } = await import("../../lib/commerce/refunds.ts");
 const { freeHoldAction } = await import("../../lib/commerce/holds.ts");
-const { payfastSignature } = await import("../../lib/payfast.ts");
+const { payfastItnSignature } = await import("../../lib/payfast.ts");
 const { purgeStaleCartItems } = await import("../../lib/purge.ts");
 const { MAX_ATTEMPTS } = await import("../../lib/retry.ts");
 type Order = import("../../lib/commerce/shared.ts").Order;
@@ -597,10 +597,10 @@ describe("order pipeline", { skip }, () => {
     assert.ok(row.receipt_sent_at);
   });
 
-  /** Payfast's notification for a checkout, signed with the test passphrase, as Payfast posts it. */
+  /** Payfast's notification for a checkout, signed with the test passphrase, as Payfast posts it (empty custom fields included). */
   function itnBody(fields: Record<string, string>): string {
-    const all = { merchant_id: "10000100", payment_status: "COMPLETE", ...fields };
-    return new URLSearchParams({ ...all, signature: payfastSignature(all, "it-passphrase") }).toString();
+    const all = { merchant_id: "10000100", payment_status: "COMPLETE", custom_str2: "", custom_int1: "", ...fields };
+    return new URLSearchParams({ ...all, signature: payfastItnSignature(all, "it-passphrase") }).toString();
   }
 
   test("ITN: Payfast's notification pays a learner's two-course cart; a repeat changes nothing; wrong ones are refused", async () => {

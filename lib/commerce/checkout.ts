@@ -2,7 +2,7 @@
 import { type AppUser } from "../accounts";
 import { admin } from "../db";
 import { internal } from "../errors";
-import { type PayfastFields, payfastSignature, validateItnWithPayfast, zar } from "../payfast";
+import { type PayfastFields, payfastItnSignature, payfastSignature, validateItnWithPayfast, zar } from "../payfast";
 
 /**
  * The signed Payfast form for paying a checkout. One line is named by its description; several by
@@ -43,7 +43,7 @@ export function orderNumber(checkoutId: string): string {
 export async function handleItn(rawBody: string): Promise<void> {
   const fields: PayfastFields = {};
   for (const [key, value] of new URLSearchParams(rawBody).entries()) fields[key] = value;
-  const expected = payfastSignature(fields, process.env.PAYFAST_PASSPHRASE ?? "");
+  const expected = payfastItnSignature(fields, process.env.PAYFAST_PASSPHRASE ?? "");
   if (!fields.signature || fields.signature !== expected) throw new Error("Invalid Payfast signature");
   // Defence in depth: the notification must be for this merchant account.
   const merchantId = process.env.PAYFAST_MERCHANT_ID;
