@@ -46,7 +46,13 @@ const bodySchema = z.discriminatedUnion("action", [
   }),
   z.object({ action: z.literal("remove"), id: z.string().uuid() }),
   z.object({ action: z.literal("release"), checkoutId: z.string().uuid() }),
-  z.object({ action: z.literal("checkout"), separate: z.boolean().default(true), capacity: z.enum(["organisation", "personal"]).default("organisation") }),
+  z.object({
+    action: z.literal("checkout"),
+    separate: z.boolean().default(true),
+    capacity: z.enum(["organisation", "personal"]).default("organisation"),
+    // The Digital content licence tick, needed when the payment includes a download.
+    licence: z.boolean().default(false),
+  }),
 ]);
 
 const COOKIE_OPTIONS = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/", maxAge: 60 * 60 * 24 * 90 };
@@ -117,7 +123,7 @@ export async function POST(request: Request) {
       case "checkout": {
         const blockedPay = await limit(request, "checkout", 20);
         if (blockedPay) return blockedPay;
-        const result = await checkoutCart(user, { separate: body.separate, capacity: body.capacity }, appOrigin(request));
+        const result = await checkoutCart(user, { separate: body.separate, capacity: body.capacity, licence: body.licence }, appOrigin(request));
         // A free checkout is paid already: set it up now rather than on the next worker run.
         if (result.free) after(() => processQueues().catch((error) => console.error("Queue run after a free checkout failed", forLog(error))));
         return NextResponse.json(result);

@@ -33,6 +33,9 @@ export function CartScreen({
   const paying = choosing ? open.filter((line) => line.capacity === capacity) : open;
   const payCents = paying.reduce((sum, line) => sum + (line.amountCents ?? 0), 0);
   const blocked = paying.filter((line) => line.issue || line.amountCents === null);
+  // A payment with a download needs the Digital content licence ticked.
+  const needsLicence = paying.some((line) => line.lineType === "download");
+  const [licence, setLicence] = useState(false);
   const orgName = cart.organisation?.name ?? "your organisation";
   const personName = cart.buyerName ?? "you";
 
@@ -145,10 +148,30 @@ export function CartScreen({
                     Change or remove {blocked.length === 1 ? "the item" : "the items"} marked above before paying.
                   </Notice>
                 ) : null}
+                {needsLicence ? (
+                  <div className="flex items-start gap-2">
+                    <input
+                      id="cart-licence"
+                      type="checkbox"
+                      checked={licence}
+                      onChange={(event) => setLicence(event.target.checked)}
+                      className="mt-1 h-4 w-4 shrink-0"
+                    />
+                    <label htmlFor="cart-licence" className="m-0 font-normal">
+                      I accept the{" "}
+                      <Link href="/terms#licence" target="_blank" rel="noopener">
+                        Digital content licence
+                        <span className="sr-only"> (opens in a new tab)</span>
+                      </Link>
+                      , and understand a download can&rsquo;t be refunded once I&rsquo;ve downloaded it.
+                    </label>
+                  </div>
+                ) : null}
                 <PayCart
                   separate={separate}
                   capacity={capacity}
-                  disabled={blocked.length > 0 || paying.length === 0}
+                  licence={needsLicence && licence}
+                  disabled={blocked.length > 0 || paying.length === 0 || (needsLicence && !licence)}
                   label={`Pay ${rands(payCents)}${choosing ? ` for ${capacity === "organisation" ? orgName : "yourself"}` : ""}`}
                 />
                 <p className="text-sm text-ink/70">You pay securely with Payfast. Invoices are emailed once the payment is confirmed.</p>
@@ -321,7 +344,19 @@ function CartLineItem({
   );
 }
 
-function PayCart({ separate, capacity, disabled, label }: { separate: boolean; capacity: Capacity; disabled: boolean; label: string }) {
+function PayCart({
+  separate,
+  capacity,
+  licence,
+  disabled,
+  label,
+}: {
+  separate: boolean;
+  capacity: Capacity;
+  licence: boolean;
+  disabled: boolean;
+  label: string;
+}) {
   const { post, busy, error } = useSubmit();
   return (
     <div className="grid gap-2">
@@ -333,7 +368,7 @@ function PayCart({ separate, capacity, disabled, label }: { separate: boolean; c
         onClick={async () => {
           const result = await post<{ free: boolean; url?: string; fields?: Record<string, string> }>(
             "/api/cart",
-            { action: "checkout", separate, capacity },
+            { action: "checkout", separate, capacity, licence },
             { leaving: true },
           );
           if (!result) return;

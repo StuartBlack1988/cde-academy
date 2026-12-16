@@ -28,8 +28,9 @@ import {
   signGuestCart,
 } from "../cart-rules";
 import { signingKey } from "../crypto";
-import { admin } from "../db";
+import { admin, must } from "../db";
 import { forLog, InternalError, internal } from "../errors";
+import { TERMS_VERSION } from "../legal";
 import { payfastProcessUrl, type PayfastFields } from "../payfast";
 import { checkoutFields } from "./checkout";
 import { type LineRequest, priceLine, type PricedLine } from "./pricing";
@@ -502,7 +503,16 @@ export type CartCheckout = { free: true } | { free: false; url: string; fields: 
  * priced again; any line that can't be bought stops the payment and is named. A total of R0 is
  * recorded as paid at once (the caller runs the worker); otherwise this returns the Payfast form.
  */
-export async function checkoutCart(user: AppUser, choice: { separate: boolean; capacity: Capacity }, origin: string): Promise<CartCheckout> {
+/**
+ * Starts paying for the cart (or, with separate payments, one capacity's part of it). A payment
+ * that includes a download needs `licence`: the person ticked the Digital content licence, and
+ * the Terms version it is part of is recorded on the checkout.
+ */
+export async function checkoutCart(
+  user: AppUser,
+  choice: { separate: boolean; capacity: Capacity; licence?: boolean },
+  origin: string,
+): Promise<CartCheckout> {
   if (!user.emailConfirmed) throw new Error("Confirm your email before paying. Use the link we sent you.");
   const buyer = buyerOf(user);
   const [stored, holds] = await Promise.all([storedLines(user.id), paymentHolds(user.id)]);
@@ -530,12 +540,21 @@ export async function checkoutCart(user: AppUser, choice: { separate: boolean; c
     }
     priced.push(result);
   }
+  const hasDownload = priced.some((line) => line.line.type === "download_purchase");
+  if (hasDownload && !choice.licence) throw new Error("Tick the box to accept the Digital content licence.");
   const free = priced.every((line) => line.line.amount_cents === 0);
   const checkout = await startCheckout(
     user.id,
     priced.map((line) => line.line),
     { paid: free, cartItemIds: chosen.map((line) => line.id) },
   );
+  // Recorded before Payfast's form is handed out, so no download is paid for without it.
+  if (hasDownload) {
+    await must(
+      admin().from("checkouts").update({ licence_version: TERMS_VERSION, licence_accepted_at: new Date().toISOString() }).eq("id", checkout.checkoutId),
+      "Could not start the payment. Please try again.",
+    );
+  }
   if (free) {
     const { error } = await admin().from("cart_items").delete().in("id", chosen.map((line) => line.id)).eq("user_id", user.id);
     if (error) console.error("Clearing a free checkout from the cart failed", forLog(error));

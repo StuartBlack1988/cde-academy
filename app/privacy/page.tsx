@@ -3,11 +3,11 @@ import { PublicFooter } from "@/components/chrome";
 import { SiteHeader } from "@/components/site-header";
 import { PageHero } from "@/components/ui";
 import { formatDateLong } from "@/lib/format";
-import { INFORMATION_REGULATOR, PRIVACY_VERSION, RESPONSIBLE_PARTY } from "@/lib/legal";
+import { INFORMATION_REGULATOR, PRIVACY_VERSION, RESPONSIBLE_PARTY, versionDate } from "@/lib/legal";
 
 export const metadata = { title: "Privacy" };
 
-const updated = formatDateLong(`${PRIVACY_VERSION}T12:00:00Z`);
+const updated = formatDateLong(`${versionDate(PRIVACY_VERSION)}T12:00:00Z`);
 
 /**
  * Who receives personal information from us, what, why and where. Keep in step with docs/popia-operators.md.

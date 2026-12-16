@@ -155,7 +155,7 @@ As built: the two new enum values are in `037_download_enums.sql` on their own, 
 5. Admin Products → Downloads: upload, previews (pdfjs-dist), editor, categories; CSP. *Done.*
 6. Public Resources pages and header link; Add to cart for downloads. *Done.*
 7. Library: `/library`, portal tabs, download endpoint, soft limit; Choose portal and new accounts. *Done.*
-8. Licence section, `TERMS_VERSION`, checkout tick and its record.
+8. Licence section, `TERMS_VERSION`, checkout tick and its record. *Done.*
 9. Refunds (End access for downloads), account deletion, subject access, retention, Privacy page, `PRIVACY_VERSION`, POPIA operators.
 10. Integration tests, CLAUDE.md, manual checks.
 

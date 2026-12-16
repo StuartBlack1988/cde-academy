@@ -66,6 +66,7 @@ const cart = await import("../../lib/commerce/cart.ts");
 const { publishedResource, publishedResources } = await import("../../lib/commerce/resources.ts");
 const { downloadLink, libraryFor } = await import("../../lib/commerce/library.ts");
 const { DOWNLOAD_SOFT_LIMIT } = await import("../../lib/download-rules.ts");
+const { TERMS_VERSION } = await import("../../lib/legal.ts");
 const { processInvoice, processOrder } = await import("../../lib/commerce/worker.ts");
 const { sendCheckoutReceipt } = await import("../../lib/commerce/invoicing.ts");
 const { orderNumber } = await import("../../lib/commerce/checkout.ts");
@@ -238,10 +239,19 @@ describe("downloads in the cart", { skip }, () => {
     );
     assert.equal(view.totals.totalCents, 35000);
 
-    const result = await cart.checkoutCart(buyer, { separate: true, capacity: "personal" }, "http://localhost:3000");
+    await assert.rejects(
+      cart.checkoutCart(buyer, { separate: true, capacity: "personal" }, "http://localhost:3000"),
+      /accept the Digital content licence/,
+      "A payment with a download needs the licence ticked",
+    );
+    assert.equal((await check(admin().from("checkouts").select("id").eq("payer_user_id", buyer.id))).length, 0, "Nothing was started");
+    const result = await cart.checkoutCart(buyer, { separate: true, capacity: "personal", licence: true }, "http://localhost:3000");
     assert.equal(result.free, false);
     const checkoutId = (result as { fields: Record<string, string> }).fields.m_payment_id;
     made.checkouts.push(checkoutId);
+    const started = await check(admin().from("checkouts").select("licence_version, licence_accepted_at").eq("id", checkoutId).single());
+    assert.equal(started.licence_version, TERMS_VERSION, "The licence accepted is recorded with the payment");
+    assert.ok(started.licence_accepted_at);
     const orders = await check(admin().from("orders").select("type, course_id, product_id, amount_cents").eq("checkout_id", checkoutId).order("type"));
     const download = orders.find((order) => order.type === "download_purchase")!;
     assert.deepEqual(download, { type: "download_purchase", course_id: null, product_id: guide.id, amount_cents: 25000 });

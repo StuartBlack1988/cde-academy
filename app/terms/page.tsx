@@ -5,7 +5,7 @@ import { ContactEmail, PageHero } from "@/components/ui";
 import { formatDateLong, randsInText } from "@/lib/format";
 import { refundAdminFeeCents, seatHoldTerms } from "@/lib/commerce";
 import { isSupabaseConfigured } from "@/lib/db";
-import { TERMS_VERSION } from "@/lib/legal";
+import { TERMS_VERSION, versionDate } from "@/lib/legal";
 import { refundQuote } from "@/lib/refund-math";
 
 export const metadata = { title: "Terms" };
@@ -13,7 +13,7 @@ export const metadata = { title: "Terms" };
 // Rendered on each visit, so the fees and hold lengths below are always the ones set in the admin profile.
 export const dynamic = "force-dynamic";
 
-const updated = formatDateLong(`${TERMS_VERSION}T12:00:00Z`);
+const updated = formatDateLong(`${versionDate(TERMS_VERSION)}T12:00:00Z`);
 
 const money = randsInText;
 
@@ -31,7 +31,7 @@ export default async function TermsPage() {
     <>
       <SiteHeader />
       <main id="main">
-        <PageHero eyebrow="Legal" title="Terms" lead="How course access, seats and refunds work." />
+        <PageHero eyebrow="Legal" title="Terms" lead="How course access, seats, downloads and refunds work." />
         <div className="relative px-4">
           <article className="mx-auto -mt-6 grid max-w-3xl gap-8 rounded-2xl border border-line bg-white p-6 text-lg leading-relaxed shadow-sm sm:p-10">
             <p className="text-base text-ink/75">Last updated {updated}.</p>
@@ -194,6 +194,59 @@ export default async function TermsPage() {
                 request. Approved refunds are paid back through Payfast to the way you paid, and your access to the course ends when the refund is
                 processed. Until then your access stays open.
               </p>
+              <p>
+                Downloads are different: once you have downloaded one, it can&apos;t be refunded unless it is faulty or not as described. See the{" "}
+                <a href="#licence">Digital content licence</a>.
+              </p>
+            </section>
+
+            <section id="licence" aria-labelledby="licence-heading" className="grid scroll-mt-24 gap-3">
+              <h2 id="licence-heading" className="text-2xl font-semibold text-navy">
+                Digital content licence
+              </h2>
+              <p>
+                This applies to the downloads sold on our Resources pages (&ldquo;Content&rdquo;). You accept it by ticking the box when you pay
+                for one.
+              </p>
+              <ol className="grid list-decimal gap-3 pl-6">
+                <li>
+                  <strong>Ownership.</strong> The Content is owned by CDE Academy or its licensors and protected by copyright. You buy a licence
+                  to use it, not the Content itself.
+                </li>
+                <li>
+                  <strong>Your licence.</strong> When you pay, we give you a personal, non-exclusive, non-transferable, revocable licence to use
+                  the Content you bought for your own professional education and, for patient-facing material, with your own patients or clients
+                  in the course of their care.
+                </li>
+                <li>
+                  <strong>What you may do.</strong> You may keep downloads on your own devices and print copies for your own use. You may give a
+                  printed copy of patient-facing material to a patient or client you are treating, for that patient&apos;s own use.
+                </li>
+                <li>
+                  <strong>What you may not do.</strong> You may not, in whole or in part: share, send, upload, post or otherwise make the Content
+                  available to anyone else (including colleagues, your practice, employer, students or other professionals); sell, resell, rent
+                  or sub-license it; copy it into other materials, websites, courses or presentations; remove or hide the licence watermark or
+                  copyright notices; or share your account.
+                </li>
+                <li>
+                  <strong>One person.</strong> Each licence is for the one person who bought it, even when an organisation pays. A practice or
+                  organisation that wants several people to use Content needs a licence for each person. Email <ContactEmail /> about an organisation
+                  licence.
+                </li>
+                <li>
+                  <strong>Watermarks and records.</strong> Your copy is marked with your name, email address and order number. We record each
+                  download to protect the Content.
+                </li>
+                <li>
+                  <strong>Breach.</strong> If you break this licence, we may end your access to the Content without a refund, and we may take
+                  legal action.
+                </li>
+                <li>
+                  <strong>Refunds.</strong> Because a download can&apos;t be returned, it is not refundable once you have downloaded it, unless it
+                  is faulty or not as described. Until you download it, ask us by email for a refund.
+                </li>
+              </ol>
+              <p>Your downloads stay in your Library for as long as you keep your account.</p>
             </section>
 
             <section aria-labelledby="privacy-heading" className="grid gap-3">
